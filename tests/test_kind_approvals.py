@@ -1236,14 +1236,11 @@ def test_kind_page_keeps_the_newest_sample_even_when_its_season_has_finished(
     assert states[SEASON]["key"] == ("ready_to_compare" if stale_kind else "waiting_for_kind")
 
 
-@pytest.mark.parametrize("finished_at", ["2026-10-29T01:00:00+00:00", "unknown", ""])
-@pytest.mark.parametrize("scope", [SEASON, "tv/Thriller"])
-def test_newer_or_unknown_samples_and_show_samples_keep_their_decision(
-        tmp_path: Path, finished_at: str, scope: str,
-) -> None:
+def test_a_saved_show_sample_keeps_its_decision(tmp_path: Path) -> None:
     config = _config(tmp_path)
     _waiting_episode(config, EPISODE, 1_000)
-    _finished_sample(config, scope, finished_at)
+    scope = "tv/Thriller"
+    _finished_sample(config, scope)
     saved = _review_ready()
     load = _loader({scope: saved}, {SEASON: LIVE_ACTION})
     approve_kind(config, LIVE_ACTION, APPROVED_SEASON, _approved(config), approved_at="2026-10-29T00:00:00+00:00")
@@ -1904,27 +1901,31 @@ def test_failed_season_is_excluded_from_group_sample_and_new_sample_choices(tmp_
     assert all(show["sample_season"] != SEASON for show in cartoons["shows"])
     load = _loader({}, {SEASON: "cartoon"})
     assert SEASON not in load.sample_waits(config)
-    source = _approved_on(config, f"{APPROVED_SEASON}/e00.mkv", size_mb=150)
-    assert approve_kind(config, "cartoon", APPROVED_SEASON, source, approved_at="2026-11-25T15:00:00Z")["ok"]
-    assert effective_production_approval(config, EPISODE, load) is None
 
 
-@pytest.mark.parametrize("has_draft", [True, False])
-def test_snapshot_and_queue_preserve_live_action_coverage_after_an_old_failed_sample(tmp_path: Path, has_draft: bool) -> None:
+@pytest.mark.parametrize(("kind", "size_mb", "status", "has_draft"), [
+    ("cartoon", 150, "failed", False),
+    (LIVE_ACTION, 300, "failed", False),
+    (LIVE_ACTION, 300, "completed", True),
+])
+def test_finished_title_questions_yield_to_the_approved_look_in_the_window_and_queue(
+        tmp_path: Path, kind: str, size_mb: int, status: str, has_draft: bool,
+) -> None:
     config = _config(tmp_path)
     _finished_sample(config, SEASON)
-    assert approve_kind(config, LIVE_ACTION, APPROVED_SEASON, _approved(config), approved_at="2026-11-25T15:00:00Z")["ok"]
-    folders = {SEASON: _review_ready()} if has_draft else {}
-    load = _loader(folders, {SEASON: LIVE_ACTION})
+    source = _approved_on(config, f"{APPROVED_SEASON}/e00.mkv", size_mb=size_mb)
+    assert approve_kind(config, kind, APPROVED_SEASON, source, approved_at="2026-10-25T00:00:00Z")["ok"]
+    load = _loader({SEASON: _review_ready()} if has_draft else {}, {SEASON: kind})
     with open_db(config.paths.db_path) as connection:
         _completed_and_waiting_seasons(connection)
-        connection.execute(calibration_jobs.update().values(status="failed"))
+        connection.execute(calibration_jobs.update().values(status=status))
         connection.commit()
         with kind_snapshot(connection, config, load):
-            displayed = effective_production_approval(config, EPISODE, load)
-        queued = effective_production_approval(config, EPISODE, load)
-    assert displayed is not None and displayed.kind == LIVE_ACTION
-    assert queued == displayed
+            displayed = card_page_states(connection, config, [(SEASON, None, None)], PageStateSources(load, lambda *_: {}))[SEASON]
+    assert not displayed["needs_you"] and displayed["key"] == "ready_to_make"
+    result, manifests = _queue(config, SEASON, load)
+    assert result["ok"]
+    assert manifests[0]["selection"]["production_approval_contract"] == production_approval_contract(source)
 
 
 def test_futuramas_passing_sample_at_the_selected_size_leads_other_cartoons(tmp_path: Path) -> None:

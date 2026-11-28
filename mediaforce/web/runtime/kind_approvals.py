@@ -35,7 +35,7 @@ from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.motion_keep_state import library_item_ids_kept_original
 from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, derive_item_workflow_state
 from mediaforce.library.content_kinds import look_group, season_grouping, season_kind_report
-from mediaforce.tuning.calibration_jobs import load_latest_job, load_latest_sample_job, load_latest_jobs_for_prefixes
+from mediaforce.tuning.calibration_jobs import load_latest_sample_job, load_latest_jobs_for_prefixes
 from mediaforce.tuning.size_goals import tallest_picture
 from mediaforce.web.runtime.app_samples import sample_moments
 from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
@@ -276,16 +276,14 @@ class KindAwareLoader:
         if calibration is None:
             return None
         approval = EffectiveApproval(season, calibration, production_approval_contract(calibration), kind=kind)
-        has_folder = any(load(config, prefix) is not None for prefix in approval_prefixes(rel_path))
-        if kind == CARTOON and contents and season in contents.failed_seasons:
-            return None
-        if has_folder or (kind == CARTOON and contents is None and config.paths.db_path.exists()):
-            if has_folder and (not approval.current or not config.paths.db_path.exists()):
+        for prefix in approval_prefixes(rel_path):
+            if load(config, prefix) is None:
+                continue
+            if prefix != season or not approval.current or approval.contract is None or not config.paths.db_path.exists():
                 return None
             with open_readonly_db(config.paths.db_path) as connection:
-                job = load_latest_sample_job(connection, season) if kind == CARTOON else load_latest_job(connection, season)
-            if (kind == CARTOON and job and job.get("status") in SAMPLE_FAILED_STATUSES
-                    or not sample_allows_kind(config, rel_path, load, job, calibration.get("kind_approved_at"))):
+                job = load_latest_sample_job(connection, season)
+            if job and job.get("status") in SAMPLE_RUNNING_STATUSES | SAMPLE_WAITING_STATUSES:
                 return None
         return approval
 

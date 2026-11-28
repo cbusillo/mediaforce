@@ -596,11 +596,29 @@ def test_non_sample_season_attention_reaches_main_window_without_counting_sample
     cards = [
         {"prefix": "tv/A/Season 1", "page_state": {"key": "ready_to_compare", "needs_you": True}},
         {"prefix": "tv/B/Season 2", "page_state": {"key": "making_season", "needs_you": True}},
-        {"prefix": "tv/C/Season 3", "page_state": {"key": "sample_waiting", "needs_you": False}},
+        {"prefix": "tv/C/Season 3", "page_state": {"key": "needs_help", "needs_you": True, "primary_action": "review_files"}},
     ]
     facts = _payload(connection, cards=cards)
     assert [sample["prefix"] for sample in facts["samples"]["waiting_on_you"]] == ["tv/A/Season 1"]
-    assert [season["prefix"] for season in facts["work"]["seasons_needing_you"]] == ["tv/B/Season 2"]
+    assert [season["prefix"] for season in facts["work"]["seasons_needing_you"]] == ["tv/C/Season 3"]
+
+
+def test_a_working_season_surfaces_a_file_that_needs_a_real_size_decision(connection: DBClient) -> None:
+    prefix = "tv/B/Season 2"
+    path = f"{prefix}/episode.mkv"
+    _item(connection, path)
+    _encode_job(connection, path, status="needs_attention")
+    question = {"kind": "quality_floor_size_conflict", "item_rel_path": path}
+    card = {"prefix": prefix, "page_state": {"key": "making_season", "needs_you": True}}
+
+    def questions(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+        connection.execute(encode_jobs.update().values(progress_json=json.dumps({"failure_analysis": analysis})))
+        return _payload(connection, cards=[card])["work"]["seasons_needing_you"]
+
+    assert questions(question) == []
+    waiting, = questions({**question, "retry_strategy": "needs_operator_approval",
+                          "target_size_bytes": 100, "proposed_target_size_bytes": 110})
+    assert (waiting["prefix"], waiting["action"]) == (prefix, "review_files")
 
 
 @pytest.mark.parametrize("state", ["ready_to_compare", "making_season"])
@@ -616,8 +634,7 @@ def test_kind_decision_replaces_its_sample_row_but_keeps_other_season_decisions(
     )
     assert facts["work"]["kinds_needing_you"] == [{"kind": kinds[0]["kind"], "sample_season": prefix}]
     assert not facts["samples"]["waiting_on_you"]
-    expected = [cards[1]["prefix"]] if state == "ready_to_compare" else [prefix, cards[1]["prefix"]]
-    assert [season["prefix"] for season in facts["work"]["seasons_needing_you"]] == expected
+    assert [season["prefix"] for season in facts["work"]["seasons_needing_you"]] == [cards[1]["prefix"]]
 
 
 def test_ready_kind_sample_is_one_decision(connection: DBClient) -> None:

@@ -6,8 +6,8 @@ folder page alike:
 - A file is governed by the nearest folder holding an approval: the file itself, then its season,
   then its show, then the library.
 - When no folder on that path holds an approval, a TV season's kind may govern it. A saved sample
-  exactly at the season can follow only when its newest sample job finished before the kind was
-  approved. Saved samples at other scopes, newer samples and uncertain timing retain their veto.
+  at the season or movie title yields to its current approved look once sample work ends.
+  Saved samples at other scopes keep their own review.
 - A production run records the contract of the approval it was queued under. Queueing leaves out
   every file whose governing approval has a different contract, such as a season with its own
   sample inside a show run, so each file a run makes is governed by the approval the run recorded.
