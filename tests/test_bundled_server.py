@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
 import plistlib
 import subprocess
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
+from mediaforce.core.config import load_config
 from mediaforce.ops.login_item import LoginItemError, LoginItemPaths, install_login_item, run_login_item_command, verify_bundled_startup
 from mediaforce.web.app import _load_project_env_file
 from scripts.verify_package_contents import PackageContentsError, verify_package_archives
@@ -229,3 +231,71 @@ def test_replaced_bundle_refuses_startup_before_database_access(bundle_paths: Lo
         (bundle_paths.program.parent / "Mediaforce").write_bytes(b"replaced-build")
         with pytest.raises(LoginItemError):
             verify_bundled_startup(bundle_paths.project_root, home=bundle_paths.home)
+
+
+def test_service_reopens_its_update_app_after_it_exits(bundle_paths: LoginItemPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mediaforce.ops import controller_deploy as deploy
+    from mediaforce.web import app as web_app
+
+    info = bundle_paths.project_root / "Contents/Info.plist"
+    info.write_bytes(plistlib.dumps({**plistlib.loads(info.read_bytes()), "SUFeedURL": "https://example.invalid/feed"}))
+    monkeypatch.setattr("mediaforce.ops.runtime_install.bundled_app_path", lambda: bundle_paths.project_root)
+    running = {42: bundle_paths.home / "Other.app"}
+    opened: list[list[str]] = []
+
+    def run(command: list[str]) -> subprocess.CompletedProcess[str]:
+        if command[0] == "/usr/bin/open":
+            opened.append(command)
+            running[43] = Path(command[-1])
+        rows = "\n".join(f"{pid}\t{app}" for pid, app in running.items())
+        return subprocess.CompletedProcess(command, 0, rows, "")
+
+    with ExitStack() as stack:
+        for worker in ("controller_storage", "host_recovery", "calibration_queue", "encode_queue", "catalog_refresh"):
+            stack.enter_context(patch.object(web_app, f"_start_{worker}_worker"))
+        stack.enter_context(patch.object(web_app, "_acquire_background_worker_leadership", return_value=Mock()))
+        worker_start = stack.enter_context(patch.object(web_app, "_start_supervised_worker"))
+        stack.enter_context(patch.object(deploy, "_run_update_app_command", run))
+        config = load_config(bundle_paths.config_path)
+        monkeypatch.delenv("XPC_SERVICE_NAME", raising=False)
+        web_app._start_background_workers(config)
+        worker_start.assert_not_called()
+        monkeypatch.setenv("XPC_SERVICE_NAME", bundle_paths.label)
+        web_app._start_background_workers(config)
+        worker_start.assert_called_once()
+        check = worker_start.call_args.kwargs["process_once_fn"]
+        check()
+        check()
+        assert len(opened) == 1 and running[43] == bundle_paths.project_root
+        del running[43]
+        check()
+        assert len(opened) == 2 and running[43] == bundle_paths.project_root
+
+
+def test_failed_update_app_launch_warns_once_and_retries(bundle_paths: LoginItemPaths) -> None:
+    from mediaforce.ops import controller_deploy as deploy
+
+    app = bundle_paths.project_root
+    watch = deploy.UpdateAppWatch(app, bundle_paths.working_directory, live=True)
+    running = False
+    warnings: list[str] = []
+
+    def run(command: list[str]) -> subprocess.CompletedProcess[str]:
+        if command[0] == "/usr/bin/open":
+            return subprocess.CompletedProcess(command, 1, "", "launch failed")
+        if command[-1] == "list":
+            return subprocess.CompletedProcess(command, 0, f"43\t{app}" if running else "", "")
+        warnings.append(command[-1])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    with patch.object(deploy, "_run_update_app_command", run):
+        for _ in range(2):
+            with pytest.raises(LoginItemError, match="launch failed"):
+                watch.check()
+        assert len(warnings) == 1 and "Mediaforce" in warnings[0]
+        running = True
+        watch.check()
+        running = False
+        with pytest.raises(LoginItemError, match="launch failed"):
+            watch.check()
+        assert len(warnings) == 2

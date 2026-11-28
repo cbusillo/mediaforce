@@ -4449,11 +4449,19 @@ def _start_background_workers(
         automatic_publish_sweep: Callable[[threading.Event], None] | None = None,
         sample_remake_sweep: Callable[[], None] | None = None,
 ) -> BackgroundWorkerRuntime | None:
+    from mediaforce.ops.controller_deploy import UpdateAppWatch
+
     lease = _acquire_background_worker_leadership(config)
     if lease is None:
         return None
+
     handles: list[SupervisedWorkerHandle] = []
     try:
+        if watch := UpdateAppWatch.for_service(config.paths.db_path.parent):
+            handles.append(_start_supervised_worker(
+                name="update-app-worker", process_once_fn=watch.check, poll_seconds=300,
+                failure_message="Mediaforce could not open the app to check for updates. It will try again.",
+            ))
         handles.append(_start_controller_storage_worker(config))
         handles.append(_start_host_recovery_worker(config))
         handles.append(_start_calibration_queue_worker(config))

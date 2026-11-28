@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import filecmp
 import json
+import os
 from functools import cached_property
 from http.client import HTTPException
 import plistlib
@@ -321,6 +322,55 @@ def _apps_running_from(install: Path, run: CommandRunner) -> list[int]:
     _require_success(listed, "list running apps")
     rows = (line.split("\t", 1) for line in listed.stdout.splitlines() if "\t" in line)
     return [int(pid) for pid, path in rows if Path(path).resolve() == install.resolve()]
+
+
+def _run_update_app_command(command: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, capture_output=True, encoding="utf-8", timeout=15, check=False)
+
+
+@dataclass(slots=True)
+class UpdateAppWatch:
+    app: Path
+    support: Path
+    live: bool
+    reopening: bool = False
+    notified: bool = False
+
+    @classmethod
+    def for_service(cls, support: Path) -> UpdateAppWatch | None:
+        from mediaforce.ops.runtime_install import bundled_app_path
+
+        app = bundled_app_path()
+        if app is None:
+            return None
+        label, _ = bundle_service(app)
+        if os.environ.get("XPC_SERVICE_NAME") != label:
+            return None
+        if not plistlib.loads((app / "Contents/Info.plist").read_bytes()).get("SUFeedURL"):
+            return None
+        return cls(app, support, live=label == SERVICE_LABEL)
+
+    def check(self) -> None:
+        if (read_update_intent(self.support) or {}).get("phase") == INSTALLING:
+            return
+        try:
+            if _apps_running_from(self.app, _run_update_app_command):
+                self.reopening = self.notified = False
+                return
+            _require_success(_run_update_app_command(["/usr/bin/open", "-g", "-j", str(self.app)]), "open Mediaforce for updates")
+        except (OSError, subprocess.TimeoutExpired, LoginItemError):
+            self._notify_once()
+            raise
+        if self.reopening:
+            self._notify_once()
+        self.reopening = True
+
+    def _notify_once(self) -> None:
+        if self.live and not self.notified:
+            _require_success(_run_update_app_command(["/usr/bin/osascript", "-e",
+                'display notification "Open Mediaforce so it can check for updates." with title "Mediaforce updates need attention"']),
+                "show the update warning")
+            self.notified = True
 
 
 def _running_build(app: Path) -> str | None:
