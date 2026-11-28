@@ -310,8 +310,11 @@ def relaunch_installed_app(install: Path, runner: CommandRunner | None = None) -
     for pid in pids:
         run(["/usr/bin/osascript", "-l", "JavaScript", "-e", RUNNING_APPS_SCRIPT, "quit", str(pid)])
     for _ in range(APP_QUIT_SECONDS):
-        if not _apps_running_from(install, run):
+        running = _apps_running_from(install, run)
+        if not running:
             _require_success(run(["/usr/bin/open", str(install)]), "open the installed app again")
+            return "relaunched"
+        if set(pids).isdisjoint(running):
             return "relaunched"
         time.sleep(1)
     return "needs a manual restart"
@@ -322,6 +325,12 @@ def _apps_running_from(install: Path, run: CommandRunner) -> list[int]:
     _require_success(listed, "list running apps")
     rows = (line.split("\t", 1) for line in listed.stdout.splitlines() if "\t" in line)
     return [int(pid) for pid, path in rows if Path(path).resolve() == install.resolve()]
+
+
+UPDATE_APP_NOTICE = """ObjC.import('CoreFoundation');
+const status = $.CFUserNotificationDisplayNotice(0, $.kCFUserNotificationNoteAlertLevel, null, null, null,
+    $('Mediaforce updates need attention'), $('Open Mediaforce and choose Check for Updates.'), null);
+if (status !== 0) throw Error('Could not show the update notice (' + status + ')');"""
 
 
 def _run_update_app_command(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -353,24 +362,18 @@ class UpdateAppWatch:
     def check(self) -> None:
         if (read_update_intent(self.support) or {}).get("phase") == INSTALLING:
             return
+        previously_missing = self.reopening
+        self.reopening = True
         try:
             if _apps_running_from(self.app, _run_update_app_command):
                 self.reopening = self.notified = False
-                return
-            _require_success(_run_update_app_command(["/usr/bin/open", "-g", "-j", str(self.app)]), "open Mediaforce for updates")
-        except (OSError, subprocess.TimeoutExpired, LoginItemError):
-            self._notify_once()
-            raise
-        if self.reopening:
-            self._notify_once()
-        self.reopening = True
-
-    def _notify_once(self) -> None:
-        if self.live and not self.notified:
-            _require_success(_run_update_app_command(["/usr/bin/osascript", "-e",
-                'display notification "Open Mediaforce so it can check for updates." with title "Mediaforce updates need attention"']),
-                "show the update warning")
-            self.notified = True
+            else:
+                _require_success(_run_update_app_command(["/usr/bin/open", "-g", "-j", str(self.app)]), "open Mediaforce for updates")
+        finally:
+            if previously_missing and self.reopening and self.live and not self.notified:
+                _require_success(_run_update_app_command(["/usr/bin/osascript", "-l", "JavaScript", "-e", UPDATE_APP_NOTICE]),
+                                 "show the update warning")
+                self.notified = True
 
 
 def _running_build(app: Path) -> str | None:

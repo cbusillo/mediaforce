@@ -118,7 +118,8 @@ the stage's saved copy.
 
 While the installed service runs, it checks at startup and every five minutes that its
 own update-enabled app is running. If the app has quit, the service opens it hidden.
-An app that cannot open or stay open triggers a notification to open Mediaforce.
+If two checks in a row cannot find the app running, macOS shows a notice to open
+Mediaforce and choose Check for Updates. The service keeps trying.
 Source servers and command-line smoke runs skip this check.
 
 Sparkle checks every hour (`SUScheduledCheckInterval`, its shortest). Check for

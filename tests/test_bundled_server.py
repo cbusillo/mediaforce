@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
 import plistlib
 import subprocess
-from unittest.mock import Mock, patch
+import threading
+from unittest.mock import patch
 
 import pytest
 
@@ -250,12 +250,12 @@ def test_service_reopens_its_update_app_after_it_exits(bundle_paths: LoginItemPa
         rows = "\n".join(f"{pid}\t{app}" for pid, app in running.items())
         return subprocess.CompletedProcess(command, 0, rows, "")
 
-    with ExitStack() as stack:
-        for worker in ("controller_storage", "host_recovery", "calibration_queue", "encode_queue", "catalog_refresh"):
-            stack.enter_context(patch.object(web_app, f"_start_{worker}_worker"))
-        stack.enter_context(patch.object(web_app, "_acquire_background_worker_leadership", return_value=Mock()))
-        worker_start = stack.enter_context(patch.object(web_app, "_start_supervised_worker"))
-        stack.enter_context(patch.object(deploy, "_run_update_app_command", run))
+    with (
+        patch.object(threading.Thread, "start"),
+        patch.object(web_app, "_acquire_background_worker_leadership"),
+        patch.object(web_app, "_start_supervised_worker") as worker_start,
+        patch.object(deploy, "_run_update_app_command", run),
+    ):
         config = load_config(bundle_paths.config_path)
         monkeypatch.delenv("XPC_SERVICE_NAME", raising=False)
         web_app._start_background_workers(config)
@@ -289,6 +289,9 @@ def test_failed_update_app_launch_warns_once_and_retries(bundle_paths: LoginItem
         return subprocess.CompletedProcess(command, 0, "", "")
 
     with patch.object(deploy, "_run_update_app_command", run):
+        with pytest.raises(LoginItemError, match="launch failed"):
+            watch.check()
+        assert not warnings
         for _ in range(2):
             with pytest.raises(LoginItemError, match="launch failed"):
                 watch.check()
@@ -296,6 +299,9 @@ def test_failed_update_app_launch_warns_once_and_retries(bundle_paths: LoginItem
         running = True
         watch.check()
         running = False
+        with pytest.raises(LoginItemError, match="launch failed"):
+            watch.check()
+        assert len(warnings) == 1
         with pytest.raises(LoginItemError, match="launch failed"):
             watch.check()
         assert len(warnings) == 2
