@@ -124,7 +124,7 @@ struct SampleWork: View {
                 Text(Words.staleNotice(.failing, lastHeard: nil))
                     .foregroundStyle(.secondary)
             } else {
-                ProgressView()
+                Text("Loading sample…").foregroundStyle(.secondary)
             }
         }
         .task(id: refreshes) { await watch() }

@@ -199,7 +199,8 @@ def test_rollback_after_a_write_inside_the_read_snapshot_does_not_reuse_the_writ
     engine.dispose()
 
 
-def test_reads_are_reused_across_requests_until_a_tracked_table_changes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("whole_table", [False, True])
+def test_reads_are_reused_across_requests_until_a_tracked_table_changes(tmp_path: Path, whole_table: bool) -> None:
     db_path = tmp_path / "library.sqlite3"
     run_migrations(db_path)
     engine = create_engine(f"sqlite:///{db_path}")
@@ -212,7 +213,7 @@ def test_reads_are_reused_across_requests_until_a_tracked_table_changes(tmp_path
 
     def read() -> list[tuple[str, str]]:
         with engine.connect() as connection, calculations.request(connection):
-            return reuse_library_calculation(connection, "series", (query,), (), lambda: [tuple(row) for row in connection.execute(query)])
+            return reuse_library_calculation(connection, "series", (series_metadata if whole_table else query,), (), lambda: [tuple(row) for row in connection.execute(query)])
 
     def write(*statements: str) -> None:
         with engine.begin() as writer:
@@ -223,7 +224,7 @@ def test_reads_are_reused_across_requests_until_a_tracked_table_changes(tmp_path
         assert read() == [("tv/Show", "first")]
         write("INSERT INTO work VALUES (1)")
         assert read() == [("tv/Show", "first")]
-        assert reads.call_count == 1
+        assert reads.call_count == (0 if whole_table else 1)
 
         write("INSERT INTO series_metadata (series_prefix, updated_at) VALUES ('tv/Other', 'added')")
         assert read() == [("tv/Other", "added"), ("tv/Show", "first")]

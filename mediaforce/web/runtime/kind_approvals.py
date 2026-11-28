@@ -635,7 +635,7 @@ def _kind_report(
 
     return season_kind_report(connection, library_types=offered_library_types(config), folder_approved=folder_approved,
                               measurement_roots=config.source_root_map,
-                              sample_seasons=sample_seasons)
+                              sample_seasons=sample_seasons, count_measured=False)
 
 
 @dataclass(frozen=True, slots=True)
