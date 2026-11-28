@@ -213,8 +213,9 @@ app.
   - `production_approval.py`
     - the one rule for which sample approval governs a file: the nearest folder
       holding an approval (the file, then its season, show and library). A
-      current look can cover an unapproved season or movie sample once sample
-      work ends. A saved sample at another scope keeps its review.
+      current look covers an unapproved season or movie sample that finished
+      before approval or before the title was sorted into the look. A newer
+      sample and a saved sample at another scope keep their review.
       Under a kind's approval, 4K comes down to the library's tallest picture
       unless the Director chose to keep it, which changes the approval's
       contract

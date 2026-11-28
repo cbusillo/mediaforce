@@ -28,11 +28,10 @@ from mediaforce.library.evidence_queue import original_check_wait_reasons, pause
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import media_scope_from_prefix
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
-from mediaforce.library.workflow_state import build_folder_workflow_state, build_folder_workflow_states_for_scopes
+from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes
 from mediaforce.library.motion_keep_state import library_item_source_sql
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
-from mediaforce.web.runtime.episode_progress import load_season_episode_progress
 from mediaforce.web.runtime.host_runtime import running_encode_counts_by_host
 from mediaforce.web.runtime.host_status import is_awaiting_first_check
 from mediaforce.web.runtime.page_state import PageStateSources, SAMPLE_RUNNING_STATUSES, SAMPLE_WAITING_STATUSES, card_page_states
@@ -113,7 +112,6 @@ def app_window_payload(
         storage_admits_work: bool,
         observed_at: datetime,
         production_roots: Collection[str] | None = None,
-        config: MediaforceConfig | None = None,
         kinds: Iterable[Mapping[str, Any]] = (),
         remaking_samples: Collection[str] = (),
         file_sample_cards: Callable[[Iterable[str]], list[dict[str, Any]]] | None = None,
@@ -156,7 +154,10 @@ def app_window_payload(
             "kinds_needing_you": pending_kinds,
             "animation_failures": [{"prefix": title["prefix"]} for group in kinds
                                   for title in group.get("animation_titles", []) if title.get("error")],
-            "seasons_needing_you": _season_decisions(connection, cards, waiting_samples, library_types, config),
+            "seasons_needing_you": [
+                decision for card in cards if card["prefix"] not in waiting_samples
+                and (decision := _season_decision(card)) is not None
+            ],
         },
         "library": _library_totals(items),
         "space_saved": _space_saved(items, promotions, finished, observed_at, kept),
@@ -174,33 +175,16 @@ def app_window_payload(
     }
 
 
-def _season_decisions(
-        connection: DBClient, cards: Iterable[Mapping[str, Any]], waiting_samples: set[str],
-        library_types: Mapping[str, str], config: MediaforceConfig | None,
-) -> list[dict[str, Any]]:
-    decisions = []
-    for card in cards:
-        state = card.get("page_state") or {}
-        prefix = card["prefix"]
-        if not state.get("needs_you") or prefix in waiting_samples:
-            continue
-        season = _tv_season(season_identity(prefix), card)
-        if state.get("key") == "making_season":
-            workflow = build_folder_workflow_state(connection, prefix, library_types=library_types)
-            files = load_season_episode_progress(connection, workflow.items, config=config)
-            if not any(_has_file_decision(file) for file in files):
-                continue
-            season.update(state="needs_help", action="review_files", tone="attention")
-        decisions.append(season)
-    return decisions
-
-
-def _has_file_decision(file: Mapping[str, Any]) -> bool:
-    if file["additional_wait_reasons"]:
-        return True
-    return file["stage"] == "needs_you" and (
-        file["wait_reason"] != {"code": "quality_floor_size_conflict"} or file["size_question"] is not None
-    )
+def _season_decision(card: Mapping[str, Any]) -> dict[str, Any] | None:
+    state = card.get("page_state") or {}
+    if not state.get("needs_you"):
+        return None
+    season = _tv_season(season_identity(str(card["prefix"])), card)
+    if season["state"] == "making_season":
+        if season["action"] != "review_files":
+            return None
+        season.update(state="needs_help", tone="attention")
+    return season
 
 
 def _kind_asks_the_director(kind: Mapping[str, Any]) -> bool:

@@ -1222,7 +1222,7 @@ def create_app(
         with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
             cards = [asdict(card) for card in _list_library_detail_cards(config, connection)]
             payload = app_window_payload(
-                connection, config=config,
+                connection,
                 production_roots=config.source_root_map.keys(),
                 library_types=config.library_type_map,
                 season_cards=cards,

@@ -720,22 +720,33 @@ def test_a_stopped_show_run_leaves_the_seasons_it_never_reached_ready(config: Me
     assert latest_run is not None and latest_run["job_id"] == "show-run"
 
 
-def test_running_folder_keeps_owner_child_problems_in_its_attention_fact(config: MediaforceConfig) -> None:
+@pytest.mark.parametrize(("questions", "analysis", "needs_you"), [
+    ([], {}, False),
+    ([{"goal_bytes": 100, "smallest_quality_safe_bytes": 110}], {}, True),
+    ([], {"compression_authorization": {"outcome": "denied"}}, True),
+])
+def test_running_folder_drops_an_empty_size_question_but_keeps_a_decision_or_authorization_hold(
+        config: MediaforceConfig, questions: list[dict[str, int]], analysis: dict[str, Any], needs_you: bool,
+) -> None:
     with open_db(config.paths.db_path) as connection:
         _insert_item(connection, EPISODE)
         _insert_encode_job(connection, "running-parent", prefix=SEASON, kind="folder", status="running")
+        _insert_encode_job(connection, "reunion", prefix=SEASON, parent="running-parent", kind="shard", status="needs_attention")
+        connection.execute(encode_jobs.update().where(encode_jobs.c.job_id == "reunion").values(
+            progress_json=json.dumps({"failure_analysis": analysis})))
         connection.execute(encode_jobs.update().where(encode_jobs.c.job_id == "running-parent").values(
             progress_json=json.dumps({"unfinished_breakdown": [
                 {"reason": "quality_floor_size_conflict", "label": "waiting for your OK to use more space",
-                 "count": 1, "needs_owner": True},
+                 "count": 1, "needs_owner": True, "size_questions": questions, "child_job_ids": ["reunion"]},
             ]}),
         ))
         workflow = build_folder_workflow_state(connection, SEASON, library_types=config.library_type_map).to_payload()
         assert workflow["counts"]["blocked"] == 0
-        assert workflow["needs_owner"] is True
+        assert workflow["needs_owner"] == needs_you
         state = _page_state(connection, config, SEASON, {})
         assert state["key"] == "making_season"
-        assert state["needs_you"] is True
+        assert state["needs_you"] == needs_you
+        assert (state["primary_action"] == "review_files") == needs_you
 
 
 def test_a_stopped_folder_run_is_judged_by_its_parts_own_records(config: MediaforceConfig) -> None:

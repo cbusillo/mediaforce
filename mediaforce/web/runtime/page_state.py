@@ -176,7 +176,9 @@ class PageStateSources:
 
 def decide_page_state(facts: PageStateFacts) -> PageState:
     state = _decide_page_state(facts)
-    state = replace(state, needs_you=_needs_you(state, facts))
+    needs_you = _needs_you(state, facts)
+    state = replace(state, needs_you=needs_you, primary_action=(
+        "review_files" if state.key == "making_season" and needs_you else state.primary_action))
     approval = facts.approval
     if approval is None:
         return state

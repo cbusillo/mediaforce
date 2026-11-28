@@ -6,7 +6,8 @@ folder page alike:
 - A file is governed by the nearest folder holding an approval: the file itself, then its season,
   then its show, then the library.
 - When no folder on that path holds an approval, a TV season's kind may govern it. A saved sample
-  at the season or movie title yields to its current approved look once sample work ends.
+  at the season or movie title yields to its look if it finished before approval or before the
+  current animation sort established coverage.
   Saved samples at other scopes keep their own review.
 - A production run records the contract of the approval it was queued under. Queueing leaves out
   every file whose governing approval has a different contract, such as a season with its own
@@ -120,7 +121,7 @@ def season_prefix_of(config: MediaforceConfig, rel_path: str) -> str | None:
 
 def sample_finished_before(job: Mapping[str, Any] | None, boundary: Any) -> bool:
     payload = object_dict(job)
-    if payload.get("lane") != "sample" or payload.get("status") not in {"pending_review", "completed", "failed", "stopped"}:
+    if payload.get("lane") != "sample" or payload.get("status") not in {"pending_review", "completed", "failed", "stopped", "needs_attention"}:
         return False
     try:
         finished = datetime.fromisoformat(str(payload.get("finished_at") or "").replace("Z", "+00:00"))

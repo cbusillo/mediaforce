@@ -17,13 +17,14 @@ from test_content_kinds import _admit_historical_original, _fingerprint, _item a
 
 from mediaforce.core.config import ConfigPaths, MediaforceConfig, upsert_runtime_folder_policy_override
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
-from mediaforce.core.db_tables import calibration_jobs, encode_jobs, library_item_evidence_state, library_items, metadata, motion_keep_decisions, series_metadata, source_admissions, source_generations, source_measurements, \
+from mediaforce.core.db_tables import animation_sorts, calibration_jobs, encode_jobs, library_item_evidence_state, library_items, metadata, motion_keep_decisions, series_metadata, source_measurements, \
     source_transitions, staged_artifacts
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, clear_terminal_encode_jobs_for_prefix, encode_run_manifest_files, \
     encode_run_manifest_rel_paths, load_encode_job, save_encode_job, save_queue_state
 from mediaforce.encoding.free_space import ReservePreflight
 from mediaforce.web.runtime.decision_evidence import CadenceQueuePartition
 from mediaforce.web.runtime.encode_runtime import CONTROLLER_RESTART_STOP_REASON, KEPT_ORIGINAL_TERMINAL_REASON, unfinished_child_reason
+from mediaforce.library.animation_probe import ANIMATION_PROBE
 from mediaforce.library.calculation_reuse import LibraryCalculations
 from mediaforce.library.content_kinds import look_group
 from mediaforce.library.source_evidence import append_measurement, append_version
@@ -1236,11 +1237,14 @@ def test_kind_page_keeps_the_newest_sample_even_when_its_season_has_finished(
     assert states[SEASON]["key"] == ("ready_to_compare" if stale_kind else "waiting_for_kind")
 
 
-def test_a_saved_show_sample_keeps_its_decision(tmp_path: Path) -> None:
+@pytest.mark.parametrize("finished_at", ["2026-10-29T01:00:00+00:00", "unknown", ""])
+@pytest.mark.parametrize("scope", [SEASON, "tv/Thriller"])
+def test_newer_or_unknown_samples_and_show_samples_keep_their_decision(
+        tmp_path: Path, finished_at: str, scope: str,
+) -> None:
     config = _config(tmp_path)
     _waiting_episode(config, EPISODE, 1_000)
-    scope = "tv/Thriller"
-    _finished_sample(config, scope)
+    _finished_sample(config, scope, finished_at)
     saved = _review_ready()
     load = _loader({scope: saved}, {SEASON: LIVE_ACTION})
     approve_kind(config, LIVE_ACTION, APPROVED_SEASON, _approved(config), approved_at="2026-10-29T00:00:00+00:00")
@@ -1918,6 +1922,12 @@ def test_finished_title_questions_yield_to_the_approved_look_in_the_window_and_q
     load = _loader({SEASON: _review_ready()} if has_draft else {}, {SEASON: kind})
     with open_db(config.paths.db_path) as connection:
         _completed_and_waiting_seasons(connection)
+        connection.execute(series_metadata.update().values(tmdb_genres_json='["Animation"]'))
+        _save_probe(connection, SEASON, 90 if kind == "cartoon" else 76)
+        probe = connection.execute(select(animation_sorts).where(animation_sorts.c.title == SEASON)).mappings().one()
+        connection.execute(library_item_evidence_state.insert().values(
+            library_item_id=probe["item_id"], evidence_kind=ANIMATION_PROBE, state="current", policy_hash=ANIMATION_PROBE,
+            work_source_fingerprint=probe["source"], work_status="completed", updated_at="2026-10-29T00:00:00Z"))
         connection.execute(calibration_jobs.update().values(status=status))
         connection.commit()
         with kind_snapshot(connection, config, load):
@@ -1926,6 +1936,9 @@ def test_finished_title_questions_yield_to_the_approved_look_in_the_window_and_q
     result, manifests = _queue(config, SEASON, load)
     assert result["ok"]
     assert manifests[0]["selection"]["production_approval_contract"] == production_approval_contract(source)
+    with open_db(config.paths.db_path) as connection:
+        connection.execute(calibration_jobs.update().values(finished_at="2026-10-30T00:00:00Z"))
+    assert effective_production_approval(config, EPISODE, load) is None
 
 
 def test_futuramas_passing_sample_at_the_selected_size_leads_other_cartoons(tmp_path: Path) -> None:
