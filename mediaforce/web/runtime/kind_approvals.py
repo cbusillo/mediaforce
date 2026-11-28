@@ -279,12 +279,17 @@ class KindAwareLoader:
         drafts = [prefix for prefix in approval_prefixes(rel_path) if load(config, prefix) is not None]
         if drafts and (drafts != [season] or not approval.current or approval.contract is None):
             return None
-        if (contents and season not in contents.title_samples) or not config.paths.db_path.exists():
+        if not config.paths.db_path.exists():
             return None if drafts else approval
+        accepted_sample = object_dict(load(config, season)).get("accepted_sample_job_id") if drafts else None
+        if contents and season not in contents.title_samples:
+            return approval if accepted_sample or not drafts else None
         with open_readonly_db(config.paths.db_path) as connection:
             job = contents.title_samples.get(season) if contents else load_latest_sample_job(connection, season)
             if job is None:
-                return None if drafts else approval
+                return approval if accepted_sample or not drafts else None
+            if accepted_sample and job.get("job_id") == accepted_sample and job.get("status") in {"completed", "pending_review"}:
+                return approval
             if sample_finished_before(job, calibration.get("kind_approved_at")):
                 return approval
             title = current_animation_title(connection, season, config.library_type_map)
