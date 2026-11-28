@@ -713,6 +713,20 @@ def test_release_quits_and_reopens_only_the_app_running_from_the_installed_path(
     assert apps.asked == [41] and apps.opened == [str(installed)] and 42 in apps.apps
 
 
+def test_release_recognizes_a_new_copy_opened_by_the_service(tmp_path: Path) -> None:
+    installed = tmp_path / "Mediaforce.app"
+    apps = RunningApps({41: installed})
+
+    def run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+        result = apps.run(arguments)
+        if apps.asked:
+            apps.apps[42] = installed
+        return result
+
+    assert controller_deploy.relaunch_installed_app(installed, run) == "relaunched"
+    assert apps.asked == [41] and not apps.opened
+
+
 def test_an_app_that_does_not_quit_is_left_open_and_named(tmp_path: Path) -> None:
     installed = tmp_path / "Mediaforce.app"
     apps = RunningApps({41: installed}, quits=False)
