@@ -3,9 +3,9 @@
 The rule, used by queueing, the run's saved plan, automatic publishing, manual publishing and the
 folder page alike:
 
-- A file is governed by the nearest folder holding an approval: the file itself, then its season,
-  then its show, then the library.
-- When no folder on that path holds an approval, a TV season's kind may govern it. A saved sample
+- The nearest folder approval governs a file. If the sampled file is gone and the folder has no
+  usable size goal, the replacement can follow its approved look.
+- When no folder on that path holds an approval, the title's kind may govern it. A saved sample
   at the season or movie title yields to its look if it finished before approval or before the
   current animation sort established coverage.
   Saved samples at other scopes keep their own review.
@@ -156,7 +156,7 @@ def holds_approval(calibration: Mapping[str, Any] | None) -> bool:
     return any(str(object_dict(calibration).get(field) or "").strip() for field in _APPROVAL_FIELDS)
 
 
-def _has_production_size(config: MediaforceConfig, approval: EffectiveApproval) -> bool:
+def _has_production_size(approval: EffectiveApproval) -> bool:
     request = object_dict(object_dict(approval.contract).get("operator_intent"))
     goal = object_dict(request.get("size_goal"))
     if float_value(goal.get("value_mb")) > 0 and (
@@ -164,7 +164,7 @@ def _has_production_size(config: MediaforceConfig, approval: EffectiveApproval) 
     ):
         return True
     video = object_dict(object_dict(approval.calibration.get("policy")).get("video"))
-    size = size_goal_from_policy(video, default_video_policy=object_dict(config.raw.get("video")))
+    size = size_goal_from_policy(video)
     return size.resolve(None).status in {"resolved", "missing_item_runtime"}
 
 
@@ -174,7 +174,7 @@ def _sampled_file_is_gone(config: MediaforceConfig, calibration: Mapping[str, An
     path = str(sample.get("rel_path") or "")
     if not (item_id > 0 or path) or not config.paths.db_path.is_file():
         return False
-    identity = library_items.c.id == item_id if item_id > 0 else library_items.c.rel_path == path
+    identity = (library_items.c.id == item_id) | (library_items.c.rel_path == path)
     with open_readonly_db(config.paths.db_path) as connection:
         return connection.scalar(select(library_items.c.id).where(identity, LIBRARY_ITEM_PRESENT).limit(1)) is None
 
@@ -190,10 +190,10 @@ def effective_production_approval(
         if holds_approval(calibration):
             payload = object_dict(calibration)
             folder = EffectiveApproval(prefix, payload, production_approval_contract(payload))
-            if (prefix == season_prefix_of(config, rel_path) and not _has_production_size(config, folder)
+            if (not _has_production_size(folder)
                     and review_gate(payload).get("can_confirm_full") and _sampled_file_is_gone(config, payload)):
                 shared = _kind_approval(config, rel_path, load_calibration_state)
-                if shared and shared.current and shared.contract and _has_production_size(config, shared):
+                if shared and shared.current and shared.contract and _has_production_size(shared):
                     return shared
             return folder
     return _kind_approval(config, rel_path, load_calibration_state)

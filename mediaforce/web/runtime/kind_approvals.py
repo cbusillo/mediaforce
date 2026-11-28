@@ -277,11 +277,18 @@ class KindAwareLoader:
             return None
         approval = EffectiveApproval(season, calibration, production_approval_contract(calibration), kind=kind)
         drafts = [prefix for prefix in approval_prefixes(rel_path) if load(config, prefix) is not None]
-        if drafts and (drafts != [season] or not approval.current or approval.contract is None):
+        if drafts and (len(drafts) != 1 or not approval.current or approval.contract is None):
             return None
         if not config.paths.db_path.exists():
             return None if drafts else approval
-        accepted_sample = object_dict(load(config, season)).get("accepted_sample_job_id") if drafts else None
+        accepted_sample = object_dict(load(config, drafts[0])).get("accepted_sample_job_id") if drafts else None
+        if drafts and drafts != [season]:
+            if not accepted_sample:
+                return None
+            with open_readonly_db(config.paths.db_path) as connection:
+                parent_job = load_latest_sample_job(connection, drafts[0])
+            if parent_job and parent_job.get("job_id") != accepted_sample:
+                return None
         if contents and season not in contents.title_samples:
             return approval if accepted_sample or not drafts else None
         with open_readonly_db(config.paths.db_path) as connection:

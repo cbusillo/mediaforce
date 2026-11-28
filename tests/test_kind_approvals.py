@@ -178,9 +178,12 @@ def test_a_folder_approval_comes_first_but_an_unapproved_sample_follows_its_kind
     assert by_own_sample(config, SEASON) == unapproved_own
 
 
-@pytest.mark.parametrize(("missing", "folder_size"), [(False, None), (True, 420), (True, None)])
+@pytest.mark.parametrize(("scope", "missing", "size_mode"), [
+    (SEASON, False, None), (SEASON, True, "absolute"), (SEASON, True, None),
+    (SEASON, True, "legacy"), ("tv/Thriller", True, None),
+])
 def test_only_a_missing_sample_without_a_folder_size_queues_the_replacement_under_its_look(
-        tmp_path: Path, missing: bool, folder_size: int | None,
+        tmp_path: Path, scope: str, missing: bool, size_mode: str | None,
 ) -> None:
     config = _config(tmp_path)
     original = f"{SEASON}/original.mkv"
@@ -190,17 +193,20 @@ def test_only_a_missing_sample_without_a_folder_size_queues_the_replacement_unde
     folder["sample_item"] = {"library_item_id": sampled, "rel_path": original}
     video = folder["policy"]["video"]
     video.clear()
-    if folder_size:
-        video.update({"size_goal_mode": "absolute", "target_size_mb": folder_size})
+    if size_mode == "absolute":
+        video.update({"size_goal_mode": size_mode, "target_size_mb": 420})
+    elif size_mode == "legacy":
+        config.raw["video"].update({"target_size_mb": 420, "target_runtime_minutes": 45})
+        video.update(config.raw["video"])
     folder["accepted_policy_hash"] = calibration_policy_hash(folder)
     shared = _approved(config)
     approve_kind(config, LIVE_ACTION, APPROVED_SEASON, shared, approved_at="2026-10-29T00:00:00+00:00")
     if missing:
         with open_db(config.paths.db_path) as connection:
             connection.execute(library_items.update().where(library_items.c.id == sampled).values(missing_since="2026-11-01"))
-    load = _loader({SEASON: folder}, {SEASON: LIVE_ACTION})
-    if not missing or folder_size:
-        assert production_calibration(config, EPISODE, load) == (SEASON, folder)
+    load = _loader({scope: folder}, {SEASON: LIVE_ACTION})
+    if not missing or size_mode == "absolute":
+        assert production_calibration(config, EPISODE, load) == (scope, folder)
         approval = effective_production_approval(config, EPISODE, load)
         assert approval is not None and approval.calibration == folder
         return
@@ -209,6 +215,7 @@ def test_only_a_missing_sample_without_a_folder_size_queues_the_replacement_unde
     assert manifests[0]["selection"]["production_approval_kind"] == LIVE_ACTION
     assert manifests[0]["selection"]["production_approval_contract"] == production_approval_contract(shared)
     assert [item["library_item_id"] for item in manifests[0]["items"]] == [replacement]
+    assert production_approval_matches(effective_production_approval(config, EPISODE, load), manifests[0], manifests[0]["items"][0])
 
 
 def test_no_seasons_kind_is_read_until_a_kind_is_approved(tmp_path: Path) -> None:

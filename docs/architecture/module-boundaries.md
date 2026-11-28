@@ -211,8 +211,7 @@ app.
       owner asked for (`tuning/size_goals.py`), so a sample is never left
       without one
   - `production_approval.py`
-    - the one rule for which sample approval governs a file: the nearest folder
-      holding an approval (the file, then its season, show and library). A
+    - resolves folder approvals and [replacement files](../development/developer-guide.md#looks-and-samples) for every production caller. A
       current look covers an unapproved season or movie sample that finished
       before approval or before the title was sorted into the look. A newer
       sample and a saved sample at another scope keep their review.
