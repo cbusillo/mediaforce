@@ -139,6 +139,7 @@ def app_window_payload(
                                               and not item.promoted and item.item_id not in kept))
     samples = _samples(sample_cards)
     waiting_samples = {sample["prefix"] for sample in samples["waiting_on_you"]}
+    season_decisions = (_season_decision(card) for card in cards if card["prefix"] not in waiting_samples)
     samples["waiting_on_you"] = [sample for sample in samples["waiting_on_you"]
                                  if sample["prefix"] not in kind_samples and sample["prefix"] not in remaking_samples]
     finished = _finished_seasons(items, promotions, seasons, kept)
@@ -154,10 +155,7 @@ def app_window_payload(
             "kinds_needing_you": pending_kinds,
             "animation_failures": [{"prefix": title["prefix"]} for group in kinds
                                   for title in group.get("animation_titles", []) if title.get("error")],
-            "seasons_needing_you": [
-                decision for card in cards if card["prefix"] not in waiting_samples
-                and (decision := _season_decision(card)) is not None
-            ],
+            "seasons_needing_you": [decision for decision in season_decisions if decision is not None],
         },
         "library": _library_totals(items),
         "space_saved": _space_saved(items, promotions, finished, observed_at, kept),
