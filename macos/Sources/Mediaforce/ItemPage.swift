@@ -100,6 +100,9 @@ struct ItemPage: View {
                                             Button("Cancel redo") { Task { await changeRedo(.cancel) } }
                                             Text("Cancelling keeps your episodes and makes their original backups available for cleanup in Space saved.")
                                                 .foregroundStyle(.secondary)
+                                        } else if redo.state == "running" {
+                                            Text("Original backups stay out of cleanup until this redo finishes.")
+                                                .foregroundStyle(.secondary)
                                         }
                                     }
                                     .disabled(working)
