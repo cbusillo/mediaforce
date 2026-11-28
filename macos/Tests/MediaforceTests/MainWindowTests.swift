@@ -319,6 +319,8 @@ final class MainWindowModelTests: XCTestCase {
         }
         let first = Task { await model.refreshKinds() }
         for await finish in held {
+            await model.refreshKinds(unlessLoading: true)
+            XCTAssertNil(model.kinds)
             await model.refreshKinds()
             finish(older)
         }

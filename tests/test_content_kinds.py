@@ -69,6 +69,23 @@ def test_every_measured_live_action_season_is_one_look_however_dark_or_repetitiv
                      "tv/Toons/Season 1": ("unmeasured", "animation_probe_pending"), "tv/Unknown/Season 1": ("unmeasured", "genres_unknown")}
 
 
+def test_look_page_checks_later_originals_when_the_first_has_no_measurement(connection: DBClient) -> None:
+    season = "tv/Drama/Season 1"
+    first = _item(connection, f"{season}/e01.mkv", status="promoted", codec="av1", current_dark=0.0)
+    _admit_historical_original(connection, first, dark=0.1)
+    connection.execute(source_measurements.delete())
+    _measured_season(connection, season, [(0.2, 0.2)])
+    connection.execute(series_metadata.insert().values(series_prefix="tv/Drama", tmdb_genres_json='["Drama"]', updated_at="now"))
+
+    def reported_kind(count_measured: bool) -> str:
+        report = season_kind_report(connection, library_types={"tv": "tv"}, folder_approved=lambda _: False, count_measured=count_measured)
+        return report["seasons"][0]["kind"]
+
+    assert reported_kind(False) == reported_kind(True) == "live_action"
+    connection.execute(source_measurements.delete())
+    assert reported_kind(False) == reported_kind(True) == "unmeasured"
+
+
 def test_movies_without_genres_keep_their_existing_group_but_extras_and_vr_never_join(connection: DBClient) -> None:
     feature = _item(connection, "movies/Heat (1995)/Heat.mkv", status="promoted", codec="av1", current_dark=0.0)
     _admit_historical_original(connection, feature, dark=0.5)

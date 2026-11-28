@@ -192,7 +192,10 @@ app.
       its approval, the shows already approved on a season of the kind with
       an episode to compare, the season whose sample is being made or waits
       to be watched or needs making again, and the seasons no kind covers;
-      approving extends a folder's own current
+      the look pages check for one verified measured original per season, while
+      the diagnostic report counts every measured original. The Mac shows the
+      selected look while its titles are loading.
+      Approving extends a folder's own current
       approval (`POST /api/app/kinds/{kind}/approve`), and stopping removes it
   - `app_samples.py`
     - the Mac app's sample facts and actions (`/api/app/samples/...`): a
