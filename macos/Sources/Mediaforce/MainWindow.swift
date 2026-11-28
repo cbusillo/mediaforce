@@ -15,6 +15,8 @@ final class MainWindowModel {
     private(set) var kinds: KindsFacts?
     private var kindsAttempted: Date?
     private var kindsRequest = 0
+    private(set) var loadingKinds = false
+    private(set) var kindsReadFailed = false
     // The player the full-screen window shows, while it is open.
     var theater: Theater?
     private(set) var connection: ServerState = .checking
@@ -67,7 +69,7 @@ final class MainWindowModel {
             lastHeard = .now
             problem = nil
             onFacts?(facts)
-            if kindsAttempted.map({ Date.now.timeIntervalSince($0) >= Self.kindsInterval }) ?? true { await refreshKinds() }
+            if kindsAttempted.map({ Date.now.timeIntervalSince($0) >= Self.kindsInterval }) ?? true { await refreshKinds(unlessLoading: true) }
         } catch is DecodingError {
             connection = .failing
             problem = ServerProblem(kind: .unreadableReply, at: .now)
@@ -81,12 +83,17 @@ final class MainWindowModel {
     }
 
     /// Reads the kinds again; a failed read keeps what was last heard, since the window's facts say if Mediaforce is down.
-    func refreshKinds() async {
+    func refreshKinds(unlessLoading: Bool = false) async {
+        if unlessLoading && loadingKinds { return }
+        loadingKinds = true
         kindsRequest += 1
         let request = kindsRequest
         kindsAttempted = .now
-        guard let kinds = try? await client.kinds(), request == kindsRequest else { return }
-        self.kinds = kinds
+        let response = try? await client.kinds()
+        guard request == kindsRequest else { return }
+        loadingKinds = false
+        kindsReadFailed = response == nil
+        if let response { kinds = response }
     }
 
     func startWatching() {
@@ -267,6 +274,8 @@ struct MainWindow: View {
                         }
                     }
                 }
+            } else if case .kind(let code) = navigation.place, model.connection == .checking {
+                KindLoadingPage(code: code)
             } else {
                 ServerStatusView(state: model.connection, lastHeard: model.lastHeard, problem: model.problem,
                                  headlineInTitleBar: true) {
@@ -384,14 +393,18 @@ struct Sidebar: View {
                 ForEach(Self.top, id: \.self) { place in
                     row(place).tag(place)
                 }
-                if let kinds = model.kinds {
-                    DisclosureGroup(isExpanded: $kindsShown) {
+                DisclosureGroup(isExpanded: $kindsShown) {
+                    if let kinds = model.kinds {
                         ForEach(kinds.kinds) { kind in
                             KindSidebarRow(kind: kind).tag(Place.kind(kind.kind))
                         }
-                    } label: {
-                        Label(Words.howItShouldLook, systemImage: "slider.horizontal.below.square.and.square.filled")
+                    } else {
+                        ForEach(["live_action", "cartoon"], id: \.self) { code in
+                            Text(Words.kindName(code)).tag(Place.kind(code))
+                        }
                     }
+                } label: {
+                    Label(Words.howItShouldLook, systemImage: "slider.horizontal.below.square.and.square.filled")
                 }
             }
             .listStyle(.sidebar)
@@ -484,13 +497,7 @@ struct MainPage: View {
             case .seasonsWithoutKind:
                 MediaPage(model: model, onlySeasons: model.kinds?.leftOut, showEverything: { open(.media) }, kind: .tv) { open(.item($0)) }
             case .kind(let code):
-                if let kind = model.kinds?.kinds.first(where: { $0.kind == code }) {
-                    KindPage(kind: kind, leftOut: model.kinds?.leftOut.count ?? 0, model: model,
-                             openItem: { open(.item($0)) }, openSample: { open(.sample($0)) },
-                             openLeftOut: { open(.seasonsWithoutKind) })
-                } else {
-                    LibraryPage(model: model, open: open)
-                }
+                KindDestination(code: code, model: model, open: open)
             default: LibraryPage(model: model, open: open)
             }
         }

@@ -95,7 +95,6 @@ struct KindPage: View {
         }
         // The page stays when another kind opens, so a kind with nothing to watch must not keep the last one playing.
         .onChange(of: setting?.libraryItemId) { _, episode in if episode == nil { players.pause() } }
-        .task { await model.refreshKinds() }
         .onDisappear { players.pause() }
     }
 
@@ -136,6 +135,60 @@ struct KindPage: View {
             await model.refreshKinds()
             asking = false
         }
+    }
+}
+
+struct KindDestination: View {
+    let code: String
+    let model: MainWindowModel
+    let open: (Place) -> Void
+
+    var body: some View {
+        Group {
+            if let facts = model.kinds, let kind = facts.kinds.first(where: { $0.kind == code }) {
+                KindPage(kind: kind, leftOut: facts.leftOut.count, model: model,
+                         openItem: { open(.item($0)) }, openSample: { open(.sample($0)) },
+                         openLeftOut: { open(.seasonsWithoutKind) })
+            } else if model.kindsReadFailed && !model.loadingKinds {
+                ContentUnavailableView {
+                    Text("Couldn’t load this look.")
+                } actions: {
+                    Button("Try again") { Task { await model.refreshKinds(unlessLoading: true) } }
+                }
+            } else if model.kinds != nil {
+                Text("This look is unavailable.").foregroundStyle(.secondary)
+            } else {
+                KindLoadingPage(code: code)
+            }
+        }
+        .navigationTitle(Words.kindName(code))
+        .onChange(of: code, initial: true) { Task { await model.refreshKinds(unlessLoading: true) } }
+    }
+}
+
+struct KindLoadingPage: View {
+    let code: String
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.quaternary)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay { Text("Loading this look…").foregroundStyle(.secondary) }
+                Text(code == "cartoon" ? "Animation looks" : Words.titlesOfThisKind).font(.headline)
+                ForEach(0..<3) { _ in
+                    Divider()
+                    Text("Title and look").redacted(reason: .placeholder).accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: 1000, alignment: .leading)
+            .padding(.horizontal, 34)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .navigationTitle(Words.kindName(code))
     }
 }
 

@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import Select, Table, TableClause, TextClause
+from sqlalchemy import Select, Table, TableClause, TextClause, select
 from sqlalchemy.sql import visitors
 
 from mediaforce.core.db import DBClient
@@ -33,17 +33,21 @@ class LibraryCalculations:
             finally:
                 _request.reset(token)
 
-    def saved_inputs(self, connection: DBClient, queries: Sequence[Select]) -> object:
+    def saved_inputs(self, connection: DBClient, queries: Sequence[Select | Table]) -> object:
         driver = cast(SQLiteConnection, connection.connection.driver_connection)
         request = _request.get()
         clean_snapshot = request is not None and request.connection is connection and request.total_changes == driver.total_changes
         if driver.in_transaction and not clean_snapshot:
-            return tuple(_saved_input_digest(connection, query) for query in queries)
+            return tuple(_saved_input_digest(connection, select(query) if isinstance(query, Table) else query) for query in queries)
         revision = _database_revision(connection)
         tokens = _table_change_tokens(connection) if driver.in_transaction else {}
         with self._lock:
             digests = []
-            for query in queries:
+            for source in queries:
+                if isinstance(source, Table) and source.name in tokens:
+                    digests.append((source.name, tokens[source.name]))
+                    continue
+                query = select(source) if isinstance(source, Table) else source
                 compiled = query.compile()
                 key = repr((str(compiled), compiled.params))
                 state = _tables_state(query, tokens) or revision
@@ -79,7 +83,7 @@ _request: ContextVar[_CalculationRequest | None] = ContextVar("library_calculati
 def reuse_library_calculation[T](
     connection: DBClient,
     name: str,
-    queries: Sequence[Select],
+    queries: Sequence[Select | Table],
     inputs: object,
     calculate: Callable[[], T],
     *,

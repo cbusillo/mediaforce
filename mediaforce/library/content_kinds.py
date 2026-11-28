@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import batched
+from itertools import batched, chain
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
@@ -100,18 +100,25 @@ def _admitted_item_ids(connection: DBClient, *, item_ids: Collection[int] | None
     return {int(row.id) for row in active_sources if row.generation_id in admitted}
 
 
-def _measured_originals(
-        episodes: Sequence[Mapping[str, Any]],
-        admitted: set[int],
-        evidence_by_item: Mapping[int, SourceEvidence],
-) -> list[bool]:
-    """For each episode, whether its admitted original's picture is measured with a trusted fingerprint."""
-    measured = []
-    for item in episodes:
-        evidence = evidence_by_item.get(int(item["id"])) if int(item["id"]) in admitted else None
-        fingerprint = evidence.traits["media_fingerprint"] if evidence is not None and evidence.original_version_id is not None else None
-        measured.append(fingerprint is not None and fingerprint.tier in {"proven", "probable"} and fingerprint_measured(fingerprint.summary))
-    return measured
+def _original_measured(evidence: SourceEvidence | None) -> bool:
+    if evidence is None or evidence.original_version_id is None:
+        return False
+    fingerprint = evidence.traits["media_fingerprint"]
+    return fingerprint.tier in {"proven", "probable"} and fingerprint_measured(fingerprint.summary)
+
+
+def _season_evidence(
+        connection: DBClient, admitted_by_season: Mapping[str, list[int]], *, count_measured: bool,
+) -> dict[int, SourceEvidence]:
+    context = load_source_evidence_context(connection)
+    groups = admitted_by_season.values()
+    if count_measured:
+        return load_source_evidence_bulk(connection, chain.from_iterable(groups), context=context)
+    evidence = load_source_evidence_bulk(connection, (ids[0] for ids in groups if ids), context=context)
+    unchecked = [item_id for ids in groups if ids and not _original_measured(evidence.get(ids[0])) for item_id in ids[1:]]
+    if unchecked:
+        evidence.update(load_source_evidence_bulk(connection, unchecked, context=context))
+    return evidence
 
 
 def _in_folder(prefix: str) -> tuple[Any, Any]:
@@ -137,24 +144,24 @@ def look_group(library_types: Mapping[str, str], rel_path: str) -> str | None:
     Files sitting directly in a show folder are in no season; a movie's extras and unrecognised nested files are in
     no title, so a look never covers them.
     """
-    return _look_group(tuple(library_types.items()), str(rel_path or ""))
+    return _look_membership(tuple(library_types.items()), str(rel_path or ""))[0]
 
 
 @lru_cache(maxsize=1 << 17)
-def _look_group(library_type_items: tuple[tuple[str, str], ...], rel_path: str) -> str | None:
+def _look_membership(library_type_items: tuple[tuple[str, str], ...], rel_path: str) -> tuple[str | None, str | None]:
     library_types = dict(library_type_items)
     path = PurePosixPath(rel_path.strip().strip("/"))
     if not path.parts:
-        return None
+        return None, None
     root = path.parts[0]
     library_type = normalize_library_type(library_types.get(root), key=root)
     if library_type == "movie":
         membership = classify_movie_path(path.as_posix(), root=root)
-        return membership.title_prefix if membership is not None and membership.role == "feature" else None
+        return (membership.title_prefix if membership is not None and membership.role == "feature" else None), None
     if len(path.parts) < 3 or (len(path.parts) == 3 and path.suffix):
-        return None
+        return None, None
     identity = season_identity({"rel_path": path.as_posix()}, library_types=library_types)
-    return identity.season_prefix if identity is not None else None
+    return (identity.season_prefix, identity.series_prefix) if identity else (None, None)
 
 
 def _seasons(
@@ -163,13 +170,14 @@ def _seasons(
     """Files by the season or movie title a look covers, and each TV season's show; a movie title has no show."""
     seasons: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     series_of: dict[str, str] = {}
+    types = tuple(library_types.items())
     for item in items:
-        group = look_group(library_types, str(item["rel_path"]))
+        group, series = _look_membership(types, str(item["rel_path"] or ""))
         if group is None:
             continue
         seasons[group].append(item)
-        if (identity := season_identity(dict(item), library_types=library_types)) is not None:
-            series_of[group] = identity.series_prefix
+        if series is not None:
+            series_of[group] = series
     return seasons, series_of
 
 
@@ -317,7 +325,7 @@ def season_grouping(
         connection, (int(item["id"]) for item in episodes if int(item["id"]) in admitted),
         context=load_source_evidence_context(connection),
     )
-    measured = _measured_originals(episodes, admitted, evidence_by_item)
+    measured = [_original_measured(evidence_by_item.get(int(item["id"]))) for item in episodes]
     series = series_of.get(season_prefix)
     genres = _series_animation(connection, series) if series else {}
     sorts = _animation_titles(connection, seasons, series_of, genres, prefix=season_prefix, known_sources=evidence_by_item)
@@ -371,7 +379,8 @@ def season_kind_report(
         library_types: Mapping[str, str],
         folder_approved: Callable[[str], bool],
         sample_seasons: Collection[str] = (),
-    measurement_roots: Collection[str] | None = None,
+        measurement_roots: Collection[str] | None = None,
+        count_measured: bool = True,
 ) -> dict[str, Any]:
     items = _present_items(connection)
     seasons, series_of = _seasons(items, library_types)
@@ -389,13 +398,10 @@ def season_kind_report(
     animation = _series_animation(connection)
     def measure() -> tuple[dict[str, list[str]], dict[str, SeasonGrouping], dict[str, AnimationTitle]]:
         admitted = _admitted_item_ids(connection)
-        context = load_source_evidence_context(connection)
-        evidence = load_source_evidence_bulk(
-            connection, (int(item["id"]) for prefix in measured_seasons for item in seasons[prefix] if int(item["id"]) in admitted),
-            context=context,
-        )
+        admitted_by_season = {prefix: [item["id"] for item in seasons[prefix] if item["id"] in admitted] for prefix in measured_seasons}
+        evidence = _season_evidence(connection, admitted_by_season, count_measured=count_measured)
         animation_titles = _animation_titles(connection, seasons, series_of, animation, known_sources=evidence)
-        measured_groupings = {prefix: season_kind(_measured_originals(seasons[prefix], admitted, evidence),
+        measured_groupings = {prefix: season_kind([_original_measured(evidence.get(item["id"])) for item in seasons[prefix]],
                                          animated=_animated(seasons[prefix], series_of.get(prefix), animation), sort=animation_titles.get(prefix)) for prefix in measured_seasons}
         reasons = {prefix: _measurement_reasons(waiting_by_season[prefix], evidence, {}, measurement_roots)
                    for prefix, measured_grouping in measured_groupings.items() if measured_grouping.reason == "no_measured_original"}
@@ -409,9 +415,9 @@ def season_kind_report(
          select(library_items.c.id, library_items.c.rel_path, library_items.c.media_root, library_items.c.video_codec,
                 library_items.c.size_bytes, library_items.c.status, library_items.c.active_source_version_id,
                 library_items.c.content_version_fingerprint, library_items.c.fingerprint, library_items.c.missing_since),
-         *(select(table) for table in (source_versions, source_admissions, source_measurements, source_transitions, source_moves,
-                                      staged_artifacts, target_production_outcomes, series_metadata, plex_item_metadata, motion_keep_decisions, animation_sorts))),
-        (frozenset(measured_seasons), tuple(sorted(library_types.items())), confirmations,
+         source_versions, source_admissions, source_measurements, source_transitions, source_moves,
+         staged_artifacts, target_production_outcomes, series_metadata, plex_item_metadata, motion_keep_decisions, animation_sorts),
+        (count_measured, frozenset(measured_seasons), tuple(sorted(library_types.items())), confirmations,
          None if measurement_roots is None else frozenset(measurement_roots),
          json.dumps(HISTORICAL_OUTPUT_PROFILES, sort_keys=True), encoder_rule_hash()), measure,
         inputs_current=lambda: confirmations == _original_confirmation_inputs(connection),
@@ -430,7 +436,10 @@ def season_kind_report(
         waiting_bytes = sum(int_value(item["size_bytes"]) for item in waiting)
         totals[grouping.kind]["seasons"] += 1
         totals[grouping.kind]["waiting_bytes"] += waiting_bytes
-        rows.append({"season": prefix, **grouping.to_payload(),
+        facts = grouping.to_payload()
+        if not count_measured:
+            del facts["measured"]
+        rows.append({"season": prefix, **facts,
                      "measurement_reasons": sorted(set(reasons_by_season.get(prefix, ()))
                                                    | {failed[int(item["id"])] for item in waiting if int(item["id"]) in failed})
                      if grouping.reason == "no_measured_original" else [],
