@@ -149,31 +149,37 @@ struct KindDestination: View {
                 KindPage(kind: kind, leftOut: facts.leftOut.count, model: model,
                          openItem: { open(.item($0)) }, openSample: { open(.sample($0)) },
                          openLeftOut: { open(.seasonsWithoutKind) })
+            } else if model.kindsReadFailed && !model.loadingKinds {
+                ContentUnavailableView {
+                    Text("Couldn’t load this look.")
+                } actions: {
+                    Button("Try again") { Task { await model.refreshKinds(unlessLoading: true) } }
+                }
+            } else if model.kinds != nil {
+                Text("This look is unavailable.").foregroundStyle(.secondary)
             } else {
-                placeholder
+                KindLoadingPage(code: code)
             }
         }
+        .navigationTitle(Words.kindName(code))
         .onChange(of: code, initial: true) { Task { await model.refreshKinds(unlessLoading: true) } }
     }
+}
 
-    private var placeholder: some View {
+struct KindLoadingPage: View {
+    let code: String
+
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if model.kindsReadFailed && !model.loadingKinds {
-                    Text("Couldn’t load this look.").foregroundStyle(.secondary)
-                    Button("Try again") { Task { await model.refreshKinds(unlessLoading: true) } }
-                } else if model.kinds != nil {
-                    Text("This look is unavailable.").foregroundStyle(.secondary)
-                } else {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary)
-                        .aspectRatio(16 / 9, contentMode: .fit)
-                        .overlay { Text("Loading this look…").foregroundStyle(.secondary) }
-                    Text(code == "cartoon" ? "Animation looks" : Words.titlesOfThisKind).font(.headline)
-                    ForEach(0..<3) { _ in
-                        Divider()
-                        Text("Title and look").redacted(reason: .placeholder).accessibilityHidden(true)
-                    }
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.quaternary)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay { Text("Loading this look…").foregroundStyle(.secondary) }
+                Text(code == "cartoon" ? "Animation looks" : Words.titlesOfThisKind).font(.headline)
+                ForEach(0..<3) { _ in
+                    Divider()
+                    Text("Title and look").redacted(reason: .placeholder).accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: 1000, alignment: .leading)

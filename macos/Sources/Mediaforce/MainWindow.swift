@@ -275,7 +275,7 @@ struct MainWindow: View {
                     }
                 }
             } else if case .kind(let code) = navigation.place, model.connection == .checking {
-                KindDestination(code: code, model: model) { navigation.open($0) }
+                KindLoadingPage(code: code)
             } else {
                 ServerStatusView(state: model.connection, lastHeard: model.lastHeard, problem: model.problem,
                                  headlineInTitleBar: true) {
