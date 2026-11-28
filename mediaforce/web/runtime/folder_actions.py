@@ -45,7 +45,7 @@ from mediaforce.tuning.calibration_jobs import resolve_pending_review_job
 from mediaforce.tuning.size_goals import operator_intent_from_policy
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND
 from mediaforce.web.runtime.job_runtime import sample_target_size_failure
-from mediaforce.web.runtime.season_redo import archived_redo_items, cartoon_redo_approval, remaining_redo_files, run_approval
+from mediaforce.web.runtime.season_redo import archived_redo_items, cartoon_redo_approval, redo_start_blocker, remaining_redo_files, run_approval
 from mediaforce.web.runtime.manifest_reads import ManifestReader, read_manifest
 from mediaforce.web.runtime.decision_evidence import CadenceSafetyPartition, cadence_queue_partition, \
     cadence_safety_partition, older_season_cadence_payload
@@ -811,6 +811,8 @@ def queue_folder_encode_action(
         if season_redo:
             if scope.kind != "tv_season" or not redo or redo["state"] not in {"stopped", "running"}:
                 return {"ok": False, "message": "Stop this season before starting its redo."}
+            if blocker := redo_start_blocker(connection, config, normalized_prefix, redo["state"]):
+                return {"ok": False, "message": blocker}
             approval = cartoon_redo_approval(config, normalized_prefix)
             if not approval:
                 return {"ok": False, "code": "cartoon_approval_needed", "message": "Waiting for approval of the cartoon look."}

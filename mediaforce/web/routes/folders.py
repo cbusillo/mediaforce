@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from mediaforce.core.process_control import ManagedProcessController
+from mediaforce.web.runtime.season_redo import cancel_pending_redo
 
 
 def _request_flag(body: object, key: str) -> bool:
@@ -90,6 +91,11 @@ def register_folder_routes(
 
     if stop_season is not None and redo_season is not None:
         stop, redo = stop_season, redo_season
+
+        @app.post("/api/folders/{prefix:path}/cancel-redo")
+        def api_cancel_redo(prefix: str) -> JSONResponse:
+            result = cancel_pending_redo(app.state.config, prefix.strip("/"))
+            return JSONResponse(result, status_code=200 if result["ok"] else 409)
 
         @app.post("/api/folders/{prefix:path}/stop-season")
         def api_stop_season(prefix: str) -> JSONResponse:

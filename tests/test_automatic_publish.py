@@ -1638,6 +1638,33 @@ def test_an_install_hold_keeps_every_library_change_waiting(config: MediaforceCo
     assert clear_archive_cleanup_action(config)["removed_count"] == len(backups)
 
 
+@pytest.mark.parametrize("state", ["marked", "stopped", "running"])
+def test_cancel_redo_releases_only_a_pending_seasons_backups(config: MediaforceConfig, state: str) -> None:
+    from test_web_route_security import _route_endpoint
+    from mediaforce.core.db_tables import season_redos
+    from mediaforce.web.runtime.archive_cleanup import archive_cleanup_summary
+
+    season = "tv/Show/Season 1"
+    other = season + "0"
+    _, episode, _ = _stage(config, f"{season}/one.mkv")
+    _, sibling, _ = _stage(config, f"{other}/two.mkv")
+    _run(config)
+    with open_db(config.paths.db_path) as connection:
+        connection.execute(season_redos.insert(), [{"prefix": season, "state": state}, {"prefix": other, "state": "marked"}])
+    assert archive_cleanup_summary(config)["file_count"] == 0
+    with patch.object(web_app, "load_config", return_value=config):
+        action = _route_endpoint(web_app.create_app(config.paths.config_path), "/api/folders/{prefix:path}/cancel-redo", "POST")
+    pending = state != "running"
+    assert action(season).status_code == (200 if pending else 409)
+    assert archive_cleanup_summary(config)["file_count"] == int(pending)
+    with open_db(config.paths.db_path) as connection:
+        reserved = set(connection.execute(select(season_redos.c.prefix)).scalars())
+    assert reserved == ({other} if pending else {season, other})
+    for file in (episode, sibling):
+        assert Path(file["source_path"]).read_bytes() == b"av1"
+        assert (config.archive_root / file["rel_path"]).read_bytes() == b"original media file"
+
+
 def test_cleanup_keeps_marked_season_backups_including_later_publications(config: MediaforceConfig) -> None:
     from mediaforce.core.db_tables import season_redos
     from mediaforce.web.runtime.archive_cleanup import archive_cleanup_summary

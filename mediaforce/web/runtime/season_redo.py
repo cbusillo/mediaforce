@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow, open_db
@@ -19,6 +19,7 @@ from mediaforce.encoding.encode_queue import (
     QUEUED_ENCODE_JOB_STATUSES,
     load_active_encode_jobs_for_prefix,
 )
+from mediaforce.library.content_kinds import current_animation_title
 from mediaforce.library.media_scopes import (
     scope_descendant_filter,
     scope_rel_path_filter,
@@ -82,6 +83,25 @@ def approved_redo_item(config: MediaforceConfig, prefix: str, stage: DBRow) -> d
     ):
         return None
     return {**item, "redo_season": prefix}
+
+
+def redo_start_blocker(connection: DBClient, config: MediaforceConfig, prefix: str, state: str) -> str | None:
+    if state in {"marked", "stopped"}:
+        title = current_animation_title(connection, prefix, config.library_type_map)
+        if title and title.look == "live_action":
+            return "This season uses the live action look. It doesn’t need the cartoon redo."
+    return None
+
+
+def cancel_pending_redo(config: MediaforceConfig, prefix: str) -> dict[str, Any]:
+    with open_db(config.paths.db_path) as connection:
+        cancelled = connection.execute(
+            delete(season_redos).where(season_redos.c.prefix == prefix, season_redos.c.state.in_(("marked", "stopped")))
+            .returning(season_redos.c.prefix)
+        ).scalar_one_or_none()
+    if cancelled is None:
+        return {"ok": False, "message": "This season has no pending redo to cancel."}
+    return {"ok": True}
 
 
 def stop_redo_season(config: MediaforceConfig, prefix: str) -> dict[str, Any]:

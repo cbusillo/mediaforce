@@ -80,19 +80,25 @@ struct ItemPage: View {
                                 }
                                 if let redo = facts.seasonRedo {
                                     VStack(alignment: .leading, spacing: 6) {
-                                        Text("Original backups are kept until this season’s redo finishes.")
-                                        if redo.state == "marked" {
-                                            Button("Stop this season") { Task { await changeRedo(stop: true) } }
+                                        if let reason = redo.startBlocker {
+                                            Text(reason)
+                                        } else if redo.state == "marked" {
+                                            Button("Stop this season") { Task { await changeRedo(.stop) } }
                                             Text("Queued episodes will stop. Running episodes can finish.")
                                                 .foregroundStyle(.secondary)
                                         } else if redo.active == true {
                                             Text("Redoing this season. Each current episode stays in place until its replacement passes.")
                                                 .foregroundStyle(.secondary)
                                         } else {
-                                            Button("Redo at the cartoon look") { Task { await changeRedo(stop: false) } }
+                                            Button("Redo at the cartoon look") { Task { await changeRedo(.start) } }
                                                 .disabled(!redo.approved)
                                             Text(redo.approved ? "Each episode keeps its current copy until the new one passes its checks." :
                                                     "Waiting for approval of the cartoon look.")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if redo.state == "marked" || redo.state == "stopped" {
+                                            Button("Cancel redo") { Task { await changeRedo(.cancel) } }
+                                            Text("Cancelling keeps your episodes and makes their original backups available for cleanup in Space saved.")
                                                 .foregroundStyle(.secondary)
                                         }
                                     }
@@ -183,11 +189,11 @@ struct ItemPage: View {
         await refresh()
     }
 
-    private func changeRedo(stop: Bool) async {
+    private func changeRedo(_ action: MediaforceClient.SeasonRedoAction) async {
         working = true
         defer { working = false }
         do {
-            let result = try await model.client.changeSeasonRedo(prefix, stop: stop)
+            let result = try await model.client.changeSeasonRedo(prefix, action)
             if let message = result.message { notice = ActionNotice(title: title, message: message) }
             else if !result.ok { notice = .unanswered }
         } catch { notice = .unanswered }
