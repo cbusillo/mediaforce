@@ -15,7 +15,8 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import library_items, staged_artifacts
 from mediaforce.core.type_defs import float_value, object_dict
-from mediaforce.encoding.duration_estimate import estimate_encode_duration, host_identity_tokens, load_encode_duration_samples
+from mediaforce.encoding.duration_estimate import estimate_encode_duration, host_identity_tokens, load_encode_duration_samples, running_encode_finish
+from mediaforce.ops.runtime_install import read_update_intent
 from mediaforce.hosts.config import host_targets_current_machine
 from mediaforce.web.runtime.app_window import season_identity
 from mediaforce.web.runtime.encode_scheduler import (
@@ -79,7 +80,9 @@ def computers_payload(
             "recent": [_recent(file) for file in own[:RECENT_FILE_LIMIT]],
             **{field: computer.get(field) for field in FIX_FIELDS},
         })
-    return {"observed_at": observed_at.isoformat(timespec="seconds"), "computers": rows}
+    intent = read_update_intent(config.paths.db_path.parent)
+    return {"observed_at": observed_at.isoformat(timespec="seconds"), "computers": rows,
+            "update_waiting_for": intent.get("original_encodes", []) if intent and intent.get("phase") == "draining" else None}
 
 
 def _finished_files(connection: DBClient) -> list[_Finished]:
@@ -141,12 +144,11 @@ def _running(job: Mapping[str, Any]) -> dict[str, Any]:
     identity = _file_identity(rel_path) if rel_path else {**season_identity(str(job["prefix"])), "episode": None}
     percent = progress.get("percent_complete")
     stage = STARTING_STATES.get(str(progress.get("progress_state") or "").lower(), "compressing")
-    eta = float_value(progress.get("eta_seconds"))
-    updated = _timestamp(progress.get("updated_at"))
+    finish = running_encode_finish(progress)
     return {
         "id": job["job_id"], "run": job.get("started_at"), **identity, "stage": stage,
         "progress": min(1.0, max(0.0, float_value(percent) / 100)) if percent is not None and stage == "compressing" else None,
-        "finishes_at": (updated + timedelta(seconds=eta)).isoformat() if eta > 0 and updated else None,
+        "finishes_at": finish.isoformat() if finish else None,
         "file_count": int(job.get("item_count") or 1),
     }
 

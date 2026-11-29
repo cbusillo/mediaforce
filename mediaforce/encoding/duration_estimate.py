@@ -4,7 +4,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -225,6 +225,12 @@ def estimate_encode_job_duration(
         host_sample_size=min(estimate.host_sample_size for estimate in item_estimates),
         confidence=confidence,
     )
+
+
+def running_encode_finish(progress: dict[str, Any]) -> datetime | None:
+    seconds = float_value(progress.get("eta_seconds"))
+    measured = _parse_timestamp(progress.get("updated_at"))
+    return measured + timedelta(seconds=seconds) if measured is not None and seconds > 0 else None
 
 
 def estimate_fits_before_schedule_close(

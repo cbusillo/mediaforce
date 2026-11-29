@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import plistlib
 from datetime import datetime, timedelta, timezone
 import shutil
@@ -16,7 +15,7 @@ import pytest
 
 from mediaforce.core.db import open_db
 from mediaforce.encoding.delivery_lock import delivery_lock
-from mediaforce.encoding.encode_queue import load_queue_state, save_queue_state
+from mediaforce.encoding.encode_queue import load_queue_state, save_encode_job, save_queue_state
 from mediaforce.library.background_work import background_work_is_paused, load_background_work_state
 from mediaforce.ops import controller_deploy as deploy
 from mediaforce.ops.login_item import LoginItemPaths, render_login_item_plist
@@ -30,7 +29,6 @@ class FakeServer:
     def __init__(self, update: deploy.AppUpdate) -> None:
         self.update = update
         self.running = {"encode": 0, "sample": 0}
-        self.finishes_in: int | None = None
         self.sample_seconds: int | None = None
         self.failing_build: str | None = None
         self.answering_build: str | None = None
@@ -41,11 +39,8 @@ class FakeServer:
         if route.startswith("/api/dashboard?"):
             return {"encode_queue": {"running_count": self.running["encode"]},
                     "calibration_queue": {"sample": {"running_count": self.running["sample"],
-                        "running": [{"progress": {"estimate": {"remaining_seconds_high": self.sample_seconds}}}] * self.running["sample"]},
+                        "running": [{"job_id": "sample", "progress": {"estimate": {"remaining_seconds_high": self.sample_seconds}}}] * self.running["sample"]},
                         "full": {"running_count": 0, "running": []}}}
-        if route == "/api/app/activity":
-            finishes = (datetime.now(timezone.utc) + timedelta(seconds=self.finishes_in)).isoformat() if self.finishes_in else None
-            return {"computers": [{"running": [{"finishes_at": finishes}] * self.running["encode"]}]}
         build = deploy.bundle_build(self.update.app)
         if route == "/api/dashboard/scan-job" and build == self.failing_build:
             raise OSError("connection refused")
@@ -118,82 +113,40 @@ def _work(update: deploy.AppUpdate) -> tuple[bool, bool, bool]:
                 background_work_is_paused(connection))
 
 
-def test_long_running_work_is_not_held_and_short_work_drains_before_the_update(update: Update) -> None:
+def test_update_holds_new_background_work_and_prepares_after_the_last_file(update: Update) -> None:
     app_update, server = update
     server.running["encode"] = 1
-    deploy.prepare_update(app_update, "2")
-    # Nothing waits merely because an update exists.
-    assert _phase(app_update) is None and _work(app_update) == (True, False, False) and server.launchctl == []
-    server.finishes_in = 60
     deploy.prepare_update(app_update, "2")
     assert _phase(app_update) == "draining" and _work(app_update) == (True, False, True) and server.launchctl == []
     resumed = resume_encode_queue_action(connection_factory=lambda: open_db(app_update.config.paths.db_path),
                                          config=app_update.config, now_iso=lambda: "now")
     assert resumed["ok"] is False
-    server.finishes_in = 3600
-    deploy.prepare_update(app_update, "2")
-    assert _phase(app_update) == "draining"
     server.running["encode"] = 0
     deploy.prepare_update(app_update, "2")
     assert _phase(app_update) == "prepared" and server.launchctl[-1][0] == "disable"
 
 
-def test_an_update_waiting_an_hour_drains_files_that_are_not_finishing_soon(update: Update) -> None:
-    """Breaks if an update can wait forever for every computer to be nearly done at once."""
+def test_update_keeps_the_original_running_files_across_polls_and_relaunch(update: Update) -> None:
     app_update, server = update
-    server.running["encode"] = 1  # no estimate: never finishing soon
-    started = datetime.now(timezone.utc)
-    waiting = app_update.file(deploy.UPDATE_WAITING_NAME)
-    for minutes in (0, 30, 59):
-        with patch.object(deploy, "_utc_now", return_value=started + timedelta(minutes=minutes)):
-            deploy.prepare_update(app_update, "2")
-        assert _phase(app_update) is None and _work(app_update) == (True, False, False)
-    assert datetime.fromisoformat(json.loads(waiting.read_text())["since"]) == started
-    with patch.object(deploy, "_utc_now", return_value=started + timedelta(minutes=61)):
-        deploy.prepare_update(app_update, "2")
-    assert _phase(app_update) == "draining" and _work(app_update) == (True, False, True) and server.launchctl == []
-    assert not waiting.exists()
-    server.running["encode"] = 0
+    server.running["encode"] = 1
+    with open_db(app_update.config.paths.db_path) as db:
+        save_encode_job(db, {"job_id": "movie", "prefix": "movies", "status": "running", "manifest_path": "movie.json",
+                             "created_at": "now", "updated_at": "now"})
     deploy.prepare_update(app_update, "2")
-    assert _phase(app_update) == "prepared"
+    with sqlite3.connect(app_update.config.paths.db_path) as db:
+        db.execute("UPDATE encode_jobs SET job_id = 'episode'")
+    deploy.prepare_update(deploy.AppUpdate(app_update.config_path, app_update.app, app_update.home), "2")
+    assert _intent(app_update)["original_encodes"] == ["movie"]
 
 
-def test_running_sample_drains_only_with_a_short_estimate(update: Update) -> None:
+def test_long_sample_leaves_time_to_compress_another_file(update: Update) -> None:
     app_update, server = update
     server.running["sample"] = 1
-    for seconds in (None, 3600, 60):
-        server.sample_seconds = seconds
-        deploy.prepare_update(app_update, "2")
-        assert _phase(app_update) == ("draining" if seconds == 60 else None)
-
-
-def test_activity_timeouts_cannot_outlast_the_drain_cap(update: Update) -> None:
-    app_update, server = update
-    server.running["encode"] = 1
-    started = datetime.now(timezone.utc)
-
-    def timeout_activity(base: str, route: str) -> dict[str, Any]:
-        if route == "/api/app/activity":
-            raise TimeoutError("Activity timed out")
-        return server.api(base, route)
-
-    with patch.object(deploy, "_api", side_effect=timeout_activity):
-        for minutes in (0, 30, 59):
-            with patch.object(deploy, "_utc_now", return_value=started + timedelta(minutes=minutes)), pytest.raises(TimeoutError):
-                deploy.prepare_update(app_update, "2")
-        with patch.object(deploy, "_utc_now", return_value=started + timedelta(minutes=61)):
-            deploy.prepare_update(app_update, "2")
-    assert _phase(app_update) == "draining" and server.launchctl == []
-
-
-def test_a_wait_noted_for_another_update_starts_over(update: Update) -> None:
-    app_update, server = update
-    server.running["encode"] = 1
-    waiting = app_update.file(deploy.UPDATE_WAITING_NAME)
-    waiting.parent.mkdir(parents=True)
-    waiting.write_text(json.dumps({"from": "0", "to": "2", "since": "2026-01-01T00:00:00+00:00"}))
+    server.sample_seconds = 7200
+    before = datetime.now(timezone.utc)
     deploy.prepare_update(app_update, "2")
-    assert _phase(app_update) is None and json.loads(waiting.read_text())["from"] == "1"
+    assert datetime.fromisoformat(_intent(app_update)["sample_finishes"]["sample"]) >= before + timedelta(hours=2)
+    assert server.launchctl == []
 
 
 def test_publication_holding_its_lock_keeps_the_old_server_running(update: Update) -> None:
@@ -220,11 +173,6 @@ def test_publication_holding_its_lock_keeps_the_old_server_running(update: Updat
 
 def test_encode_claimed_before_hold_is_not_interrupted(update: Update) -> None:
     app_update, server = update
-    server.running["encode"] = 1
-    deploy.prepare_update(app_update, "2")
-    waiting = app_update.file(deploy.UPDATE_WAITING_NAME)
-    waited_since = waiting.read_bytes()
-    server.running["encode"] = 0
     save = deploy._write_intent
 
     def claim_before_hold(support: Path, intent: dict[str, Any]) -> None:
@@ -234,7 +182,6 @@ def test_encode_claimed_before_hold_is_not_interrupted(update: Update) -> None:
     with patch.object(deploy, "_write_intent", side_effect=claim_before_hold):
         deploy.prepare_update(app_update, "2")
     assert server.launchctl == [] and _phase(app_update) is None
-    assert waiting.read_bytes() == waited_since
 
 
 def test_failed_idle_recheck_releases_only_the_temporary_hold(update: Update) -> None:

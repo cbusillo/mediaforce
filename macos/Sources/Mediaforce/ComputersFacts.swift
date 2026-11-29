@@ -3,6 +3,7 @@ import Foundation
 /// What the server knows about each computer for the Computers pages, from `/api/app/computers`: what it is, when it
 /// last answered, what it is doing, when it works, what it has done, and the fixes it offers.
 struct ComputersFacts: Decodable, Sendable {
+    let updateWaitingFor: [String]?
     let observedAt: String
     let computers: [Machine]
 

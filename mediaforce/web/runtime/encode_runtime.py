@@ -29,7 +29,7 @@ from fastapi import HTTPException
 from mediaforce.core.media_storage import probe_media_path, stalled_media_read
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.web.runtime.scratch_reservations import calibration_scratch_reservations
-from mediaforce.ops.runtime_install import update_hold_reason
+from mediaforce.ops.runtime_install import UNKNOWN_FINISH_ALLOWANCE_SECONDS, read_update_intent
 from mediaforce.web.runtime.controller_storage_recovery import controller_storage_admission, controller_storage_admission_issue
 from mediaforce.hosts.config import configured_remote_host_execution_mode, ssh_target_for_host
 from mediaforce.hosts.mount_runtime import finder_mount_roots_for_paths
@@ -55,7 +55,7 @@ from mediaforce.core.process_control import (
 from mediaforce.core.schedule_deadline import SCHEDULE_CLOSE_DEADLINE_KEY, parse_schedule_close_deadline
 from mediaforce.core.type_defs import float_value, int_value, object_dict, object_list
 from mediaforce.encoding.duration_estimate import EncodeDurationEstimate, EncodeDurationSample, \
-    estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples
+    estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples, running_encode_finish
 from mediaforce.encoding.free_space import CapacityCache, large_job_requires_serialization
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND, CONTAINMENT_UNPROVEN_OWNER_STEP, \
     REMOTE_QUALITY_TIMEOUT_FAILURE_KIND, QualityTempSetupError, RemoteQualityTimeoutError, \
@@ -4298,7 +4298,7 @@ def process_encode_queue_once(
 
     with open_db(config.paths.db_path) as connection:
         state = load_queue_state(connection)
-        if state.get("is_paused") or state.get("stop_requested") or update_hold_reason(config.paths.db_path.parent):
+        if state.get("is_paused") or state.get("stop_requested"):
             return
         while True:
             next_job = claim_next_runnable_encode_job(
@@ -4363,6 +4363,9 @@ def claim_next_runnable_encode_job(
         prepared_staged_hosts: dict[str, dict[str, Any]] | None = None,
         scratch_capacity_cache: dict[str, int | None] | None = None,
 ) -> dict[str, Any] | None:
+    intent = read_update_intent(config.paths.db_path.parent)
+    if intent is not None and intent.get("phase") != "draining":
+        return None
     known_calibrations = connection.execute(
         select(calibration_jobs.c.job_id, calibration_jobs.c.host_json, calibration_jobs.c.sample_item_json)
         .where(calibration_jobs.c.status.in_(("starting", "running")))
@@ -4371,6 +4374,7 @@ def claim_next_runnable_encode_job(
         connection,
         config,
         deps,
+        update_intent=intent,
         capacity_cache=capacity_cache,
         staged_hosts_to_prepare=staged_hosts_to_prepare,
         prepared_staged_hosts=prepared_staged_hosts,
@@ -4403,7 +4407,10 @@ def claim_next_runnable_encode_job(
     try:
         with _locked_encode_dispatch(connection), _locked_manifest_cleanup(Path(str(next_job["manifest_path"]))):
             connection.exec_driver_sql("BEGIN IMMEDIATE")
-            if update_hold_reason(config.paths.db_path.parent):
+            window = next_job.get("update_window")
+            if read_update_intent(config.paths.db_path.parent) != intent or (
+                intent is not None and (not isinstance(window, _UpdateWindow) or not window.allows_claim(connection, next_job["update_seconds"]))
+            ):
                 connection.rollback()
                 return None
             update_result = connection.execute(
@@ -4452,11 +4459,39 @@ def claim_next_runnable_encode_job(
     return claimed_job
 
 
+@dataclass(frozen=True)
+class _UpdateWindow:
+    job_id: str
+    finish: datetime
+    sample: bool = False
+
+    def allows_claim(self, connection: DBClient, seconds: int) -> bool:
+        if datetime.now(UTC) + timedelta(seconds=seconds) > self.finish:
+            return False
+        jobs = calibration_jobs if self.sample else encode_jobs
+        return connection.execute(select(jobs.c.job_id).where(
+            jobs.c.job_id == self.job_id, jobs.c.status.in_(("starting", "running")),
+        )).first() is not None
+
+
+def _update_window(intent: dict, hosts: list[dict[str, Any]], now: datetime) -> _UpdateWindow | None:
+    windows = [_UpdateWindow(job, datetime.fromisoformat(finish), sample=True)
+               for job, finish in intent.get("sample_finishes", {}).items()]
+    originals = intent.get("original_encodes", [])
+    for host in hosts:
+        for job in host.get("running_jobs", []):
+            if job["job_id"] in originals:
+                finish = running_encode_finish(job["progress"]) or now + timedelta(seconds=UNKNOWN_FINISH_ALLOWANCE_SECONDS)
+                windows.append(_UpdateWindow(job["job_id"], finish))
+    return max(windows, key=lambda window: window.finish, default=None)
+
+
 def load_next_runnable_encode_job(
         connection: DBClient,
         config: MediaforceConfig,
         deps: EncodeQueueRuntimeDeps,
         *,
+        update_intent: dict | None = None,
         capacity_cache: CapacityCache | None = None,
         staged_hosts_to_prepare: dict[str, dict[str, Any]] | None = None,
         prepared_staged_hosts: dict[str, dict[str, Any]] | None = None,
@@ -4482,7 +4517,10 @@ def load_next_runnable_encode_job(
     now = datetime.now(tz=UTC)
     host_rows = deps.host_runtime_rows(connection, config, now=now) if rows else []
     host_rows = _prepared_encode_host_rows(host_rows, prepared_staged_hosts)
-    duration_estimation_relevant = any(
+    window = _update_window(update_intent, host_rows, now) if update_intent is not None else None
+    if update_intent is not None and (window is None or window.finish <= now):
+        return None
+    duration_estimation_relevant = window is not None or any(
         parse_schedule_close_deadline(host.get("schedule_closes_at")) is not None
         or str(deps.schedule_profile_policy_for_host(config, host).get("mode") or "anytime") != "anytime"
         for host in host_rows
@@ -4563,6 +4601,8 @@ def load_next_runnable_encode_job(
             )
             save_encode_job(connection, candidate_job)
             defer_parent_sync(candidate_job)
+        if window is not None and host_estimate is not None:
+            candidate_job.update(update_window=window, update_seconds=host_estimate.total_seconds)
         return candidate_job
 
     def reserve_waiting_reason(
@@ -4594,7 +4634,7 @@ def load_next_runnable_encode_job(
     )).scalars()) if rows else set()
     for queue_position, row in enumerate(rows):
         job = load_encode_job(connection, str(row["job_id"]))
-        if job is None:
+        if job is None or (update_intent and job["job_id"] in update_intent.get("original_encodes", [])):
             continue
         if stopped_seasons:
             items = _encode_job_estimate_items(job, manifest_items_cache=manifest_items_cache)
@@ -4732,15 +4772,23 @@ def load_next_runnable_encode_job(
                                for task_host in deps.scratch_admission_task_hosts.values())
             return checking or (bool(host.get("available")) and _scratch_capacity_key(host) not in scratch_capacity_cache)
 
+        eligible_hosts = host_rows
+        if window is not None:
+            if not estimate_items or any(float_value(item.get("duration_seconds")) <= 0 for item in estimate_items):
+                continue
+            eligible_hosts = [host for host in host_rows if
+                              now + timedelta(seconds=estimate_for_host(host).total_seconds) <= window.finish]
+            if not eligible_hosts:
+                continue
         selection_key = (*_encode_host_selection_key(job), best_fit_host_selection, admission_key, scratch_source_size)
-        selection = host_selection_cache.get(selection_key)
+        selection = None if window is not None else host_selection_cache.get(selection_key)
         if selection is None:
             selection = select_encode_host(
                 connection,
                 config,
                 job,
                 deps,
-                host_rows=host_rows,
+                host_rows=eligible_hosts,
                 now=now,
                 window_rejected_seconds=window_rejected_seconds,
                 host_rank=host_rank,
@@ -4793,7 +4841,7 @@ def load_next_runnable_encode_job(
             continue
         estimate = (
             estimate_for_host(host_payload)
-            if estimate_items and not bool(job.get("bypass_schedule"))
+            if estimate_items and (window is not None or not bool(job.get("bypass_schedule")))
             else None
         )
         if not saw_duration_block or bool(job.get("bypass_schedule")):

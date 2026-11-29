@@ -155,6 +155,9 @@ struct ComputersPage: View {
                 let wide = width >= ComputerRow.wideWidth
                 VStack(alignment: .leading, spacing: 0) {
                     if store.failed { ComputerFactsStale(lastHeard: store.lastHeard) }
+                    if let originals = machines.updateWaitingFor {
+                        Text(Words.updateWait(machines, originals: originals)).foregroundStyle(.secondary).padding(.vertical, 8)
+                    }
                     if wide { ComputerRow.header }
                     ForEach(facts.computers) { computer in
                         Divider()
@@ -859,6 +862,17 @@ extension Words {
         let hours = minutes / 60
         if hours == 0 { return "\(minutes) min" }
         return minutes % 60 == 0 ? "\(hours) h" : "\(hours) h \(minutes % 60) min"
+    }
+
+    static func updateWait(_ facts: ComputersFacts, originals: [String]) -> String {
+        let running = facts.computers.flatMap { machine in machine.running.map { (machine, $0) } }
+        let originalFiles = running.filter { originals.contains($0.1.job ?? "") }
+        let waiting = originalFiles.isEmpty ? running : originalFiles
+        guard let (machine, file) = waiting.max(by: {
+            ($0.1.finishesAt.flatMap(ActivityFacts.date) ?? .distantFuture) < ($1.1.finishesAt.flatMap(ActivityFacts.date) ?? .distantFuture)
+        }) else { return "Waiting to update after the current work finishes." }
+        let estimate = file.finishesAt.flatMap(ActivityFacts.date).map { ", around \(moment($0, now: facts.now))" } ?? ""
+        return "Waiting to update after \(fileTitle(file)) finishes on \(machine.name ?? machine.key)\(estimate)."
     }
 
     /// A file as a person names it: the show, season and episode, or the movie.
