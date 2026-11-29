@@ -73,6 +73,8 @@ struct ItemFacts: Decodable, Sendable {
             return (.original, nil)
         }
 
+        var canPlayOriginal: Bool { replacement == nil || replacement == "returned_damaged" }
+
         var opensPlayerAutomatically: Bool { waitReason?.code != "no_quality_safe_candidate" || playerSides.comparedWith != nil }
 
         var compressed: Bool { stage == "published" }
@@ -214,6 +216,7 @@ extension MediaforceClient {
         case .replaceDamaged(let confirmation):
             try await folderAction(file.relPath, "replace-damaged/\(file.id)",
                                    body: ["confirmed": confirmation != nil, "preview": confirmation == nil,
+                                          "search_only": ["deleted", "searched"].contains(file.replacement),
                                           "confirmation": confirmation ?? "", "fingerprint": file.replaceFingerprint ?? ""])
         case .compressAsIs: try await compressAsIs(prefix, [file.id], reconsiderKept: true)
         case .makeAgain: try await makeAgain(prefix, file.libraryItemId)

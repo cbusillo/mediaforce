@@ -1887,7 +1887,7 @@ def size_exception_question(child: Mapping[str, Any]) -> dict[str, Any] | None:
     handles the rest, and a goal the saved compression intent cannot authorize needs that goal
     confirmed first.
     """
-    if str(child.get("status") or "") != "needs_attention":
+    if str(child.get("status") or "") != "needs_attention" or no_reachable_quality_setting(str(child.get("error") or "")):
         return None
     analysis = object_dict(object_dict(child.get("progress")).get("failure_analysis"))
     if (

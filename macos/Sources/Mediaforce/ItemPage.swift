@@ -137,13 +137,18 @@ struct ItemPage: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 if let file = facts.selectedFile(selected) {
-                                    if file.replacement == nil && (file.opensPlayerAutomatically || requestedOriginal == file.id) {
+                                    if file.canPlayOriginal && (file.opensPlayerAutomatically || requestedOriginal == file.id) {
                                         FilePlayer(file: file, model: model) {
                                             Task { await act(.putOriginalBack, file) }
                                         }
                                         .id("\(file.id) \(file.stage) \(file.bytes) \(file.originalBackup)")
-                                    } else if file.replacement == nil {
+                                    } else if file.canPlayOriginal {
                                         Button("Play original") { requestedOriginal = file.id }
+                                    }
+                                    if file.replacement == "searched" {
+                                        Text("Waiting for a new copy to arrive.").foregroundStyle(.secondary)
+                                        Button("Search again") { Task { await act(.replaceDamaged(nil), file) } }
+                                            .disabled(actingFiles.contains(file.id))
                                     }
                                     if file.keptReason != nil && file.canCompressAsIs == true {
                                         Button(Words.compressAsIs) { Task { await act(.compressAsIs, file) } }
@@ -290,7 +295,7 @@ struct ItemPage: View {
         do {
             var result = try await model.client.answer(action, in: prefix, for: file)
             if let confirmation = result.confirmation, let target = result.target {
-                if file.replacement == "deleted" {
+                if ["deleted", "searched"].contains(file.replacement) {
                     result = try await model.client.answer(.replaceDamaged(confirmation), in: prefix, for: file)
                 } else {
                     replacement = (file, target, confirmation)

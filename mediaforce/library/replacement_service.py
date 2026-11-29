@@ -64,7 +64,7 @@ class FileService:
             ids = [episode["id"] for episode in episodes if episode["episodeFileId"] == file_id and episode["seriesId"] == title_id]
             if not ids or len(ids) != len(episodes):
                 raise ReplacementRefused("Sonarr couldn’t identify the episodes in this file.")
-            command = {"name": "EpisodeSearch", "episodeIds": ids}
+            command = {"name": "EpisodeSearch", "episodeIds": sorted(ids)}
         else:
             command = {"name": "MoviesSearch", "movieIds": [title_id]}
         return {"address": self.address, "service": self.service, "file_id": file_id,

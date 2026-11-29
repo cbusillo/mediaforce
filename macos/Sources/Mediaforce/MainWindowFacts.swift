@@ -29,12 +29,14 @@ struct MainWindowFacts: Decodable, Sendable {
         var runningSeasons: [Season] = []
         let waitingCount: Int
         var originalCheckWaitReasons: [String] = []
+        var replacementProblems: [ReplacementProblem] = []
         var animationFailures: [AnimationFailure] = []
         var kindsNeedingYou: [PendingKind] = []
         var needsGenreSoundDecision: Bool
         var seasonsNeedingYou: [TVShowsFacts.Season] = []
 
         private enum CodingKeys: String, CodingKey {
+            case replacementProblems
             case state, pausedByOwner, pausedCheckSeasons, stopReasons, runningCount, runningSeasons, waitingCount, originalCheckWaitReasons, seasonsNeedingYou, animationFailures, kindsNeedingYou, needsGenreSoundDecision
         }
 
@@ -48,11 +50,17 @@ struct MainWindowFacts: Decodable, Sendable {
             runningSeasons = try container.decodeIfPresent([Season].self, forKey: .runningSeasons) ?? []
             waitingCount = try container.decode(Int.self, forKey: .waitingCount)
             originalCheckWaitReasons = try container.decodeIfPresent([String].self, forKey: .originalCheckWaitReasons) ?? []
+            replacementProblems = try container.decodeIfPresent([ReplacementProblem].self, forKey: .replacementProblems) ?? []
             animationFailures = try container.decodeIfPresent([AnimationFailure].self, forKey: .animationFailures) ?? []
             kindsNeedingYou = try container.decodeIfPresent([PendingKind].self, forKey: .kindsNeedingYou) ?? []
             needsGenreSoundDecision = try container.decodeIfPresent(Bool.self, forKey: .needsGenreSoundDecision) ?? false
             seasonsNeedingYou = try container.decodeIfPresent([TVShowsFacts.Season].self, forKey: .seasonsNeedingYou) ?? []
         }
+    }
+
+    struct ReplacementProblem: Decodable, Sendable {
+        let path: String
+        let state: String
     }
 
     struct AnimationFailure: Decodable, Sendable {

@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, Select, case, func, or_, select
 
+from mediaforce.library.replacement_state import replacements_needing_attention
 from mediaforce.library.season_redo import redo_item_ids
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
@@ -153,6 +154,7 @@ def app_window_payload(
         "work": {
             **_work(connection, controller_storage, storage_admits_work, computer_states, library_types, {item.rel_path for item in items if item.kind != "tv"}),
             "kinds_needing_you": pending_kinds,
+            "replacement_problems": replacements_needing_attention(connection),
             "animation_failures": [{"prefix": title["prefix"], "reason": title["error"]} for group in kinds
                                   for title in group.get("animation_titles", []) if title.get("error")],
             "seasons_needing_you": [decision for decision in season_decisions if decision is not None],

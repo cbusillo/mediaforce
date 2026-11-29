@@ -103,7 +103,8 @@ Set the Sonarr address and key for episodes, or Radarr for movies. On a file
 marked **Check the original**, **Replace** asks for confirmation. Mediaforce
 checks the original, then asks the service to remove the file and search for
 another copy. If the search fails after removal, **Search again** resumes it.
-A library scan picks up the new copy.
+A library scan picks up the new copy. If the same damaged download returns,
+the file asks for a different release. A search can be requested again while the file is missing.
 
 On macOS Mediaforce prefers Homebrew's `ffmpeg-full` from
 `/opt/homebrew/opt/ffmpeg-full/bin`; override with `MEDIAFORCE_FFMPEG` or

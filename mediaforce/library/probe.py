@@ -50,7 +50,7 @@ def _stream_entry(stream: dict[str, object], fallback_duration_seconds: float | 
         "codec_name": stream.get("codec_name"),
         "channels": stream.get("channels"),
         "bit_rate": _stream_bit_rate(stream),
-        "duration_seconds": _stream_duration_seconds(stream) or fallback_duration_seconds,
+        "duration_seconds": stream_duration_seconds(stream) or fallback_duration_seconds,
         "size_bytes": _stream_size_bytes(stream),
         "language": _normalize_language(stream),
         "default": int_value(disposition.get("default", 0)),
@@ -247,7 +247,7 @@ def _stream_size_bytes(stream: dict[str, object]) -> int | None:
     return None
 
 
-def _stream_duration_seconds(stream: dict[str, object]) -> float | None:
+def stream_duration_seconds(stream: dict[str, object]) -> float | None:
     direct = _optional_float(stream.get("duration"))
     if direct is not None and direct > 0:
         return direct

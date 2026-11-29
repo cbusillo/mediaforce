@@ -124,7 +124,11 @@ struct Attention: Equatable, Sendable {
             return AttentionNotice(id: "animation:\(prefix)", title: prefix.split(separator: "/").dropFirst().joined(separator: " · "),
                             body: [failure.reason, retry].compactMap { $0 }.joined(separator: " "), opens: .kind("cartoon"))
         }
-        var notices = kinds + samples + seasons + computers + originals + failures
+        let replacements = facts.work.replacementProblems.map { problem in
+            AttentionNotice(id: "replacement:\(problem.path):\(problem.state)", title: Words.folderName(problem.path),
+                            body: Words.replacementProblem(problem.state), opens: .item(problem.path))
+        }
+        var notices = kinds + samples + seasons + computers + originals + failures + replacements
         if facts.work.needsGenreSoundDecision {
             notices.append(AttentionNotice(id: genreSoundID, title: Words.genreSoundQuestion,
                                            body: "Use stereo sound for these shows, including new ones. Shows where you chose the sound keep your choice.",

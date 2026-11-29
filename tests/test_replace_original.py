@@ -3,6 +3,8 @@ import json
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
+import base64
+from fractions import Fraction
 from http import HTTPStatus
 from wsgiref.simple_server import make_server
 from wsgiref.types import WSGIEnvironment, StartResponse
@@ -11,6 +13,7 @@ from threading import Thread
 from typing import Any
 from unittest.mock import patch
 
+import av
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import update
@@ -18,11 +21,13 @@ from sqlalchemy import update
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import open_db
 from mediaforce.core.db_tables import encode_jobs, library_items
-from mediaforce.core.utils import file_fingerprint
+from mediaforce.core.utils import content_version_fingerprint, file_fingerprint
+from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.library.service_keys import KeyStore
 from mediaforce.web.runtime.app_item import item_payload
 from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
-from mediaforce.web.runtime.replace_original import replace_original
+from mediaforce.web.runtime.replace_original import _damaged_picture, replace_original
+from mediaforce.library.replacement_state import replacements_needing_attention
 from test_app_item import NOW, SEASON, _episode, config  # noqa: F401
 import test_scanner_runtime
 from mediaforce.library.scanner import scan_library
@@ -31,7 +36,7 @@ from test_app_settings_library import _json_request, library_app  # noqa: F401
 
 
 @contextmanager
-def file_server(service: str, path: Path) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+def file_server(service: str, path: Path, *, record_missing: bool = False) -> Iterator[tuple[str, list[dict[str, Any]]]]:
     tv = service == "sonarr"
     resource = "episodefile" if tv else "moviefile"
     file = {"id": 41, "size": path.stat().st_size, "path": f"/media/Show/Season 1/{path.name}"}
@@ -42,6 +47,8 @@ def file_server(service: str, path: Path) -> Iterator[tuple[str, list[dict[str, 
         "episode?episodeFileId=41": [{"id": episode, "episodeFileId": 41, "seriesId": 35} for episode in (10, 11)],
         f"{resource}/41": file,
     }
+    if record_missing:
+        del answers[f"{resource}/41"]
     searches: list[dict[str, Any]] = []
 
     def handle(env: WSGIEnvironment, start: StartResponse) -> list[bytes]:
@@ -93,8 +100,9 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
     path = tmp_path / rel
     with open_db(config.paths.db_path) as connection:
         item_id = _episode(connection, tmp_path, 1, size=900)
-        fingerprint = file_fingerprint(path, path.stat(), 100)
-        connection.execute(update(library_items).values(fingerprint=fingerprint, duration_seconds=100))
+        fingerprint = content_version_fingerprint(path, path.stat())
+        connection.execute(update(library_items).values(fingerprint=file_fingerprint(path, path.stat(), 100),
+                                                        content_version_fingerprint=fingerprint, duration_seconds=100))
         connection.execute(encode_jobs.insert().values(
             job_id="old", prefix=rel, manifest_path="", status="needs_attention", host_json="{}",
             created_at=NOW, updated_at=NOW, error="no_quality_safe_candidate",
@@ -106,15 +114,19 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         assert facts
         return facts["files"][0]
 
-    def replace(sent: str = fingerprint) -> dict[str, Any]:
-        offer = replace_original(config, rel, item_id, sent, key_store, confirmation=None)
+    def replace(sent: str = fingerprint, *, search_only: bool = False) -> dict[str, Any]:
+        offer = replace_original(config, rel, item_id, sent, key_store, confirmation=None, search_only=search_only)
         if not offer.get("confirmation"):
             return offer
-        return replace_original(config, rel, item_id, sent, key_store, confirmation=offer["confirmation"])
+        return replace_original(config, rel, item_id, sent, key_store, confirmation=offer["confirmation"], search_only=search_only)
 
     assert file_facts()["replace_fingerprint"] == fingerprint
     assert "Settings" in replace()["message"]
     key_store.write(service, "fixture")
+    with file_server(service, path, record_missing=True) as (address, searches):
+        config.raw["metadata"] = {service: {"base_url": address}}
+        assert not replace()["ok"] and path.exists() and not searches
+        assert file_facts()["replacement"] is None
     with file_server(service, path) as (address, searches):
         config.raw["metadata"] = {service: {"base_url": address}}
         assert not replace("stale")["ok"]
@@ -126,18 +138,31 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         assert path.exists()
         assert not replace()["ok"]
         assert not path.exists() and file_facts()["replacement"] == "deleted"
-        assert replace()["ok"] and replace()["ok"]
+        with open_db(config.paths.db_path) as connection:
+            assert replacements_needing_attention(connection) == [{"path": rel, "state": "deleted"}]
+        assert replace(search_only=True)["ok"] and replace()["ok"]
         assert file_facts()["replacement"] == "searched"
         expected = {"name": "EpisodeSearch", "episodeIds": [10, 11]} if service == "sonarr" else {"name": "MoviesSearch", "movieIds": [35]}
         assert searches == [expected, expected]
+        assert replace(search_only=True)["ok"] and searches == [expected] * 3
+        with open_db(config.paths.db_path) as connection:
+            assert not replacements_needing_attention(connection)
+
+    path.write_bytes(b"N" * 900)
+    probe = test_scanner_runtime.ScannerRuntimeTests._successful_probe_summary()
+    with open_db(config.paths.db_path) as connection, patch("mediaforce.library.scanner.probe_media", return_value=probe):
+        scan_library(connection, config, work_window_check=lambda: None)
+        assert replacements_needing_attention(connection) == [{"path": rel, "state": "returned_damaged"}]
+    assert file_facts()["replacement"] == "returned_damaged"
 
     path.write_bytes(b"new copy")
-    probe = test_scanner_runtime.ScannerRuntimeTests._successful_probe_summary()
     with open_db(config.paths.db_path) as connection, patch("mediaforce.library.scanner.probe_media", return_value=probe):
         assert scan_library(connection, config, work_window_check=lambda: None).reprobed == 1
     fresh = file_facts()
     with open_db(config.paths.db_path) as connection:
         outcomes = file_encode_outcomes(connection, {item_id: rel}, config=config)
+        assert not replacements_needing_attention(connection)
+        assert not build_folder_workflow_state(connection, SEASON).needs_owner
     assert item_id not in outcomes
     assert fresh["replace_fingerprint"] is None and fresh["replacement"] is None
 
@@ -150,3 +175,26 @@ def test_replacement_needs_local_confirmation_before_contacting_the_service(libr
         request = _json_request({"confirmed": True}, {"host": "elsewhere.example"})
         assert asyncio.run(route("tv/Show", 1, request)).status_code == 403
         action.assert_not_called()
+
+
+def test_short_matroska_video_is_detected_even_when_the_audio_reaches_the_end(tmp_path: Path) -> None:
+    path = tmp_path / "episode.mkv"
+    vp8_frame = base64.b64decode("MAEAnQEqAQABAA7A/iWkAANwAAAAAA==")
+    with av.open(str(path), "w") as output:
+        video = output.add_mux_stream("vp8", width=1, height=1, rate=1)
+        audio = output.add_mux_stream("pcm_s16le", rate=8000, channels=1)
+        for seconds in (0, 45, 90):
+            for stream, data in ((video, vp8_frame), (audio, bytes(100))):
+                packet = av.Packet(data)
+                packet.stream = stream
+                packet.time_base = Fraction(1, 1)
+                packet.pts = packet.dts = seconds
+                packet.duration = 1
+                output.mux(packet)
+    assert not _damaged_picture(path, 91)
+    with av.open(str(path)) as source:
+        last_video_block = max(packet.pos for packet in source.demux(video=0) if packet.pos is not None)
+    with path.open("r+b") as damaged:
+        damaged.seek(last_video_block)
+        damaged.write(bytes([0x82]))
+    assert _damaged_picture(path, 91)

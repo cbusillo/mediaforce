@@ -168,7 +168,7 @@ def register_folder_routes(
         config = app.state.config
         result = await run_in_threadpool(replace_original, config, prefix, item_id, str(body.get("fingerprint") or ""),
                                          service_keys.system_key_store(config.paths.db_path.parent),
-                                         confirmation=None if preview else str(body["confirmation"]))
+                                         confirmation=None if preview else str(body["confirmation"]), search_only=body.get("search_only") is True)
         return JSONResponse(result, status_code=200 if result["ok"] else 409)
 
     if put_original_back_action is not None:

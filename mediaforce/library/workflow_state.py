@@ -12,7 +12,8 @@ from mediaforce.core.db_tables import library_items
 from mediaforce.core.db_tables import staged_artifacts
 from mediaforce.encoding.encode_queue import DISPLAY_ENCODE_JOB_KINDS, encode_run_manifest_rel_paths, \
     unfinished_breakdown_groups, unfinished_breakdown_summary
-from mediaforce.encoding.plain_failure import plain_failure_summary
+from mediaforce.encoding.plain_failure import no_reachable_quality_setting, plain_failure_summary
+from mediaforce.library.replacement_state import replaced_sources
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND
 from mediaforce.library.item_presence import library_item_is_missing
 from mediaforce.library.motion_keep_state import kept_original_clause
@@ -644,7 +645,7 @@ def encode_job_attention_counts(
                              for row in _load_item_rows_for_scopes(connection, scopes))
     rows = _workflow_encode_job_rows(connection, scopes=scopes)
     overlapping = _overlapping_job_rows(rows)
-    part_files = _manifest_files_lookup()
+    part_files = _JobFiles(connection)
     counts: dict[str, dict[str, int]] = {}
     for scope in scopes:
         scope_rows = overlapping(scope)
@@ -672,7 +673,7 @@ def _load_encode_job_state(
     return _scope_job_states(
         scope,
         [row for row in rows if scopes_overlap(scope, str(row["prefix"] or ""))],
-        _manifest_files_lookup(),
+        _JobFiles(connection),
         settled_paths,
     )
 
@@ -684,7 +685,7 @@ def _load_encode_job_states(
         settled_paths: frozenset[str] = frozenset(),
 ) -> dict[str, ScopeJobStates]:
     rows = _workflow_encode_job_rows(connection)
-    part_files = _manifest_files_lookup()
+    part_files = _JobFiles(connection)
     overlapping_rows = _overlapping_job_rows(rows)
     return {
         scope.prefix: _scope_job_states(scope, overlapping_rows(scope), part_files, settled_paths)
@@ -727,24 +728,25 @@ def _path_ancestors(prefix: str) -> Iterator[str]:
         separator = prefix.find("/", separator + 1)
 
 
-def _manifest_files_lookup() -> Callable[[DBRow], tuple[str, ...]]:
-    """The files a job is for, read once per job for every scope.
+class _JobFiles:
+    def __init__(self, connection: DBClient) -> None:
+        self._files: dict[str, tuple[str, ...]] = {}
+        self.replaced_since = replaced_sources(connection)
 
-    Only the manifest says everything a part covers; the file its progress names may be one of
-    several. A job without a readable manifest maps to no files, which keeps the older, wider reading.
-    """
-    files_by_job: dict[str, tuple[str, ...]] = {}
-
-    def files(row: DBRow) -> tuple[str, ...]:
+    def __call__(self, row: DBRow) -> tuple[str, ...]:
         job_id = str(row["job_id"])
-        if job_id not in files_by_job:
-            files_by_job[job_id] = tuple(encode_run_manifest_rel_paths({
+        if job_id not in self._files:
+            paths = tuple(encode_run_manifest_rel_paths({
                 "manifest_path": row["manifest_path"],
                 "manifest_indexes": _json_list(row["manifest_indexes_json"]),
             }))
-        return files_by_job[job_id]
+            self._files[job_id] = paths or ((row["prefix"],) if row["prefix"] in self.replaced_since else ())
+        return self._files[job_id]
 
-    return files
+    def replaced(self, row: DBRow, path: str) -> bool:
+        when = self.replaced_since.get(path)
+        return bool(when and row["created_at"] <= when and row["last_failure_kind"] != CONTAINMENT_UNPROVEN_FAILURE_KIND
+                    and no_reachable_quality_setting(str(row["error"] or "")))
 
 
 def _json_list(raw: Any) -> list[Any] | None:
@@ -758,7 +760,7 @@ def _json_list(raw: Any) -> list[Any] | None:
 def _scope_job_states(
         scope: MediaScope,
         overlapping_rows: list[DBRow],
-        part_files: Callable[[DBRow], tuple[str, ...]],
+        part_files: _JobFiles,
         settled_paths: frozenset[str] = frozenset(),
 ) -> ScopeJobStates:
     own_rows = [row for row in overlapping_rows if not _job_is_wider(scope, str(row["prefix"] or ""))]
@@ -782,7 +784,7 @@ def _scope_job_states(
 def _scoped_owner_groups(
         scope: MediaScope,
         rows: list[DBRow],
-        part_files: Callable[[DBRow], tuple[str, ...]],
+        part_files: _JobFiles,
         settled_paths: frozenset[str],
 ) -> Callable[[DBRow, list[dict[str, Any]]], list[dict[str, Any]]]:
     by_id = {str(row["job_id"]): row for row in rows}
@@ -841,7 +843,7 @@ def _scoped_owner_groups(
 def _wider_run_filter(
         scope: MediaScope,
         overlapping_rows: list[DBRow],
-        part_files: Callable[[DBRow], tuple[str, ...]],
+        part_files: _JobFiles,
 ) -> Callable[[DBRow], bool]:
     """Whether a job is working on the scope.
 
@@ -877,7 +879,7 @@ def _wider_run_filter(
 def _current_file_problems(
         scope: MediaScope,
         overlapping_rows: list[DBRow],
-        part_files: Callable[[DBRow], tuple[str, ...]],
+        part_files: _JobFiles,
 ) -> dict[str, tuple[str, DBRow]] | None:
     runs = [row for row in overlapping_rows if row["job_kind"] in DISPLAY_ENCODE_JOB_KINDS]
     # Runs older than the oldest one that needs attention cannot bring a problem back.
@@ -897,16 +899,17 @@ def _current_file_problems(
                 return None
             for rel_path in files:
                 if path_matches_scope(rel_path, scope):
-                    newest_by_file.setdefault(rel_path, (str(part["status"]), run))
+                    status = "original_replaced" if part_files.replaced(part, rel_path) else str(part["status"])
+                    newest_by_file.setdefault(rel_path, (status, run))
     return {
-        rel_path: (status, run) for rel_path, (status, run) in newest_by_file.items() if status in ATTENTION_JOB_STATUSES
+        rel_path: (status, run) for rel_path, (status, run) in newest_by_file.items() if status == "original_replaced" or status in ATTENTION_JOB_STATUSES
     }
 
 
 def _run_holding_a_file(
         scope: MediaScope,
         overlapping_rows: list[DBRow],
-        part_files: Callable[[DBRow], tuple[str, ...]],
+        part_files: _JobFiles,
         settled_paths: frozenset[str],
 ) -> DBRow | None:
     held_parts = [row for row in overlapping_rows if row["job_kind"] != "folder" and row["status"] in ATTENTION_JOB_STATUSES
@@ -915,13 +918,13 @@ def _run_holding_a_file(
         return None
     problems = _current_file_problems(scope, overlapping_rows, part_files) or {}
     return next((problems[path][1] for part in held_parts for path in part_files(part)
-                 if path in problems and path not in settled_paths), None)
+                 if path in problems and problems[path][0] != "original_replaced" and path not in settled_paths), None)
 
 
 def _wider_run_attention(
         scope: MediaScope,
         overlapping_rows: list[DBRow],
-        part_files: Callable[[DBRow], tuple[str, ...]],
+        part_files: _JobFiles,
         settled_paths: frozenset[str] = frozenset(),
 ) -> Callable[[DBRow], DBRow | None]:
     """Which run's problem the scope shows, given the newest run, which needs attention.
@@ -940,7 +943,7 @@ def _wider_run_attention(
         problems = _current_file_problems(scope, overlapping_rows, part_files)
         if problems is None:
             return latest
-        open_problem = next((run for rel_path, (_status, run) in problems.items() if rel_path not in settled_paths), None)
+        open_problem = next((run for rel_path, (status, run) in problems.items() if status != "original_replaced" and rel_path not in settled_paths), None)
         if not wider and not problems:
             return latest
         return open_problem
@@ -973,6 +976,7 @@ def _workflow_encode_job_rows(connection: DBClient, *, scopes: list[MediaScope] 
             encode_jobs.c.status,
             encode_jobs.c.error,
             encode_jobs.c.progress_json,
+            encode_jobs.c.created_at,
             encode_jobs.c.manifest_path,
             encode_jobs.c.manifest_indexes_json,
             encode_jobs.c.last_failure_kind,

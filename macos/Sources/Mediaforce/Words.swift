@@ -1340,7 +1340,7 @@ extension Words {
     }
 
     static func fileState(_ file: ItemFacts.File) -> String {
-        if file.replacement == "searched" { return "Searching for a new copy" }
+        if file.replacement == "searched" { return "Waiting for a new copy" }
         if file.replacement != nil { return waitingReason(file) }
         return switch file.stage {
         case "needs_you": file.sizeQuestion != nil ? "Needs more than its size goal" : waitLabel(file.waitReason?.code ?? file.validation)
@@ -1365,8 +1365,7 @@ extension Words {
     }
 
     static func waitingReason(_ file: ItemFacts.File) -> String {
-        if file.replacement == "deleted" { return "The original was removed. Search again for a new copy." }
-        if file.replacement == "prepared" { return "The replacement was interrupted. Choose Replace to continue." }
+        if let replacement = file.replacement { return replacementProblem(replacement) }
         var reasons: [String] = []
         if let question = file.sizeQuestion {
             reasons.append("To look right it needs \(size(question.smallestQualitySafeBytes)), more than its \(size(question.goalBytes)) goal.")
@@ -1375,6 +1374,14 @@ extension Words {
         }
         reasons.append(contentsOf: (file.additionalWaitReasons ?? []).map { waitingReason($0) })
         return reasons.joined(separator: " ")
+    }
+
+    static func replacementProblem(_ state: String) -> String {
+        switch state {
+        case "returned_damaged": "The same damaged copy came back. Choose a different release in the service or try Replace again."
+        case "deleted": "The original was removed. Search again for a new copy."
+        default: "The replacement was interrupted. Choose Replace to continue."
+        }
     }
 
     private static func waitingReason(_ reason: ItemFacts.WaitReason?, validation: String? = nil) -> String {

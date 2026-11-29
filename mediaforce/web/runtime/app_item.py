@@ -22,7 +22,7 @@ from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
 from mediaforce.library.media_scopes import MediaScope, resolve_media_scope
-from mediaforce.library.replacement_state import replacement_requests
+from mediaforce.library.replacement_state import replacement_requests, replacement_state
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.library.motion_holds import compressible_motion_files, queue_motion_holds
 from mediaforce.library.motion_keep_state import library_item_source_sql
@@ -113,6 +113,13 @@ def item_payload(
         sound_facts = sound(scope.prefix) if scope.domain == "tv" else None
     movie_decisions = {decision.item_id: decision for decision in decisions} if scope.domain == "movie" else {}
     can_compress = scope.root in config.source_root_map
+    arrivals: dict[tuple[str, ...], str] = {}
+    if requests:
+        for sibling in items:
+            movie = movie_decisions.get(sibling.item_id)
+            slot = _replacement_slot(sibling.rel_path, scope.domain)
+            if slot and sibling.state != "missing" and (movie is None or movie.production_included):
+                arrivals[slot] = max(arrivals.get(slot, ""), sources[sibling.item_id].discovered_at)
     files = []
     for item in items:
         episode = episodes.get(item.rel_path) or {}
@@ -130,18 +137,11 @@ def item_payload(
                 held_reason = f"movie_{movie.media_role}" if can_compress else "browse_only"
         request = requests.get(item.item_id)
         fingerprint = sources[item.item_id].fingerprint
-        replacement = request["state"] if request and request["fingerprint"] == fingerprint else None
-        if item.state == "missing" and not replacement:
-            continue
-        if item.state == "missing" and request and any(
-            sibling.state != "missing" and PurePosixPath(sibling.rel_path).parent == PurePosixPath(item.rel_path).parent
-            and sources[sibling.item_id].discovered_at >= request["updated_at"]
-            and ((scope.domain == "movie" and len(PurePosixPath(item.rel_path).parts) > 2
-                  and sibling.item_id in movie_decisions and movie_decisions[sibling.item_id].production_included) or (number and (other := _EPISODE_NUMBER.search(PurePosixPath(sibling.rel_path).name))
-                                             and other.groups() == number.groups()))
-            for sibling in items
-        ):
-            continue
+        replacement = replacement_state(request, fingerprint, item.state == "missing")
+        if item.state == "missing":
+            slot = _replacement_slot(item.rel_path, scope.domain)
+            if not replacement or (request and slot and arrivals.get(slot, "") >= request["updated_at"]):
+                continue
         check_original = (wait_reason or {}).get("code") == NO_QUALITY_SAFE_CANDIDATE
         can_replace = (scope.domain in {"tv", "movie"} and can_compress and not stage
                        and check_original and not episode.get("additional_wait_reasons"))
@@ -162,7 +162,7 @@ def item_payload(
             "percent_complete": episode.get("percent_complete"),
             "size_question": episode.get("size_question"),
             "bytes": sources[item.item_id].size_bytes,
-            "replace_fingerprint": fingerprint if can_replace or replacement in {"prepared", "deleted"} else None,
+            "replace_fingerprint": fingerprint if can_replace or replacement else None,
             "replacement": replacement,
             "original_bytes": int(stage.get("source_size_bytes") or 0) if replaced else None,
             "original_backup": replaced and bool(stage.get("archived_source_path")) and item.item_id not in removed,
@@ -182,6 +182,14 @@ def item_payload(
         "movie_queue": queue,
         "still_airing": _still_airing(lifecycle) if scope.domain == "tv" else None,
     }
+
+
+def _replacement_slot(rel_path: str, domain: str) -> tuple[str, ...]:
+    path = PurePosixPath(rel_path)
+    if domain == "movie" and len(path.parts) > 2:
+        return path.parent.parts
+    episode = _EPISODE_NUMBER.search(path.name)
+    return (*path.parent.parts, *episode.groups()) if domain == "tv" and episode else ()
 
 
 def _identity(scope: MediaScope) -> dict[str, Any]:
