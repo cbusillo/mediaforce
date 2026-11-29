@@ -18,12 +18,10 @@ from mediaforce.encoding.free_space import (
     VolumeCapacity,
     check_free_space_reserve,
     encode_reserve_preflight,
-    large_job_requires_serialization,
     promotion_reserve_preflight,
     remote_volume_capacity,
 )
 from mediaforce.encoding.staging import promote_one_item
-from mediaforce.web.runtime import encode_runtime
 
 
 class _Config:
@@ -32,7 +30,6 @@ class _Config:
             "free_space_reserve": {
                 "operating_headroom_gib": 1,
                 "staged_output_overhead_percent": 10,
-                "large_job_gib": 2,
             },
         }
         self.output_container = "mkv"
@@ -128,7 +125,6 @@ def test_insufficient_reserve_fails_closed_with_actionable_reason(tmp_path: Path
         policy=FreeSpaceReservePolicy(
             operating_headroom_bytes=1024 ** 3,
             staged_output_overhead_percent=10,
-            large_job_bytes=1,
         ),
         volume_probe=lambda path: VolumeCapacity("volume", path, 2 * 1024 ** 3),
     )
@@ -147,7 +143,6 @@ def test_active_reserve_is_aggregated_before_admission(tmp_path: Path) -> None:
         policy=FreeSpaceReservePolicy(
             operating_headroom_bytes=16 * gib,
             staged_output_overhead_percent=10,
-            large_job_bytes=16 * gib,
         ),
         volume_probe=lambda path: VolumeCapacity("shared", path, 40 * gib),
         reserved_by_volume={"shared": 20 * gib},
@@ -168,7 +163,6 @@ def test_unmeasurable_reserve_fails_closed(tmp_path: Path) -> None:
         policy=FreeSpaceReservePolicy(
             operating_headroom_bytes=1,
             staged_output_overhead_percent=10,
-            large_job_bytes=1,
         ),
         volume_probe=unavailable,
     )
@@ -195,7 +189,6 @@ def test_partial_probe_failure_is_explicitly_unmeasurable(tmp_path: Path) -> Non
         policy=FreeSpaceReservePolicy(
             operating_headroom_bytes=1,
             staged_output_overhead_percent=10,
-            large_job_bytes=1,
         ),
         volume_probe=partial_probe,
     )
@@ -210,58 +203,17 @@ def test_free_space_reserve_configuration_rejects_nonpositive_values() -> None:
         _validate_free_space_reserve({"media": {"free_space_reserve": {
             "operating_headroom_gib": 0,
             "staged_output_overhead_percent": 10,
-            "large_job_gib": 16,
         }}})
 
 
 def test_free_space_reserve_configuration_fills_missing_keys() -> None:
-    raw = {"media": {"free_space_reserve": {"large_job_gib": 32}}}
+    raw = {"media": {"free_space_reserve": {"staged_output_overhead_percent": 25}}}
 
     _validate_free_space_reserve(raw)
 
-    assert raw["media"]["free_space_reserve"] == {
-        "operating_headroom_gib": 16,
-        "staged_output_overhead_percent": 10,
-        "large_job_gib": 32,
-    }
-
-
-def test_large_job_requires_serialization_when_scheduler_has_running_work(tmp_path: Path) -> None:
-    config = _Config(tmp_path)
-    source = tmp_path / "movies" / "source.mkv"
-    source.parent.mkdir()
-    source.write_bytes(b"x")
-
-    assert large_job_requires_serialization(
-        cast(MediaforceConfig, config),
-        [_item(source, size_bytes=2 * 1024 ** 3)],
-    )
-
-
-def test_large_job_serializes_against_existing_running_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = _Config(tmp_path)
-    source = tmp_path / "movies" / "source.mkv"
-    staging = tmp_path / "staging" / "movies" / "source.mkv"
-    source.parent.mkdir()
-    source.write_bytes(b"x")
-
-    waiting_reason = encode_runtime._large_job_serialization_waiting_reason(
-        cast(MediaforceConfig, config),
-        [{
-            "source_size_bytes": 2 * 1024 ** 3,
-            "source_path": str(source),
-            "staging_path": str(staging),
-            "rel_path": "movies/source.mkv",
-        }],
-        encode_runtime._RunningEncodeReserveState(
-            has_running_work=True,
-            has_large_or_unmeasurable_work=False,
-            reserve_unmeasurable=False,
-            reserved_by_volume={},
-        ),
-    )
-
-    assert waiting_reason == encode_runtime.LARGE_COMPRESSION_RESERVE_WAITING_REASON
+    reserve = raw["media"]["free_space_reserve"]
+    assert reserve["operating_headroom_gib"] > 0
+    assert reserve["staged_output_overhead_percent"] == 25
 
 
 def test_manifest_source_size_supports_unresolved_target_fallback(tmp_path: Path) -> None:

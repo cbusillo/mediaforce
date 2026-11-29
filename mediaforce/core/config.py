@@ -71,7 +71,6 @@ DEFAULT_CATALOG_REFRESH_HOURS = 6
 _FREE_SPACE_RESERVE_DEFAULTS = {
     "operating_headroom_gib": 16,
     "staged_output_overhead_percent": 10,
-    "large_job_gib": 16,
 }
 
 _LEGACY_SQLITE_INTENT_SCHEMA = "mediaforce.legacy_sqlite_migration_intent"
@@ -530,10 +529,8 @@ def _validate_free_space_reserve(raw: dict[str, Any]) -> None:
         raise ValueError("Config [media.free_space_reserve] must be a table")
     for key, default_value in _FREE_SPACE_RESERVE_DEFAULTS.items():
         reserve.setdefault(key, default_value)
-    for key in ("operating_headroom_gib", "large_job_gib"):
-        value = _positive_number(reserve.get(key))
-        if value is None:
-            raise ValueError(f"Config media.free_space_reserve.{key} must be greater than zero")
+    if _positive_number(reserve.get("operating_headroom_gib")) is None:
+        raise ValueError("Config media.free_space_reserve.operating_headroom_gib must be greater than zero")
     overhead = _nonnegative_number(reserve.get("staged_output_overhead_percent"))
     if overhead is None:
         raise ValueError(

@@ -56,7 +56,7 @@ from mediaforce.core.schedule_deadline import SCHEDULE_CLOSE_DEADLINE_KEY, parse
 from mediaforce.core.type_defs import float_value, int_value, object_dict, object_list
 from mediaforce.encoding.duration_estimate import EncodeDurationEstimate, EncodeDurationSample, \
     estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples, running_encode_finish
-from mediaforce.encoding.free_space import CapacityCache, large_job_requires_serialization
+from mediaforce.encoding.free_space import CapacityCache
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND, CONTAINMENT_UNPROVEN_OWNER_STEP, \
     REMOTE_QUALITY_TIMEOUT_FAILURE_KIND, QualityTempSetupError, RemoteQualityTimeoutError, \
     analyze_quality_policy_failure, quality_error_message, stop_timed_out_remote_quality_run
@@ -304,7 +304,6 @@ CERTAIN_ENCODE_FAILURES: tuple[type[Exception], ...] = (
     StreamPlanIdentityError,
     TargetSizeSearchError,
 )
-LARGE_COMPRESSION_RESERVE_WAITING_REASON = "Waiting for a large compression to finish and release its free-space reserve."
 LIBRARY_NOT_COMPRESSING_WAITING_REASON = "This library is set to View only or Off in Settings."
 NEW_SIZE_GOAL_NEXT_STEP = "Choose a new size goal and make a new sample before trying again."
 SIZE_QUESTION_QUALITY_NEEDS_MORE = "quality_needs_more"
@@ -3799,11 +3798,9 @@ def _encode_reserve_items(
 
 @dataclass(frozen=True, slots=True)
 class _RunningEncodeReserveState:
-    has_running_work: bool
-    has_large_or_unmeasurable_work: bool
-    reserve_unmeasurable: bool
+    waiting_reason: str | None
     reserved_by_volume: dict[str, int]
-    scratch_reserved_by_host: dict[str, int | None] = field(default_factory=dict)
+    scratch_reserved_by_host: dict[str, int | None]
 
 
 def _uses_staged_scratch(host: dict[str, Any]) -> bool:
@@ -3944,16 +3941,12 @@ def _running_encode_reserve_state(
         .where(encode_jobs.c.status == "running")
         .where(encode_jobs.c.job_kind.in_(RUNNABLE_ENCODE_JOB_KINDS))
     ).mappings().fetchall()
-    if not running_rows:
-        return _RunningEncodeReserveState(False, False, False, {}, scratch_reserved_by_host)
-    has_large_or_unmeasurable_work = False
-    reserve_unmeasurable = False
+    waiting_reason = None
     reserved_by_volume: dict[str, int] = {}
     for row in running_rows:
         running_job = load_encode_job(connection, str(row["job_id"]))
         if running_job is None:
-            reserve_unmeasurable = True
-            has_large_or_unmeasurable_work = True
+            waiting_reason = waiting_reason or "Waiting to measure the current compression's free-space reserve. Mediaforce will check again."
             continue
         running_items = _encode_reserve_items(
             connection,
@@ -3970,15 +3963,10 @@ def _running_encode_reserve_state(
                 )
         if reserve_preflight is None:
             continue
-        try:
-            if not running_items or large_job_requires_serialization(config, running_items):
-                has_large_or_unmeasurable_work = True
-        except (OSError, ValueError):
-            has_large_or_unmeasurable_work = True
         running_reserve = reserve_preflight(
             config,
             running_items,
-            host=object_dict(running_job.get("host")),
+            host=running_host,
             capacity_cache=capacity_cache,
         )
         requirements = getattr(running_reserve, "required_by_volume", {})
@@ -3987,13 +3975,10 @@ def _running_encode_reserve_state(
                 reserved_by_volume[str(volume_key)] = (
                     reserved_by_volume.get(str(volume_key), 0) + max(int_value(required_bytes), 0)
                 )
-        if not bool(getattr(running_reserve, "measurable", True)):
-            reserve_unmeasurable = True
-            has_large_or_unmeasurable_work = True
+        if not getattr(running_reserve, "measurable", True):
+            waiting_reason = waiting_reason or running_reserve.waiting_reason or "Waiting for a measurable free-space reserve."
     return _RunningEncodeReserveState(
-        True,
-        has_large_or_unmeasurable_work,
-        reserve_unmeasurable,
+        waiting_reason,
         reserved_by_volume,
         scratch_reserved_by_host,
     )
@@ -4006,25 +3991,6 @@ def running_staged_scratch_reservations(
         connection, config, manifest_items_cache={}, reserve_preflight=None,
         capacity_cache={}, exclude_calibration_job_id=exclude_calibration_job_id,
     ).scratch_reserved_by_host
-
-
-def _large_job_serialization_waiting_reason(
-        config: MediaforceConfig,
-        candidate_items: list[dict[str, Any]],
-        running_state: _RunningEncodeReserveState,
-) -> str | None:
-    if not running_state.has_running_work:
-        return None
-    try:
-        candidate_is_large = large_job_requires_serialization(config, candidate_items)
-    except (OSError, ValueError) as exc:
-        return (
-            "Waiting for complete free-space reserve inputs. Rebuild the production plan or rescan "
-            f"the library, then retry. ({exc})"
-        )
-    if candidate_is_large or running_state.has_large_or_unmeasurable_work:
-        return LARGE_COMPRESSION_RESERVE_WAITING_REASON
-    return None
 
 
 @lru_cache(maxsize=256)
@@ -4609,11 +4575,8 @@ def load_next_runnable_encode_job(
             candidate_items: list[dict[str, Any]],
             candidate_host: dict[str, Any],
     ) -> str | None:
-        if running_reserve_state.reserve_unmeasurable:
-            return (
-                "Waiting for the current compression's free-space reserve to become measurable. "
-                "Mount or repair its storage, then retry."
-            )
+        if running_reserve_state.waiting_reason:
+            return running_reserve_state.waiting_reason
         reserve = deps.encode_reserve_preflight(
             config,
             candidate_items,
@@ -4623,11 +4586,7 @@ def load_next_runnable_encode_job(
         )
         if not reserve.allowed:
             return str(reserve.waiting_reason or "Waiting for a measurable free-space reserve.")
-        return _large_job_serialization_waiting_reason(
-            config,
-            candidate_items,
-            running_reserve_state,
-        )
+        return None
 
     stopped_seasons = set(connection.execute(select(season_redos.c.prefix).where(
         season_redos.c.state.in_(("stopped", "running"))

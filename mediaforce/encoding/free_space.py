@@ -25,7 +25,6 @@ REMOTE_DISK_USAGE_TIMEOUT_SECONDS = 10
 class FreeSpaceReservePolicy:
     operating_headroom_bytes: int
     staged_output_overhead_percent: float
-    large_job_bytes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +68,6 @@ def free_space_reserve_policy(config: MediaforceConfig) -> FreeSpaceReservePolic
     return FreeSpaceReservePolicy(
         operating_headroom_bytes=int(math.ceil(float(payload["operating_headroom_gib"]) * GIBIBYTE)),
         staged_output_overhead_percent=float(payload["staged_output_overhead_percent"]),
-        large_job_bytes=int(math.ceil(float(payload["large_job_gib"]) * GIBIBYTE)),
     )
 
 
@@ -265,11 +263,6 @@ def check_free_space_reserve(
             required_by_volume=dict(totals),
         )
     return ReservePreflight(allowed=True, waiting_reason=None, required_by_volume=dict(totals))
-
-
-def large_job_requires_serialization(config: MediaforceConfig, items: Iterable[dict[str, Any]]) -> bool:
-    threshold = free_space_reserve_policy(config).large_job_bytes
-    return sum(_source_size_bytes(item) for item in items) >= threshold
 
 
 def _encode_space_requirements(

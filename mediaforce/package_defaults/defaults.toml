@@ -27,7 +27,6 @@ catalog_refresh_hours = 6
 [media.free_space_reserve]
 operating_headroom_gib = 16
 staged_output_overhead_percent = 10
-large_job_gib = 16
 
 [media.source_roots]
 
