@@ -705,8 +705,10 @@ def run_calibration_job(
                 deps=deps,
             )
         else:
+            search = exc.__context__
+            evidence = {"target_size_status": search.status, "target_size_trace": search.trace} if isinstance(search, TargetSizeSearchError) else None
             terminal_status = _fail_unless_ended(
-                config=config, prefix=prefix, job=job, job_id=job_id, deps=deps, error=quality_error_message(exc),
+                config=config, prefix=prefix, job=job, job_id=job_id, deps=deps, error=quality_error_message(exc), result=evidence,
             )
     finally:
         telemetry.finish(terminal_status)

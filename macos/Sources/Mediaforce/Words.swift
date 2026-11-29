@@ -316,6 +316,7 @@ extension Words {
         case "goal_too_small": "The size goal is too small for this sample."
         case "size_under_target", "size_over_target", "size_unverified": "The sample came out the wrong size."
         case "no_access": "Mediaforce couldn't open the source files."
+        case "sample_budget_unusable": "These settings leave no usable video size for a comparison. Review the size and sound settings before making another sample."
         case "no_quality_safe_candidate": "None of the samples kept enough picture detail. Check that the original plays correctly."
         case "missing_clips": "Mediaforce couldn’t make a playable comparison. Check the original or the size goal before trying again."
         case "restarted": "It was interrupted by a restart."

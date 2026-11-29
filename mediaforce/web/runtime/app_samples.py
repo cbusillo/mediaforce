@@ -59,11 +59,15 @@ def sample_facts(folder: Mapping[str, Any], status: Mapping[str, Any], *, review
     page_state = object_dict(status.get("page_state"))
     if review_dir is not None and page_state.get("primary_action") == "choose_size" and page_state.get("recovery_kind") == "test":
         job = object_dict(status.get("exact_calibration_job"))
-        calibration = failed_sample_comparison(job, review_dir) or calibration
+        calibration = failed_sample_comparison(job, review_dir)
     lifecycle = object_dict(folder.get("lifecycle"))
     sample_item = object_dict(calibration.get("sample_item")) or object_dict(folder.get("sample_item"))
     selection = object_dict(object_dict(calibration.get("sample_item")).get("representative_selection"))
     moments = sample_moments(calibration, review_dir=review_dir)
+    if page_state.get("recovery_kind") == "test" and page_state.get("failure") in {"missing_clips", "sample_budget_unusable"}:
+        moments = []
+    if page_state.get("primary_action") == "choose_size" and not moments:
+        page_state = {**page_state, "primary_action": "make_sample", "failure": "missing_clips"}
     balances = _balance_choices(folder)
     effective_balance = _effective_balance(balances)
     if page_state.get("primary_action") == "retry_sample":
@@ -336,7 +340,7 @@ def samples_to_remake(
         state = object_dict(card.get("page_state"))
         if (state.get("key") == "needs_help" and state.get("recovery_kind") == "test"
                 and state.get("primary_action") in ("make_sample", "retry_sample")
-                and state.get("failure") != "stopped"
+                and state.get("failure") not in {"stopped", "sample_budget_unusable"}
                 and failed_in_a_row(prefix) < SAMPLE_REMAKE_LIMIT):
             remade.append(prefix)
     return remade

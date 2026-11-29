@@ -140,7 +140,9 @@ def test_a_size_conflict_renders_its_measured_alternative_without_approving_it(s
     assert len(facts["moments"]) == 1
     assert facts["estimated_episode_bytes"] == candidate["predicted_whole_episode_bytes"]
     (directory / "original").unlink()
-    assert not sample_facts(folder, status, review_dir=directory)["moments"]
+    expired = sample_facts(folder, status, review_dir=directory)
+    assert not expired["moments"] and not expired["size_choices"]
+    assert expired["action"] == "make_sample"
 
 
 def assert_scratch_empty(run: dict[str, Any]) -> None:

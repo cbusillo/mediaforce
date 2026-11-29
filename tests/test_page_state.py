@@ -403,7 +403,7 @@ def test_a_stopped_run_records_what_stopped_it(error: str | None, failure: str) 
     ({"status": "infeasible", "selection_reason": "target_lower_bound_exceeds_source_relative_cap"}, "bound_exhausted"),
 ])
 def test_a_sample_stopped_by_its_size_goal_offers_another_size(trace: dict[str, Any], failure: str) -> None:
-    state = _decide(calibration=_review_ready(), sample_job=_sample("failed", result={"target_size_trace": trace}))
+    state = _decide(failed_comparison_ready=True, sample_job=_sample("failed", result={"target_size_trace": trace}))
 
     assert state["failure"] == failure
     assert state["primary_action"] == "choose_size"
@@ -428,6 +428,12 @@ def test_a_newer_season_sample_cannot_clear_an_unmeasurable_episode() -> None:
                     sample_job=_sample("completed"), calibration=_review_ready())
 
     assert (state["recovery_kind"], state["primary_action"], state["failure"]) == ("season", "retry_encode", "no_quality_safe_candidate")
+
+
+def test_an_impossible_first_goal_does_not_borrow_an_old_sample_or_repeat_the_same_search() -> None:
+    state = _decide(calibration=_review_ready(), sample_job=_sample("failed", result={"target_size_status": "infeasible"}))
+    assert state["primary_action"] == "make_sample"
+    assert state["failure"] == "sample_budget_unusable"
 
 
 # --- Confirmed cases, from database rows -----------------------------------------------------

@@ -46,8 +46,8 @@ final class ItemTests: XCTestCase {
             file(1, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate"}"#),
             file(2, stage: "published", bytes: 200, original: 500),
         ])
-        XCTAssertFalse(season.files[0].canShowPlayer)
-        XCTAssertTrue(season.files[1].canShowPlayer)
+        XCTAssertFalse(season.files[0].opensPlayerAutomatically)
+        XCTAssertTrue(season.files[1].opensPlayerAutomatically)
     }
 
     func testEachFileSaysWhyInPlainWords() throws {

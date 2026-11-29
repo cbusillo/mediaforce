@@ -33,7 +33,7 @@ struct ComparePlayer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if case .clips = moments, players.failed {
+            if players.failed {
                 Text(couldNotPlay).foregroundStyle(.secondary)
             } else {
                 ComparePicture(players: players, layout: layout, names: clipNames, gettingReady: gettingReady,

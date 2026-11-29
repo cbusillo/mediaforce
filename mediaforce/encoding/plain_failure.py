@@ -116,7 +116,7 @@ def plain_failure_summary(error: Any = None, *, waiting_reason: Any = None, fail
 
 
 def no_reachable_quality_setting(error: str) -> bool:
-    if NO_QUALITY_SAFE_CANDIDATE in error:
+    if NO_QUALITY_SAFE_CANDIDATE in error or "(all_candidates_violate_quality_floor)" in error:
         return True
     conflict = QUALITY_FLOOR_CONFLICT_RE.search(error)
     return bool(conflict and conflict["reason"] == "target_requires_crossing_quality_floor"

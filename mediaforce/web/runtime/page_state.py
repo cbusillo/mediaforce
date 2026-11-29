@@ -77,6 +77,7 @@ FailureKind = RecordedStopReason | Literal[
     "bound_exhausted",
     "quality_conflict",
     "no_quality_safe_candidate",
+    "sample_budget_unusable",
     "missing_clips",
     "restarted",
     "no_access",
@@ -180,11 +181,8 @@ class PageStateSources:
 
 def decide_page_state(facts: PageStateFacts) -> PageState:
     state = _decide_page_state(facts)
-    if state.primary_action == "choose_size" and not _review_availability(facts.calibration, None)[0]:
-        if state.recovery_kind == "season":
-            state = replace(state, primary_action="review_files")
-        elif not facts.failed_comparison_ready:
-            state = replace(state, primary_action="make_sample", failure="missing_clips")
+    if state.primary_action == "choose_size" and state.recovery_kind == "season" and not _review_availability(facts.calibration, None)[0]:
+        state = replace(state, primary_action="review_files")
     needs_you = _needs_you(state, facts)
     state = replace(state, needs_you=needs_you, primary_action=(
         "review_files" if state.key == "making_season" and needs_you else state.primary_action))
@@ -251,6 +249,15 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
         return PageState("needs_help", "attention", recovery_kind="files", primary_action="review_files")
     if sample_status in SAMPLE_FAILED_STATUSES:
         failure = sample_failure(sample_job)
+        if failure in SIZE_GOAL_FAILURES and not facts.failed_comparison_ready:
+            trace = object_dict(object_dict(sample_job.get("result")).get("target_size_trace"))
+            impossible_goal = failure == "arithmetic_infeasible" or trace.get("selection_reason") in {
+                "target_lower_bound_exceeds_source_relative_cap", "source_relative_cap_consumed_by_non_video_budget",
+                "quality_safe_candidates_exceed_source_cap",
+            }
+            return PageState("needs_help", "attention", recovery_kind="test", primary_action="make_sample",
+                             failure="sample_budget_unusable" if impossible_goal else "missing_clips",
+                             source_job=_source_job(sample_job, "sample"))
         return PageState(
             "needs_help",
             "attention",
