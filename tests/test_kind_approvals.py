@@ -17,13 +17,14 @@ from test_content_kinds import _admit_historical_original, _fingerprint, _item a
 
 from mediaforce.core.config import ConfigPaths, MediaforceConfig, upsert_runtime_folder_policy_override
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
-from mediaforce.core.db_tables import calibration_jobs, encode_jobs, library_item_evidence_state, library_items, metadata, motion_keep_decisions, series_metadata, source_admissions, source_generations, source_measurements, \
+from mediaforce.core.db_tables import animation_sorts, calibration_jobs, encode_jobs, library_item_evidence_state, library_items, metadata, motion_keep_decisions, series_metadata, source_measurements, \
     source_transitions, staged_artifacts
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, clear_terminal_encode_jobs_for_prefix, encode_run_manifest_files, \
     encode_run_manifest_rel_paths, load_encode_job, save_encode_job, save_queue_state
 from mediaforce.encoding.free_space import ReservePreflight
 from mediaforce.web.runtime.decision_evidence import CadenceQueuePartition
 from mediaforce.web.runtime.encode_runtime import CONTROLLER_RESTART_STOP_REASON, KEPT_ORIGINAL_TERMINAL_REASON, unfinished_child_reason
+from mediaforce.library.animation_probe import ANIMATION_PROBE
 from mediaforce.library.calculation_reuse import LibraryCalculations
 from mediaforce.library.content_kinds import look_group
 from mediaforce.library.source_evidence import append_measurement, append_version
@@ -175,6 +176,46 @@ def test_a_folder_approval_comes_first_but_an_unapproved_sample_follows_its_kind
     assert inherited is not None and inherited.kind == LIVE_ACTION
     assert production_calibration(config, SEASON, by_own_sample) == (SEASON, inherited.calibration)
     assert by_own_sample(config, SEASON) == unapproved_own
+
+
+@pytest.mark.parametrize(("scope", "missing", "size_mode"), [
+    (SEASON, False, None), (SEASON, True, "absolute"), (SEASON, True, None),
+    (SEASON, True, "legacy"), ("tv/Thriller", True, None),
+])
+def test_only_a_missing_sample_without_a_folder_size_queues_the_replacement_under_its_look(
+        tmp_path: Path, scope: str, missing: bool, size_mode: str | None,
+) -> None:
+    config = _config(tmp_path)
+    original = f"{SEASON}/original.mkv"
+    sampled = _waiting_episode(config, original, 4_000)
+    replacement = _waiting_episode(config, EPISODE, 8_000)
+    folder = _approved(config)
+    folder["sample_item"] = {"library_item_id": sampled, "rel_path": original}
+    video = folder["policy"]["video"]
+    video.clear()
+    if size_mode == "absolute":
+        video.update({"size_goal_mode": size_mode, "target_size_mb": 420})
+    elif size_mode == "legacy":
+        config.raw["video"].update({"target_size_mb": 420, "target_runtime_minutes": 45})
+        video.update(config.raw["video"])
+    folder["accepted_policy_hash"] = calibration_policy_hash(folder)
+    shared = _approved(config)
+    approve_kind(config, LIVE_ACTION, APPROVED_SEASON, shared, approved_at="2026-10-29T00:00:00+00:00")
+    if missing:
+        with open_db(config.paths.db_path) as connection:
+            connection.execute(library_items.update().where(library_items.c.id == sampled).values(missing_since="2026-11-01"))
+    load = _loader({scope: folder}, {SEASON: LIVE_ACTION})
+    if not missing or size_mode == "absolute":
+        assert production_calibration(config, EPISODE, load) == (scope, folder)
+        approval = effective_production_approval(config, EPISODE, load)
+        assert approval is not None and approval.calibration == folder
+        return
+    result, manifests = _queue(config, SEASON, load, only_library_item_ids=[replacement])
+    assert result["ok"], result
+    assert manifests[0]["selection"]["production_approval_kind"] == LIVE_ACTION
+    assert manifests[0]["selection"]["production_approval_contract"] == production_approval_contract(shared)
+    assert [item["library_item_id"] for item in manifests[0]["items"]] == [replacement]
+    assert production_approval_matches(effective_production_approval(config, EPISODE, load), manifests[0], manifests[0]["items"][0])
 
 
 def test_no_seasons_kind_is_read_until_a_kind_is_approved(tmp_path: Path) -> None:
@@ -1904,27 +1945,40 @@ def test_failed_season_is_excluded_from_group_sample_and_new_sample_choices(tmp_
     assert all(show["sample_season"] != SEASON for show in cartoons["shows"])
     load = _loader({}, {SEASON: "cartoon"})
     assert SEASON not in load.sample_waits(config)
-    source = _approved_on(config, f"{APPROVED_SEASON}/e00.mkv", size_mb=150)
-    assert approve_kind(config, "cartoon", APPROVED_SEASON, source, approved_at="2026-11-25T15:00:00Z")["ok"]
-    assert effective_production_approval(config, EPISODE, load) is None
 
 
-@pytest.mark.parametrize("has_draft", [True, False])
-def test_snapshot_and_queue_preserve_live_action_coverage_after_an_old_failed_sample(tmp_path: Path, has_draft: bool) -> None:
+@pytest.mark.parametrize(("kind", "size_mb", "status", "has_draft"), [
+    ("cartoon", 150, "failed", False),
+    (LIVE_ACTION, 300, "failed", False),
+    (LIVE_ACTION, 300, "completed", True),
+])
+def test_finished_title_questions_yield_to_the_approved_look_in_the_window_and_queue(
+        tmp_path: Path, kind: str, size_mb: int, status: str, has_draft: bool,
+) -> None:
     config = _config(tmp_path)
     _finished_sample(config, SEASON)
-    assert approve_kind(config, LIVE_ACTION, APPROVED_SEASON, _approved(config), approved_at="2026-11-25T15:00:00Z")["ok"]
-    folders = {SEASON: _review_ready()} if has_draft else {}
-    load = _loader(folders, {SEASON: LIVE_ACTION})
+    source = _approved_on(config, f"{APPROVED_SEASON}/e00.mkv", size_mb=size_mb)
+    assert approve_kind(config, kind, APPROVED_SEASON, source, approved_at="2026-10-25T00:00:00Z")["ok"]
+    load = _loader({SEASON: _review_ready()} if has_draft else {}, {SEASON: kind})
     with open_db(config.paths.db_path) as connection:
         _completed_and_waiting_seasons(connection)
-        connection.execute(calibration_jobs.update().values(status="failed"))
+        connection.execute(series_metadata.update().values(tmdb_genres_json='["Animation"]'))
+        _save_probe(connection, SEASON, 90 if kind == "cartoon" else 76)
+        probe = connection.execute(select(animation_sorts).where(animation_sorts.c.title == SEASON)).mappings().one()
+        connection.execute(library_item_evidence_state.insert().values(
+            library_item_id=probe["item_id"], evidence_kind=ANIMATION_PROBE, state="current", policy_hash=ANIMATION_PROBE,
+            work_source_fingerprint=probe["source"], work_status="completed", updated_at="2026-10-29T00:00:00Z"))
+        connection.execute(calibration_jobs.update().values(status=status))
         connection.commit()
         with kind_snapshot(connection, config, load):
-            displayed = effective_production_approval(config, EPISODE, load)
-        queued = effective_production_approval(config, EPISODE, load)
-    assert displayed is not None and displayed.kind == LIVE_ACTION
-    assert queued == displayed
+            displayed = card_page_states(connection, config, [(SEASON, None, None)], PageStateSources(load, lambda *_: {}))[SEASON]
+    assert not displayed["needs_you"] and displayed["key"] == "ready_to_make"
+    result, manifests = _queue(config, SEASON, load)
+    assert result["ok"]
+    assert manifests[0]["selection"]["production_approval_contract"] == production_approval_contract(source)
+    with open_db(config.paths.db_path) as connection:
+        connection.execute(calibration_jobs.update().values(finished_at="2026-10-30T00:00:00Z"))
+    assert effective_production_approval(config, EPISODE, load) is None
 
 
 def test_futuramas_passing_sample_at_the_selected_size_leads_other_cartoons(tmp_path: Path) -> None:

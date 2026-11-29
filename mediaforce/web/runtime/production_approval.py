@@ -3,11 +3,12 @@
 The rule, used by queueing, the run's saved plan, automatic publishing, manual publishing and the
 folder page alike:
 
-- A file is governed by the nearest folder holding an approval: the file itself, then its season,
-  then its show, then the library.
-- When no folder on that path holds an approval, a TV season's kind may govern it. A saved sample
-  exactly at the season can follow only when its newest sample job finished before the kind was
-  approved. Saved samples at other scopes, newer samples and uncertain timing retain their veto.
+- The nearest folder approval governs a file. If the sampled file is gone and the folder has no
+  usable size goal, the replacement can follow its approved look.
+- When no folder on that path holds an approval, the title's kind may govern it. A saved sample
+  at the season or movie title yields to its look if it finished before approval or before the
+  current animation sort established coverage.
+  Saved samples at other scopes keep their own review.
 - A production run records the contract of the approval it was queued under. Queueing leaves out
   every file whose governing approval has a different contract, such as a season with its own
   sample inside a show run, so each file a run makes is governed by the approval the run recorded.
@@ -33,11 +34,16 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any, Protocol, runtime_checkable
 
+from sqlalchemy import select
+
 from mediaforce.core.audio_presets import PRESET_AUDIO_KEYS, owner_sound_keys
 from mediaforce.core.config import MediaforceConfig
+from mediaforce.core.db import open_readonly_db
+from mediaforce.core.db_tables import library_items
 from mediaforce.core.evidence import stable_json_hash
 from mediaforce.core.type_defs import float_value, int_value, object_dict
 from mediaforce.library.content_kinds import look_group
+from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.tuning.size_goals import ResolutionIntent, operator_intent_from_policy, resolution_intent_from_policy, \
     size_goal_from_policy, tallest_picture
 from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash, review_gate
@@ -120,7 +126,7 @@ def season_prefix_of(config: MediaforceConfig, rel_path: str) -> str | None:
 
 def sample_finished_before(job: Mapping[str, Any] | None, boundary: Any) -> bool:
     payload = object_dict(job)
-    if payload.get("lane") != "sample" or payload.get("status") not in {"pending_review", "completed", "failed", "stopped"}:
+    if payload.get("lane") != "sample" or payload.get("status") not in {"pending_review", "completed", "failed", "stopped", "needs_attention"}:
         return False
     try:
         finished = datetime.fromisoformat(str(payload.get("finished_at") or "").replace("Z", "+00:00"))
@@ -150,6 +156,29 @@ def holds_approval(calibration: Mapping[str, Any] | None) -> bool:
     return any(str(object_dict(calibration).get(field) or "").strip() for field in _APPROVAL_FIELDS)
 
 
+def _has_production_size(approval: EffectiveApproval) -> bool:
+    request = object_dict(object_dict(approval.contract).get("operator_intent"))
+    goal = object_dict(request.get("size_goal"))
+    if float_value(goal.get("value_mb")) > 0 and (
+        goal.get("mode") == "absolute" or (goal.get("mode") == "normalized" and float_value(goal.get("reference_runtime_minutes")) > 0)
+    ):
+        return True
+    video = object_dict(object_dict(approval.calibration.get("policy")).get("video"))
+    size = size_goal_from_policy(video)
+    return size.resolve(None).status in {"resolved", "missing_item_runtime"}
+
+
+def _sampled_file_is_gone(config: MediaforceConfig, calibration: Mapping[str, Any]) -> bool:
+    sample = object_dict(calibration.get("sample_item"))
+    item_id = int_value(sample.get("library_item_id"))
+    path = str(sample.get("rel_path") or "")
+    if not (item_id > 0 or path) or not config.paths.db_path.is_file():
+        return False
+    identity = (library_items.c.id == item_id) | (library_items.c.rel_path == path)
+    with open_readonly_db(config.paths.db_path) as connection:
+        return connection.scalar(select(library_items.c.id).where(identity, LIBRARY_ITEM_PRESENT).limit(1)) is None
+
+
 def effective_production_approval(
         config: MediaforceConfig,
         rel_path: str,
@@ -160,7 +189,13 @@ def effective_production_approval(
         calibration = load_calibration_state(config, prefix)
         if holds_approval(calibration):
             payload = object_dict(calibration)
-            return EffectiveApproval(prefix, payload, production_approval_contract(payload))
+            folder = EffectiveApproval(prefix, payload, production_approval_contract(payload))
+            if (not _has_production_size(folder)
+                    and review_gate(payload).get("can_confirm_full") and _sampled_file_is_gone(config, payload)):
+                shared = _kind_approval(config, rel_path, load_calibration_state)
+                if shared and shared.current and shared.contract and _has_production_size(shared):
+                    return shared
+            return folder
     return _kind_approval(config, rel_path, load_calibration_state)
 
 

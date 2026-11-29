@@ -787,8 +787,25 @@ def _scoped_owner_groups(
 ) -> Callable[[DBRow, list[dict[str, Any]]], list[dict[str, Any]]]:
     by_id = {str(row["job_id"]): row for row in rows}
 
+    def has_owner_action(group: dict[str, Any]) -> bool:
+        if not group.get("needs_owner"):
+            return False
+        if group.get("reason") != "quality_floor_size_conflict" or group.get("size_questions"):
+            return True
+        for child_id in group.get("child_job_ids", []):
+            child = by_id.get(str(child_id))
+            if child is None:
+                return True
+            try:
+                progress = json.loads(child["progress_json"] or "{}")
+            except (TypeError, ValueError):
+                return True
+            if isinstance(progress, dict) and progress.get("failure_analysis"):
+                return True
+        return False
+
     def scoped_groups(run: DBRow, groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        owner_groups = [group for group in groups if group.get("needs_owner")]
+        owner_groups = [group for group in groups if has_owner_action(group)]
         if not _job_is_wider(scope, str(run["prefix"] or "")):
             return owner_groups
         if not owner_groups:
