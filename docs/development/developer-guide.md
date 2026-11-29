@@ -178,7 +178,9 @@ Approving a look's sample (live action or cartoons) approves that kind of
 content across its shows; "Approve only this season" limits it to one
 season. Mediaforce requests a first sample for each unapproved look with
 waiting shows and puts it in Needs you once there is something to watch or
-choose. A folder's own approval still takes precedence. VR & 3D has no look until
+choose. A folder's own approval takes precedence. If its sampled file has left
+the library and the approval has no usable size goal, its replacement follows
+the title's approved look. VR & 3D has no look until
 Mediaforce can compress it. A look's approval says whether 4K stays 4K or
 comes down to the tallest picture in Settings. Seasons missing original
 measurements wait for measuring first. When a sample re-encodes the audio,
