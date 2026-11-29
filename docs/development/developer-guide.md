@@ -271,6 +271,6 @@ this with `kept_deploy_backups` and `operation_evidence_retention_days` under
 
 ### How animated titles get a look
 
-An idle computer checks one original per animated movie or TV season. Dolby Vision and HDR titles use the live action look. For other titles, Mediaforce encodes ten 2.5-second moments from 12% to 84% of the runtime at the cartoon size of 150 MB per 45 minutes. The full-file stream budget sets the picture allowance. The median of the ten picture scores determines the look. A score of 87 or higher selects cartoons. Lower scores select live action.
+An idle computer checks one original per animated movie or TV season. Dolby Vision and HDR titles use the live action look. For other titles, Mediaforce encodes ten 2.5-second moments from 12% to 84% of the runtime at the cartoon size of 150 MB per 45 minutes. The full-file stream budget sets the picture allowance. The median of the ten picture scores determines the look. A score of 87 or higher selects cartoons. Lower scores select live action. If a moment cannot fit the cartoon size even with extra footage before it, the title uses the live action look without a score. Unclear frame timing automatically triggers a wider check of the original. If analysis still fails, the worker retries with increasing delays before Needs you shows the reason.
 
 The Cartoons page shows the result and the median on hover. The result stays with the original until its source changes. Each file still goes through its usual size and quality checks.

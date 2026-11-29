@@ -261,7 +261,7 @@ class AnimationCheck:
             return aligned
         return sample
 
-    def moment(self, path: Path, start: float, seconds: float) -> float:
+    def moment(self, path: Path, start: float, seconds: float) -> float | None:
         reference, picture = self.scratch / "reference.mkv", self.scratch / "picture.mkv"
         sample = self.reference(path, start, seconds, reference)
         if self.encode_at_budget(reference, picture, sample):
@@ -291,7 +291,7 @@ class AnimationCheck:
             raise ValueError("The animation frames could not be matched.")
         if self.encode_at_budget(context, picture, combined):
             return self.score(picture, reference, sample.frames, preceding.frames)
-        raise ValueError("The sample could not be encoded within the cartoon picture allowance.")
+        return None
 
 
 def probe_animation(
@@ -320,7 +320,6 @@ def probe_animation(
             )
         return result.stdout
 
-    budget = _picture_budget(item, path, ffprobe, lambda command: run(command, timeout=3600))
     cadence = analyze_cadence(
         path,
         video_stream=video_stream,
@@ -341,6 +340,8 @@ def probe_animation(
             command_runner=command_runner,
         )
         evidence, decision = cadence_manifest_payload(cadence, source_id=str(path), source_fingerprint=item["source_fingerprint"])
+        if decision.get("status") != "resolved":
+            raise ValueError("The original’s frame timing is still unclear after checking more of the picture.")
     filters = build_video_filter(
         video,
         width=int_value(video_stream.get("width")),
@@ -349,11 +350,18 @@ def probe_animation(
         cadence_decision=decision if evidence else None,
         cadence_source_fingerprint=item["source_fingerprint"],
     )
+    budget = _picture_budget(item, path, ffprobe, lambda command: run(command, timeout=3600))
     scratch = Path("/tmp") / f"mediaforce-animation-{uuid.uuid4().hex}"
     check = AnimationCheck(run, "ffmpeg" if command_runner else ffmpeg_binary(), ffprobe, scratch, video, filters, budget)
     run(["mkdir", "-m", "700", str(scratch)])
     try:
-        return {"median_score": median(check.moment(path, start, min(CLIP_SECONDS, duration / WINDOWS)) for start in starts)}
+        scores = []
+        for start in starts:
+            score = check.moment(path, start, min(CLIP_SECONDS, duration / WINDOWS))
+            if score is None:
+                return {"size_limited": True}
+            scores.append(score)
+        return {"median_score": median(scores)}
     finally:
         cleanup = ["rm", "-rf", str(scratch)]
         if command_runner:

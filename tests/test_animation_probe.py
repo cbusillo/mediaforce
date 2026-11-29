@@ -122,3 +122,33 @@ def test_context_scores_only_the_scheduled_frames_within_a_measured_budget() -> 
     ):
         assert check.moment(Path("feature.mkv"), 25, 2.5) == 64
     score.assert_called_once_with(check.scratch / "picture.mkv", check.scratch / "reference.mkv", short.frames, prefix.frames)
+
+
+def test_budget_miss_finishes_the_sort_without_a_picture_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    sample = probe.PictureSample(60, 2.5, 100, False)
+    monkeypatch.setattr(probe.AnimationCheck, "reference", Mock(return_value=sample))
+    monkeypatch.setattr(probe.AnimationCheck, "sample", Mock(return_value=probe.PictureSample(120, 5, 200, False)))
+    monkeypatch.setattr(probe.AnimationCheck, "encode_at_budget", Mock(return_value=False))
+    monkeypatch.setattr(probe, "_picture_budget", Mock(return_value=probe.PictureBudget(100, 90, 110)))
+    result = probe.probe_animation(
+        Path("original.mkv"), {"duration_seconds": 100, "source_fingerprint": "original"},
+        video_stream={"field_order": "progressive", "avg_frame_rate": "24/1", "r_frame_rate": "24/1"},
+        process_controller=None, command_runner=Mock(spec=RemoteMediaCommands),
+    )
+    assert result.get("size_limited") is True
+    assert result.get("median_score") is None
+
+
+def test_unresolved_timing_rechecks_more_of_the_original_before_reporting_why() -> None:
+    runner = Mock(spec=RemoteMediaCommands)
+    runner.tool_lineage.return_value = {}
+    runner.run.return_value = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+    policy = tomllib.loads(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    stream = {"codec_type": "video", "field_order": "unknown", "avg_frame_rate": "30/1"}
+    with pytest.raises(ValueError, match="frame timing"):
+        probe_evidence(Path("original.mkv"), probe.ANIMATION_PROBE, command_runner=runner,
+                       animation_policy=policy, source_fingerprint="original",
+                       probe_payload={"streams": [stream], "format": {"duration": 300, "size": 200_000_000}})
+    starts = {command[command.index("-ss") + 1] for call in runner.run.call_args_list
+              if "-ss" in (command := call.args[0])}
+    assert len(starts) >= 10

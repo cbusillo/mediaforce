@@ -705,8 +705,14 @@ def _commit_evidence_summary(
         if claim.evidence_kind == ANIMATION_PROBE:
             from mediaforce.core.db_tables import library_item_evidence_state
 
-            connection.execute(update(animation_sorts).where(animation_sorts.c.item_id == claim.library_item_id,
-                animation_sorts.c.source == summary["source"], animation_sorts.c.hdr.is_(None)).values(median_score=summary.get("median_score"), hdr=bool(summary.get("hdr"))))
+            connection.execute(
+                update(animation_sorts).where(
+                    animation_sorts.c.item_id == claim.library_item_id,
+                    animation_sorts.c.source == summary["source"],
+                    animation_sorts.c.hdr.is_(None),
+                ).values(median_score=summary.get("median_score"), hdr=bool(summary.get("hdr")),
+                         size_limited=bool(summary.get("size_limited")))
+            )
             connection.execute(update(library_item_evidence_state).where(library_item_evidence_state.c.library_item_id == claim.library_item_id,
                 library_item_evidence_state.c.evidence_kind == ANIMATION_PROBE).values(state=EVIDENCE_STATE_CURRENT))
             transition_evidence_work(connection, claim, work_status="completed", reset_attempt_state=True)

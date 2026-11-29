@@ -153,7 +153,7 @@ def app_window_payload(
         "work": {
             **_work(connection, controller_storage, storage_admits_work, computer_states, library_types, {item.rel_path for item in items if item.kind != "tv"}),
             "kinds_needing_you": pending_kinds,
-            "animation_failures": [{"prefix": title["prefix"]} for group in kinds
+            "animation_failures": [{"prefix": title["prefix"], "reason": title["error"]} for group in kinds
                                   for title in group.get("animation_titles", []) if title.get("error")],
             "seasons_needing_you": [decision for decision in season_decisions if decision is not None],
         },
