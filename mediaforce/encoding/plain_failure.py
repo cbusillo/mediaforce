@@ -11,7 +11,7 @@ from typing import Any
 from mediaforce.core.db import is_database_busy_failure
 from mediaforce.encoding.quality import REMOTE_QUALITY_TIMEOUT_FAILURE_KIND
 from mediaforce.hosts.transport import ssh_connection_dropped, ssh_host_unreachable
-from mediaforce.tuning.target_size_search import QUALITY_SAFE_BRACKET_MISS_REASON
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE, QUALITY_SAFE_BRACKET_MISS_REASON
 
 FINAL_SIZE_MISS_RE = re.compile(
     r"Final output size missed the approved target band: "
@@ -115,6 +115,14 @@ def plain_failure_summary(error: Any = None, *, waiting_reason: Any = None, fail
     return failure.summary if failure is not None else None
 
 
+def no_reachable_quality_setting(error: str) -> bool:
+    if NO_QUALITY_SAFE_CANDIDATE in error or "(all_candidates_violate_quality_floor)" in error:
+        return True
+    conflict = QUALITY_FLOOR_CONFLICT_RE.search(error)
+    return bool(conflict and conflict["reason"] == "target_requires_crossing_quality_floor"
+                and int(conflict["best"]) <= int(conflict["target"]))
+
+
 def final_size_miss_sentence(status: str) -> str:
     """How a finished file missed the approved size, from the final size check's status."""
     if status == "over_target":
@@ -129,6 +137,8 @@ def _known_summary(raw: str) -> str | None:
     final_size = FINAL_SIZE_MISS_RE.search(raw)
     if final_size is not None or _FINAL_SIZE_MISS_PREFIX in lowered:
         return final_size_miss_sentence(final_size.group("status") if final_size is not None else "")
+    if no_reachable_quality_setting(raw):
+        return "No sample kept enough picture detail. Check the original before retrying this file."
     if _MISSING_PATH_RE.search(raw):
         return "Mediaforce can't find the media on this computer. Mount the storage, then try again."
     if _UNREADABLE_PATH_RE.search(raw):

@@ -1,3 +1,4 @@
+from collections.abc import Callable, Mapping
 import json
 import os
 import re
@@ -9,6 +10,7 @@ from typing import Any
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.type_defs import float_value, object_dict, object_list
 from mediaforce.reviewing.artifact_identity import reviewed_artifact_fingerprint
+from mediaforce.reviewing.clips import review_file_from_url
 from mediaforce.tuning.quality_risk import quality_risk_public_view
 from mediaforce.web.runtime.proposal_recovery import proposal_recovery
 
@@ -49,21 +51,21 @@ def load_calibration_state(
     for raw_clip in object_list(payload.get("compare_clips")):
         clip = object_dict(raw_clip)
         review_file = deps.review_file_from_url(config, str(clip.get("path") or ""))
-        if review_file is None or review_file.exists():
+        if review_file is not None and review_file.is_file():
             compare_clips.append(clip)
             continue
         compare_clips_purged = True
     for raw_clip in object_list(payload.get("preview_clips")):
         clip = object_dict(raw_clip)
         review_file = deps.review_file_from_url(config, str(clip.get("path") or ""))
-        if review_file is None or review_file.exists():
+        if review_file is not None and review_file.is_file():
             preview_clips.append(clip)
             continue
         preview_clips_purged = True
     for raw_clip in object_list(payload.get("source_clips")):
         clip = object_dict(raw_clip)
         review_file = deps.review_file_from_url(config, str(clip.get("path") or ""))
-        if review_file is None or review_file.exists():
+        if review_file is not None and review_file.is_file():
             source_clips.append(clip)
             continue
         source_clips_purged = True
@@ -75,7 +77,7 @@ def load_calibration_state(
     payload["source_clips_purged"] = source_clips_purged
     payload["review_pairs"] = _merge_review_pairs(
         review_pairs(source_clips, preview_clips, compare_clips),
-        _valid_retained_review_pairs(deps, config, raw_review_pairs),
+        _valid_retained_review_pairs(lambda url: deps.review_file_from_url(config, url), raw_review_pairs),
     )
     payload["browser_review_ready"] = bool(payload["review_pairs"])
     payload["review_media_ready"] = bool(compare_clips or preview_clips or source_clips or payload["review_pairs"])
@@ -187,9 +189,18 @@ def _merge_review_pairs(
     return sorted(merged, key=lambda pair: review_pair_key(float_value(pair.get("timestamp_seconds"))))
 
 
+def failed_sample_comparison(job: Mapping[str, Any], review_dir: Path) -> dict[str, Any]:
+    pairs = _valid_retained_review_pairs(lambda url: review_file_from_url(review_dir, url),
+                                         object_list(object_dict(job.get("result")).get("comparison_pairs")))
+    if not pairs:
+        return {}
+    candidate = object_dict(object_dict(object_dict(job.get("result")).get("target_size_trace")).get("best_reachable_candidate"))
+    return {"browser_review_ready": True, "review_pairs": pairs, "sample_item": job.get("sample_item"),
+            "sample_result": {"predicted_total_size_bytes": candidate.get("predicted_whole_episode_bytes")}}
+
+
 def _valid_retained_review_pairs(
-        deps: FolderStateDeps,
-        config: MediaforceConfig,
+        resolve: Callable[[str], Path | None],
         raw_review_pairs: list[Any],
 ) -> list[dict[str, Any]]:
     pairs: list[dict[str, Any]] = []
@@ -197,15 +208,15 @@ def _valid_retained_review_pairs(
         pair = object_dict(raw_pair)
         source_clip = object_dict(pair.get("source_clip"))
         preview_clip = object_dict(pair.get("preview_clip"))
-        source_path = deps.review_file_from_url(config, str(source_clip.get("path") or ""))
-        preview_path = deps.review_file_from_url(config, str(preview_clip.get("path") or ""))
+        source_path = resolve(str(source_clip.get("path") or ""))
+        preview_path = resolve(str(preview_clip.get("path") or ""))
         if source_path is None or preview_path is None:
             continue
-        if not source_path.exists() or not preview_path.exists():
+        if not source_path.is_file() or not preview_path.is_file():
             continue
         compare_clip = object_dict(pair.get("compare_clip"))
         compare_path_text = str(compare_clip.get("path") or "")
-        compare_path = deps.review_file_from_url(config, compare_path_text) if compare_path_text else None
+        compare_path = resolve(compare_path_text) if compare_path_text else None
         if compare_path_text and compare_path is not None and not compare_path.exists():
             compare_clip = {}
         pairs.append(

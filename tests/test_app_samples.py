@@ -109,7 +109,9 @@ def test_facts_offer_only_playable_moments_and_the_sizes_that_can_be_chosen() ->
     ]
 
     not_playable = _folder(calibration={**_folder()["calibration"], "browser_review_ready": False})
-    assert sample_facts(not_playable, _status())["moments"] == []
+    unavailable = sample_facts(not_playable, _status("needs_help", "make_sample", "missing_clips"))
+    assert not unavailable["moments"]
+    assert not unavailable["size_choices"]
 
 
 def test_player_sizes_follow_the_saved_encode_and_original_runtime() -> None:
@@ -549,6 +551,20 @@ def test_a_sample_that_needs_making_again_is_made_again_until_it_fails_too_often
     ]
 
 
+def test_repeated_refusal_before_a_sample_job_exists_surfaces_the_missing_comparison() -> None:
+    status = _status("needs_help", "make_sample", "missing_clips")
+    status["page_state"]["recovery_kind"] = "test"
+    cards = [{"prefix": PREFIX, **status}]
+
+    def sweep(previous: dict[str, SampleStartWait]) -> dict[str, SampleStartWait]:
+        return prepare_waiting_samples(cards, [], load_payloads=lambda _: (_folder(), status), failed_in_a_row=lambda _: 0,
+                                       make=lambda *_: {"ok": False}, previous=previous)
+
+    first = sweep({})
+    assert samples_to_remake(cards, lambda _: 0, start_waits=first) == [PREFIX]
+    assert not samples_to_remake(cards, lambda _: 0, start_waits=sweep(first))
+
+
 @pytest.mark.parametrize("scope", ["live_action", "season", "cartoon"])
 def test_representative_approval_uses_the_explicit_reviewed_scope(scope: str) -> None:
     calls: list[str] = []
@@ -671,13 +687,14 @@ def test_first_sample_start_failures_retry_then_ask_and_success_or_settings_clea
     assert len(attempted) == 3
 
 
-@pytest.mark.parametrize("code", ["choose_size", "choose_balance"])
-def test_a_first_sample_choice_the_season_cannot_offer_never_asks_and_retries_like_a_refusal(code: str) -> None:
+@pytest.mark.parametrize(("code", "missing"), [("choose_size", {"calibration": {}}), ("choose_size", {"size_goal_options": []}),
+                                              ("choose_balance", {"compression_intent_options": []})])
+def test_a_first_sample_choice_the_season_cannot_offer_never_asks_and_retries_like_a_refusal(code: str, missing: dict[str, Any]) -> None:
     cards = [{"prefix": PREFIX, **_status("needs_test", "make_sample")}]
     kinds = [{"kind": "live_action", "shows": [{"sample_season": PREFIX}]}]
 
     def nothing_to_choose(prefix: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        return _folder(prefix=prefix, size_goal_options=[], compression_intent_options=[]), _status("needs_test", "make_sample")
+        return _folder(prefix=prefix, **missing), _status("needs_test", "make_sample")
 
     def make(_folder_payload: Mapping[str, Any], _status_payload: Mapping[str, Any]) -> dict[str, Any]:
         return {"ok": False, "code": code}

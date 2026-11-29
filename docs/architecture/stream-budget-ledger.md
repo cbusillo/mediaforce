@@ -110,6 +110,12 @@ encode recovery asks the user the same one-file size question, proposing the
 larger quality-safe size. Nothing is raised without that answer, because no
 quality floor was broken.
 
+When no measured setting passes the quality floor, the trace has no reachable
+size. The file retries through its normal attempt limit. For a sample whose
+size search fails with a quality-safe alternative, Mediaforce can render that
+setting for comparison. The job still records a failed search and cannot
+approve the alternative or queue production.
+
 Target-size search never changes the goal itself. When a measured
 quality-floor violation shows the goal is too small for one file, encode
 recovery records an item-local size exception at the smallest quality-safe

@@ -1227,7 +1227,10 @@ def create_app(
                 library_types=config.library_type_map,
                 season_cards=cards,
                 file_sample_cards=lambda paths: library_file_sample_cards(connection, config, _page_state_sources(), paths),
-                remaking_samples=samples_to_remake(cards, lambda prefix: sample_failures_in_a_row(connection, prefix, limit=SAMPLE_REMAKE_LIMIT)),
+                remaking_samples=samples_to_remake(
+                    cards, lambda prefix: sample_failures_in_a_row(connection, prefix, limit=SAMPLE_REMAKE_LIMIT),
+                    start_waits=sample_start_waits,
+                ),
                 computers=_cached_computers(connection, config),
                 controller_storage=controller_storage_recovery_snapshot(config),
                 storage_admits_work=controller_storage_admission_issue(config, None) is None,
@@ -2364,7 +2367,7 @@ def create_app(
         payloads = _season_payloads(normalized_prefix)
         if payloads is None:
             return None
-        facts = with_first_sample_question(sample_facts(*payloads), sample_start_waits.values())
+        facts = with_first_sample_question(sample_facts(*payloads, review_dir=config.paths.review_dir), sample_start_waits.values())
         if preparing or normalized_prefix in sample_preparations:
             return {**facts, "state": "preparing_sample", "action": None, "failure": None, "approval_kind": None}
         return {**facts, "approval_kind": _app_sample_kind(normalized_prefix) if facts["state"] == "ready_to_compare" else None}

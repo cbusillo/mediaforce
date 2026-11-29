@@ -48,6 +48,8 @@ struct SampleWork: View {
     @State private var choices = SampleChoices()
     @State private var players = ComparePlayers()
 
+    private var comparisonReady: Bool { players.comparing && !players.preparing && !players.failed }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if let facts {
@@ -73,7 +75,7 @@ struct SampleWork: View {
                             .controlSize(.small)
                     }
                     SampleActions(
-                        facts: facts, working: working, allowsSeasonChanges: allowsSeasonChanges, approve: { startApproval(scope: $0) }, make: { make(size: $0) },
+                        facts: facts, working: working, comparisonReady: comparisonReady, allowsSeasonChanges: allowsSeasonChanges, approve: { startApproval(scope: $0) }, make: { make(size: $0) },
                         compress: compress, openItem: { openItem(prefix) }
                     )
                 }
@@ -82,7 +84,11 @@ struct SampleWork: View {
                         .foregroundStyle(.secondary)
                 }
                 if allowsSeasonChanges, facts.actions.contains(.chooseSize) || (choices.askingSize && !facts.sizeChoices.isEmpty) {
-                    SizeChoices(facts: facts, working: working) { make(size: $0) }
+                    if comparisonReady {
+                        SizeChoices(facts: facts, working: working) { make(size: $0) }
+                    } else if players.failed, facts.sizeChoices.contains(where: { $0.key == "recommended" }) {
+                        Button(Words.makeSampleAgain) { make(size: "recommended") }.disabled(working)
+                    }
                 }
                 SampleFactsGrid(facts: facts)
                 if let coverage = Words.sampleCoverage(facts) {
@@ -278,6 +284,7 @@ struct SizeChoices: View {
 struct SampleActions: View {
     let facts: SampleFacts
     let working: Bool
+    let comparisonReady: Bool
     var allowsSeasonChanges = true
     let approve: (String) -> Void
     let make: (String?) -> Void
@@ -310,7 +317,7 @@ struct SampleActions: View {
             if allowsSeasonChanges && actions.contains(.makeAgain) {
                 Button(Words.makeSampleAgain) { make(nil) }
             }
-            if allowsSeasonChanges && actions.contains(.tryAnotherSize) {
+            if allowsSeasonChanges && comparisonReady && actions.contains(.tryAnotherSize) {
                 Menu("Try another size for \(facts.scopeName)") {
                     ForEach(facts.sizeChoices) { choice in
                         Button("\(Words.sizeChoice(choice)) for \(facts.scopeName)") { make(choice.key) }

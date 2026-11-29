@@ -24,6 +24,7 @@ from mediaforce.hosts.types import HostReadinessError, HostStatus
 from mediaforce.tuning.calibration_jobs import load_job, save_job, update_job_telemetry
 from mediaforce.tuning.target_size_search import TargetSizeSearchError
 from mediaforce.web import app as web_app
+from mediaforce.web.runtime.page_state import sample_failure
 from mediaforce.web.runtime import job_runtime
 from mediaforce.web.runtime.calibration_runtime import SAMPLE_COMPUTER_RETRY_BASE_DELAY_SECONDS, \
     SAMPLE_COMPUTER_RETRY_LIMIT, CalibrationRunDeps, run_calibration_job
@@ -223,6 +224,13 @@ class SampleComputerRetryTests(unittest.TestCase):
         self.assertIn(COMPUTER, progress["waiting_reason"])
         self.assertEqual(datetime.fromisoformat(progress["retry_not_before"]), FIRST_RETRY_AT)
         self.assertEqual(job["result"]["computer_retry"]["attempts"], 1)
+
+    def test_a_sample_that_produced_no_comparison_counts_as_a_failed_attempt(self) -> None:
+        self._save_job(status="running")
+        with patch("mediaforce.web.runtime.calibration_runtime.run_sampled_calibration", return_value=({"mode": "sample"}, None)):
+            self._run(self._deps())
+        self.assertEqual(sample_failure(self._job()), "missing_clips")
+        self.assertEqual(self._job()["status"], "failed")
 
     def test_sample_waits_when_the_local_computer_cannot_reach_its_work_folder(self) -> None:
         self._save_job(status="running")
