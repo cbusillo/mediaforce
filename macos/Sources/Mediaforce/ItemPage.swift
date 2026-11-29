@@ -16,9 +16,11 @@ struct ItemPage: View {
     @State private var show: TVShowsFacts.Show?
     @State private var refreshFailed = false
     @State private var notice: ActionNotice?
+    @State private var replacement: (file: ItemFacts.File, target: String, confirmation: String)?
     @State private var confirming: WorkAction?
     @State private var motionDecision: ItemFacts?
     @State private var working = false
+    @State private var actingFiles: Set<Int> = []
 
     var body: some View {
         page
@@ -41,6 +43,18 @@ struct ItemPage: View {
                 Button(Words.cancel, role: .cancel) {}
             } message: { action in
                 Text(Words.workDetail(action))
+            }
+            .confirmationDialog(
+                replacement.map { "Replace \($0.file.name)?" } ?? "",
+                isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
+                presenting: replacement
+            ) { request in
+                Button("Delete original and search", role: .destructive) {
+                    Task { await act(.replaceDamaged(request.confirmation), request.file) }
+                }
+                Button(Words.cancel, role: .cancel) {}
+            } message: { request in
+                Text("If the picture is damaged, this file will be deleted and a new copy requested.\n\n\(request.target)")
             }
             .confirmationDialog(
                 Words.motionQuestion,
@@ -123,12 +137,12 @@ struct ItemPage: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 if let file = facts.selectedFile(selected) {
-                                    if file.opensPlayerAutomatically || requestedOriginal == file.id {
+                                    if file.replacement == nil && (file.opensPlayerAutomatically || requestedOriginal == file.id) {
                                         FilePlayer(file: file, model: model) {
                                             Task { await act(.putOriginalBack, file) }
                                         }
                                         .id("\(file.id) \(file.stage) \(file.bytes) \(file.originalBackup)")
-                                    } else {
+                                    } else if file.replacement == nil {
                                         Button("Play original") { requestedOriginal = file.id }
                                     }
                                     if file.keptReason != nil && file.canCompressAsIs == true {
@@ -136,7 +150,7 @@ struct ItemPage: View {
                                     }
                                 }
                                 if !facts.waiting.isEmpty {
-                                    WaitingFiles(files: facts.waiting) { file, action in
+                                    WaitingFiles(files: facts.waiting, actingFiles: actingFiles) { file, action in
                                         Task { await act(action, file) }
                                     }
                                     .id(SampleFacts.Action.reviewFiles)
@@ -271,8 +285,17 @@ struct ItemPage: View {
     }
 
     private func act(_ action: ItemAction, _ file: ItemFacts.File) async {
+        guard actingFiles.insert(file.id).inserted else { return }
+        defer { actingFiles.remove(file.id) }
         do {
-            let result = try await model.client.answer(action, in: prefix, for: file)
+            var result = try await model.client.answer(action, in: prefix, for: file)
+            if let confirmation = result.confirmation, let target = result.target {
+                if file.replacement == "deleted" {
+                    result = try await model.client.answer(.replaceDamaged(confirmation), in: prefix, for: file)
+                } else {
+                    replacement = (file, target, confirmation)
+                }
+            }
             if !result.ok {
                 notice = ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message))
             }
@@ -296,7 +319,8 @@ struct ItemPage: View {
     }
 }
 
-enum ItemAction {
+enum ItemAction: Equatable {
+    case replaceDamaged(String?)
     case makeAgain, keepThisCopy, putOriginalBack, allowLarger, keepOriginal, releaseHold, compressAsIs
 }
 
@@ -382,6 +406,7 @@ struct WaitingMark: View {
 /// Each file waiting for the Director as one plain line, the way a kind's decision reads, with its buttons beside it.
 struct WaitingFiles: View {
     let files: [ItemFacts.File]
+    let actingFiles: Set<Int>
     let act: (ItemFacts.File, ItemAction) -> Void
     @State private var releasing: ItemFacts.File?
 
@@ -394,6 +419,11 @@ struct WaitingFiles: View {
                         Text("\(Words.fileName(file)): \(Words.waitingReason(file))")
                     }
                 } buttons: {
+                    if actingFiles.contains(file.id) {
+                        ProgressView().controlSize(.small)
+                    } else if file.replaceFingerprint != nil {
+                        Button(file.replacement == "deleted" ? "Search again" : "Replace…") { act(file, .replaceDamaged(nil)) }
+                    }
                     if let question = file.sizeQuestion {
                         Button(Words.keepTheOriginal) { act(file, .keepOriginal) }
                         Button(Words.allowLarger(question)) { act(file, .allowLarger) }

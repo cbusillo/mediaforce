@@ -386,18 +386,17 @@ its wait names one of those computers and gives its estimate. It also names
 busy computers whose open windows have enough time. The next claim
 checks each computer again. `finish_current_file` belongs to the window, not to a season.
 
-The Plex and TMDB tab is the web page's metadata panel: Plex on or off and its
-server address, TMDB on or off, and for each its access key.
+Connected services configures Plex and TMDB metadata and Sonarr and Radarr replacements.
 `GET /api/app/settings/metadata` gives `plex` (`enabled`, `address`,
-`key_set`), `tmdb` (`enabled`, `key_set`) and `revision`, a hash of the stored
+`key_set`), `tmdb` (`enabled`, `key_set`), `sonarr` and `radarr` (`address`, `key_set`), and `revision`, a hash of the stored
 `metadata` section. A key is entered once: `POST
-/api/app/settings/metadata/key` takes `service` (`plex` or `tmdb`) and `key`
+/api/app/settings/metadata/key` takes `service` (`plex`, `tmdb`, `sonarr` or `radarr`) and `key`
 and keeps the key in the login Keychain through Apple's `security`
 tool (on standard input, never its command line) and answers with the facts.
 The server reads a key from the Keychain first, then from the environment or
 `.env` an earlier install used. No key is ever in an answer, the runtime
 settings, the database or a log. `GET /api/app/settings/metadata/connections`
-says for each service `missing`, `not_checked` (turned off, or Plex has no
+says for Plex and TMDB `missing`, `not_checked` (turned off, or Plex has no
 address), `connected`, `rejected` (the service refused the key) or
 `unreachable`. The key save, the connection check and the metadata save answer `403`
 `not_this_mac` unless the request names this server by its loopback address

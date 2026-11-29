@@ -968,6 +968,8 @@ final class MetadataSettingsModel {
     }
 
     func keyState(_ service: String) -> ServiceKeyState {
+        if service == "sonarr" { return saved?.sonarr?.keySet == true ? .saved : .notSet }
+        if service == "radarr" { return saved?.radarr?.keySet == true ? .saved : .notSet }
         let keySet = service == "plex" ? saved?.plex.keySet : saved?.tmdb.keySet
         let checked = service == "plex" ? connections?.plex : connections?.tmdb
         return ServiceKeyState(keySet: keySet ?? false, checking: checking, checked: checked)
@@ -1108,6 +1110,8 @@ struct MetadataSettingsForm: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                fileService("Sonarr", address: \.sonarrAddress, help: "Find replacement episodes")
+                fileService("Radarr", address: \.radarrAddress, help: "Find replacement movies")
             }
             .formStyle(.grouped)
             .disabled(model.saving)
@@ -1127,6 +1131,18 @@ struct MetadataSettingsForm: View {
             .padding(16)
         }
         .frame(minHeight: 460)
+    }
+
+    private func fileService(_ name: String, address: WritableKeyPath<MetadataSettingsDraft, String>, help: String) -> some View {
+        Section("\(name) · \(help)") {
+            MonospacedField(title: "Server address", text: Binding(
+                get: { model.draft?[keyPath: address] ?? "" },
+                set: { model.draft?[keyPath: address] = $0 }
+            ), prompt: "http://")
+            ServiceKeyRows(name: name, state: model.keyState(name.lowercased()), saving: model.savingKey) {
+                await model.saveKey($0, for: name.lowercased())
+            }
+        }
     }
 
     private var plexEnabled: Binding<Bool> {

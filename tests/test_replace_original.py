@@ -1,0 +1,152 @@
+import asyncio
+import json
+import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http import HTTPStatus
+from wsgiref.simple_server import make_server
+from wsgiref.types import WSGIEnvironment, StartResponse
+from pathlib import Path
+from threading import Thread
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import update
+
+from mediaforce.core.config import MediaforceConfig
+from mediaforce.core.db import open_db
+from mediaforce.core.db_tables import encode_jobs, library_items
+from mediaforce.core.utils import file_fingerprint
+from mediaforce.library.service_keys import KeyStore
+from mediaforce.web.runtime.app_item import item_payload
+from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
+from mediaforce.web.runtime.replace_original import replace_original
+from test_app_item import NOW, SEASON, _episode, config  # noqa: F401
+import test_scanner_runtime
+from mediaforce.library.scanner import scan_library
+from test_app_settings_computers import _endpoint
+from test_app_settings_library import _json_request, library_app  # noqa: F401
+
+
+@contextmanager
+def file_server(service: str, path: Path) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    tv = service == "sonarr"
+    resource = "episodefile" if tv else "moviefile"
+    file = {"id": 41, "size": path.stat().st_size, "path": f"/media/Show/Season 1/{path.name}"}
+    answers = {
+        "rootfolder": [{"path": "/media"}],
+        ("series" if tv else "movie"): [{"id": 35, "path": "/media/Show"}],
+        f"{resource}?{'seriesId' if tv else 'movieId'}=35": [file],
+        "episode?episodeFileId=41": [{"id": episode, "episodeFileId": 41, "seriesId": 35} for episode in (10, 11)],
+        f"{resource}/41": file,
+    }
+    searches: list[dict[str, Any]] = []
+
+    def handle(env: WSGIEnvironment, start: StartResponse) -> list[bytes]:
+        resource_path = env["PATH_INFO"].removeprefix("/base/api/v3/")
+        if env["QUERY_STRING"]:
+            resource_path += "?" + env["QUERY_STRING"]
+        data = None
+        status = HTTPStatus.OK
+        if env.get("HTTP_X_API_KEY") != "fixture":
+            status = HTTPStatus.UNAUTHORIZED
+        elif env["REQUEST_METHOD"] == "GET":
+            data = answers.get(resource_path)
+            if data is None:
+                status = HTTPStatus.NOT_FOUND
+        elif env["REQUEST_METHOD"] == "DELETE" and resource_path == f"{resource}/41" and path.exists():
+            path.unlink()
+            del answers[resource_path]
+        elif env["REQUEST_METHOD"] == "POST" and resource_path == "command":
+            searches.append(json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"]))))
+            status = HTTPStatus.SERVICE_UNAVAILABLE if len(searches) == 1 else HTTPStatus.CREATED
+            data = {"id": 93}
+        else:
+            status = HTTPStatus.NOT_FOUND
+        start(f"{status.value} {status.phrase}", [("Content-Type", "application/json")])
+        return [json.dumps(data).encode()]
+
+    with make_server("127.0.0.1", 0, handle) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/base", searches
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize("service", ["sonarr", "radarr"])
+def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
+        config: MediaforceConfig, tmp_path: Path, key_store: KeyStore, service: str,
+) -> None:
+    with (Path(__file__).parent / "fixtures" / "defaults.toml").open("rb") as fixture:
+        defaults = tomllib.load(fixture)
+    for section in ("video", "audio", "subtitle", "planning"):
+        config.raw[section] = defaults[section]
+    config.raw["media"]["output_container"] = defaults["media"]["output_container"]
+    config.raw["media"]["libraries"][0]["type"] = "tv" if service == "sonarr" else "movie"
+    config.raw["media"]["libraries"][0]["availability"] = "production"
+    rel = f"{SEASON}/Show.S01E01.mkv"
+    path = tmp_path / rel
+    with open_db(config.paths.db_path) as connection:
+        item_id = _episode(connection, tmp_path, 1, size=900)
+        fingerprint = file_fingerprint(path, path.stat(), 100)
+        connection.execute(update(library_items).values(fingerprint=fingerprint, duration_seconds=100))
+        connection.execute(encode_jobs.insert().values(
+            job_id="old", prefix=rel, manifest_path="", status="needs_attention", host_json="{}",
+            created_at=NOW, updated_at=NOW, error="no_quality_safe_candidate",
+            progress_json=json.dumps({"failure_analysis": {"kind": "quality_floor_size_conflict"}}),
+        ))
+
+    def file_facts() -> dict[str, Any]:
+        facts = item_payload(config, rel, sound=lambda _: None)
+        assert facts
+        return facts["files"][0]
+
+    def replace(sent: str = fingerprint) -> dict[str, Any]:
+        offer = replace_original(config, rel, item_id, sent, key_store, confirmation=None)
+        if not offer.get("confirmation"):
+            return offer
+        return replace_original(config, rel, item_id, sent, key_store, confirmation=offer["confirmation"])
+
+    assert file_facts()["replace_fingerprint"] == fingerprint
+    assert "Settings" in replace()["message"]
+    key_store.write(service, "fixture")
+    with file_server(service, path) as (address, searches):
+        config.raw["metadata"] = {service: {"base_url": address}}
+        assert not replace("stale")["ok"]
+        with patch("mediaforce.web.runtime.replace_original._damaged_picture", return_value=False):
+            assert not replace()["ok"] and path.exists() and not searches
+        preview = replace_original(config, rel, item_id, fingerprint, key_store, confirmation=None)
+        assert path.name in preview["target"] and path.exists()
+        assert not replace_original(config, rel, item_id, fingerprint, key_store, confirmation="another-file")["ok"]
+        assert path.exists()
+        assert not replace()["ok"]
+        assert not path.exists() and file_facts()["replacement"] == "deleted"
+        assert replace()["ok"] and replace()["ok"]
+        assert file_facts()["replacement"] == "searched"
+        expected = {"name": "EpisodeSearch", "episodeIds": [10, 11]} if service == "sonarr" else {"name": "MoviesSearch", "movieIds": [35]}
+        assert searches == [expected, expected]
+
+    path.write_bytes(b"new copy")
+    probe = test_scanner_runtime.ScannerRuntimeTests._successful_probe_summary()
+    with open_db(config.paths.db_path) as connection, patch("mediaforce.library.scanner.probe_media", return_value=probe):
+        assert scan_library(connection, config, work_window_check=lambda: None).reprobed == 1
+    fresh = file_facts()
+    with open_db(config.paths.db_path) as connection:
+        outcomes = file_encode_outcomes(connection, {item_id: rel}, config=config)
+    assert item_id not in outcomes
+    assert fresh["replace_fingerprint"] is None and fresh["replacement"] is None
+
+
+def test_replacement_needs_local_confirmation_before_contacting_the_service(library_app: tuple[FastAPI, Path]) -> None:
+    app, _ = library_app
+    route = _endpoint(app, "/api/folders/{prefix:path}/replace-damaged/{item_id}", "POST")
+    with patch("mediaforce.web.routes.folders.replace_original") as action:
+        assert asyncio.run(route("tv/Show", 1, _json_request({"confirmed": False}))).status_code == 400
+        request = _json_request({"confirmed": True}, {"host": "elsewhere.example"})
+        assert asyncio.run(route("tv/Show", 1, request)).status_code == 403
+        action.assert_not_called()

@@ -142,7 +142,7 @@ signed app that starts at login and updates itself, use the download above.
   but keep your own backup too.
 - **It does not** compress VR and 3D video yet (those files are listed and
   left alone), tell animated movies from live action, run on Windows, or
-  download, rename or organize media.
+  rename or organize media. If an original is damaged, **Replace** can ask Sonarr or Radarr to search for another copy.
 
 ## For developers
 

@@ -9,10 +9,13 @@ from sqlalchemy import literal_column, select
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
-from mediaforce.core.db_tables import encode_jobs
+from mediaforce.core.db_tables import encode_jobs, library_items
+from mediaforce.library.motion_keep_state import library_item_source_sql
+from mediaforce.library.replacement_state import replacement_requests
 from mediaforce.core.type_defs import object_dict
 from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RECENT_ENCODE_JOB_STATUSES, encode_run_manifest_files, encode_run_rel_paths
 from mediaforce.library.media_scopes import path_matches_scope
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.web.runtime.encode_runtime import encode_writer_cleanup_pending, retained_encode_writer_filter, unfinished_child_reason
 
 
@@ -32,6 +35,13 @@ def file_encode_outcomes(
 ) -> dict[int, FileEncodeOutcome]:
     if not files:
         return {}
+    requests = replacement_requests(connection, files.keys())
+    replaced_since = {
+        item_id: requests[item_id]["updated_at"]
+        for item_id, fingerprint in connection.execute(select(library_items.c.id, library_item_source_sql())
+                                                     .where(library_items.c.id.in_(requests)))
+        if requests[item_id]["fingerprint"] != fingerprint
+    } if requests else {}
     remaining = set(files)
     current: dict[int, tuple[dict[str, Any], bool]] = {}
     holds: dict[int, list[dict[str, Any]]] = {}
@@ -64,6 +74,8 @@ def file_encode_outcomes(
         job["writer_cleanup_pending"] = custody_hold
         reason, _label, needs_owner = (unfinished_child_reason(job) if job["status"] not in {"completed", "running"}
                                       else ("", "", False))
+        if reason == NO_QUALITY_SAFE_CANDIDATE and not custody_hold and replaced_since:
+            affected = {item_id for item_id in affected if item_id not in replaced_since or job["created_at"] > replaced_since[item_id]}
         held = custody_hold or needs_owner or reason == "size_exception_declined"
         display_paths = (encode_run_rel_paths(job) if display_progress_fallback and not references and not held
                          and job["status"] != "completed" else [])

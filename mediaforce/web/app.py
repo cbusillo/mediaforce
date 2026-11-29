@@ -1052,7 +1052,7 @@ def create_app(
     def _save_service_key_action(service: str, key: str) -> dict[str, Any]:
         """Keep a Plex or TMDB key in the Keychain; the answer says only that it is set, never the key."""
         if service not in service_keys.SERVICE_KEY_ENVIRONMENT:
-            raise SettingsValidationError("Choose Plex or TMDB.", "service_unknown")
+            raise SettingsValidationError("Choose a service from Settings.", "service_unknown")
         if not service_keys.is_valid_service_key(key):
             raise SettingsValidationError("Paste the whole key.", "key_invalid")
         try:
@@ -1065,6 +1065,7 @@ def create_app(
             *,
             plex: dict[str, Any],
             tmdb: dict[str, Any],
+            addresses: dict[str, Any],
             revision: str,
     ) -> dict[str, Any]:
         """Save the Plex and TMDB tab alone; libraries, computers, schedules and size defaults stay as saved.
@@ -1075,7 +1076,7 @@ def create_app(
         nonlocal config
         config = load_config(config.paths.config_path)
         app.state.config = config
-        payload = _build_runtime_metadata_settings(plex=plex, tmdb=tmdb, saved=config.metadata)
+        payload = _build_runtime_metadata_settings(plex=plex, tmdb=tmdb, saved=config.metadata, addresses=addresses)
         _apply_settings_payload(payload, section="metadata", revision=revision)
         try:
             settings: dict[str, Any] | None = _metadata_settings_facts()

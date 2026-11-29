@@ -271,6 +271,8 @@ final class SettingsTests: XCTestCase {
         var draft = MetadataSettingsDraft(decoded)
         draft.plex.address = " https://plex.example.com "
         draft.tmdb.enabled = true
+        draft.sonarrAddress = " http://episodes.example "
+        draft.radarrAddress = " https://movies.example "
 
         let body = try XCTUnwrap(
             JSONSerialization.jsonObject(with: JSONEncoder.mediaforce.encode(draft.saveBody)) as? NSDictionary
@@ -278,6 +280,8 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(body, [
             "plex": ["enabled": true, "address": "https://plex.example.com"],
             "tmdb": ["enabled": true],
+            "sonarr": ["address": "http://episodes.example"],
+            "radarr": ["address": "https://movies.example"],
             "revision": "m1",
         ] as NSDictionary)
     }

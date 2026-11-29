@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mediaforce.core.audio_presets import AUDIO_PRESETS
+from mediaforce.library.service_keys import REPLACEMENT_SERVICES
 from mediaforce.core.config import DEFAULT_CATALOG_REFRESH_HOURS, FOLDER_POLICY_OVERRIDES_KEY, MediaforceConfig
 from mediaforce.encoding.encode_queue import DEFAULT_SCHEDULER_POLICY, LEAP_YEAR, season_covers, season_day
 from mediaforce.hosts.config import normalize_host_capabilities
@@ -867,6 +868,7 @@ def metadata_settings_facts(*, status: dict[str, Any], revision: str) -> dict[st
             "address": str(plex["base_url"]),
             "key_set": bool(plex["token_configured"]),
         },
+        **{service: status[service] for service in REPLACEMENT_SERVICES},
         "tmdb": {
             "enabled": bool(tmdb["enabled"]),
             "key_set": bool(tmdb["token_configured"]),
@@ -880,6 +882,7 @@ def build_runtime_metadata_settings(
         plex: dict[str, Any],
         tmdb: dict[str, Any],
         saved: dict[str, Any],
+        addresses: dict[str, Any],
 ) -> dict[str, Any]:
     """Build the `metadata` runtime settings from the Plex and TMDB tab: on/off for each and the Plex address.
 
@@ -899,6 +902,9 @@ def build_runtime_metadata_settings(
         },
         known_library_keys=set(),
     )
+    for service in REPLACEMENT_SERVICES:
+        address = addresses.get(service, (saved.get(service) or {}).get("base_url"))
+        normalized[service] = {"base_url": _normalized_provider_url(address, allow_http=True, code=f"{service}_address_invalid")}
     normalized["plex"]["library_roots"] = dict(library_roots)
     return {"metadata": normalized}
 

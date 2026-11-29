@@ -316,6 +316,14 @@ struct ComputerSettingsDraft: Equatable {
 struct MetadataSettingsFacts: Decodable, Sendable, Equatable {
     let plex: Plex
     let tmdb: TMDB
+    var sonarr: FileService?
+    var radarr: FileService?
+
+    struct FileService: Decodable, Sendable, Equatable {
+        let address: String
+        let keySet: Bool
+    }
+
     let revision: String
 
     struct Plex: Decodable, Sendable, Equatable {
@@ -368,8 +376,14 @@ struct MetadataSettingsSave: Encodable, Sendable, Equatable {
         var enabled: Bool
     }
 
+    struct FileService: Encodable, Sendable, Equatable {
+        var address: String
+    }
+
     let plex: Plex
     let tmdb: TMDB
+    var sonarr: FileService?
+    var radarr: FileService?
     let revision: String
 }
 
@@ -381,11 +395,15 @@ struct MetadataSettingsSaveResult: Decodable, Sendable {
 
 struct MetadataSettingsDraft: Equatable {
     var plex: MetadataSettingsSave.Plex
+    var sonarrAddress: String
+    var radarrAddress: String
     var tmdb: MetadataSettingsSave.TMDB
     let revision: String
 
     init(_ facts: MetadataSettingsFacts) {
         plex = .init(enabled: facts.plex.enabled, address: facts.plex.address)
+        sonarrAddress = facts.sonarr?.address ?? ""
+        radarrAddress = facts.radarr?.address ?? ""
         tmdb = .init(enabled: facts.tmdb.enabled)
         revision = facts.revision
     }
@@ -394,6 +412,8 @@ struct MetadataSettingsDraft: Equatable {
         MetadataSettingsSave(
             plex: .init(enabled: plex.enabled, address: plex.address.trimmingCharacters(in: .whitespaces)),
             tmdb: tmdb,
+            sonarr: .init(address: sonarrAddress.trimmingCharacters(in: .whitespaces)),
+            radarr: .init(address: radarrAddress.trimmingCharacters(in: .whitespaces)),
             revision: revision
         )
     }

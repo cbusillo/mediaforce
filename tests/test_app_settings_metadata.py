@@ -162,7 +162,7 @@ def test_a_key_entered_in_settings_is_kept_in_the_key_store_and_nowhere_else(
         ({"service": "plex", "key": ""}, "key_invalid"),
         ({"service": "plex", "key": 'a" -A "b'}, "key_invalid"),
         ({"service": "plex", "key": "two words"}, "key_invalid"),
-        ({"service": "sonarr", "key": "abc"}, "service_unknown"),
+        ({"service": "unknown", "key": "abc"}, "service_unknown"),
     ],
 )
 def test_refused_key_is_not_kept(
@@ -258,3 +258,18 @@ def test_the_mac_app_and_this_servers_own_pages_reach_the_key_routes(
 
     assert (response.status_code, json.loads(response.body)) == (200, {"plex": "missing", "tmdb": "missing"})
     assert _save_key(app, {"service": "tmdb", "key": "abc"}, headers)[0] == 200
+
+
+@pytest.mark.parametrize("service", ["sonarr", "radarr"])
+def test_replacement_address_survives_an_older_client_save_and_key_stays_private(
+        metadata_app: tuple[FastAPI, Path], service: str, key_store: KeyStore,
+) -> None:
+    app, runtime_settings_path = metadata_app
+    body = _body(app)
+    body[service] = {"address": "http://media.example:8989/service/"}
+    assert _save(app, body)[0] == 200
+    assert _save(app, _body(app))[0] == 200
+    status, answer = _save_key(app, {"service": service, "key": "fixture-secret"})
+    assert status == 200 and key_store.read(service) == "fixture-secret"
+    assert json.loads(answer)["settings"][service] == {"address": "http://media.example:8989/service", "key_set": True}
+    assert "fixture-secret" not in answer and "fixture-secret" not in runtime_settings_path.read_text()

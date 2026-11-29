@@ -1139,7 +1139,7 @@ extension ActionNotice {
 }
 
 extension Words {
-    static let metadataTab = "Plex and TMDB"
+    static let metadataTab = "Connected services"
     static let plexSection = "Plex"
     static let tmdbSection = "TMDB"
     static let usePlex = "Use Plex"
@@ -1177,6 +1177,7 @@ extension Words {
 
     static func metadataSaveRefused(_ code: String?) -> String {
         switch code {
+        case "sonarr_address_invalid", "radarr_address_invalid": "Enter the server address starting with http:// or https://, without a password or key."
         case "plex_address_invalid": "The Plex server address must start with http:// or https://, such as http://plex.local:32400, with no name, password or ? part."
         case "tmdb_address_invalid": "The saved TMDB address isn't a valid https:// address. Fix it in the configuration file, then try again."
         default: "Mediaforce couldn't save these settings. Check the Plex server address."
@@ -1339,7 +1340,9 @@ extension Words {
     }
 
     static func fileState(_ file: ItemFacts.File) -> String {
-        switch file.stage {
+        if file.replacement == "searched" { return "Searching for a new copy" }
+        if file.replacement != nil { return waitingReason(file) }
+        return switch file.stage {
         case "needs_you": file.sizeQuestion != nil ? "Needs more than its size goal" : waitLabel(file.waitReason?.code ?? file.validation)
         case "kept_original": "\(keptOriginal): \(keptReason("motion_\(file.keptReason ?? "")"))"
         case "held":
@@ -1362,6 +1365,8 @@ extension Words {
     }
 
     static func waitingReason(_ file: ItemFacts.File) -> String {
+        if file.replacement == "deleted" { return "The original was removed. Search again for a new copy." }
+        if file.replacement == "prepared" { return "The replacement was interrupted. Choose Replace to continue." }
         var reasons: [String] = []
         if let question = file.sizeQuestion {
             reasons.append("To look right it needs \(size(question.smallestQualitySafeBytes)), more than its \(size(question.goalBytes)) goal.")
@@ -1492,6 +1497,7 @@ extension Words {
 
     static func actionRefused(_ action: ItemAction) -> String {
         switch action {
+        case .replaceDamaged: "Replacement needs attention"
         case .makeAgain: "Not made again"
         case .keepThisCopy: "Not kept"
         case .putOriginalBack: "The original was not put back"

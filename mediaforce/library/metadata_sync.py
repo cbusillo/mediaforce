@@ -151,6 +151,11 @@ def metadata_configuration_status(config: MediaforceConfig, key_store: service_k
     plex = _mapping(settings.get("plex"))
     tmdb = _mapping(settings.get("tmdb"))
     return {
+        **{
+            service: {"address": str(_mapping(settings.get(service)).get("base_url") or ""),
+                      "key_set": bool(service_keys.service_key(service, {}, key_store))}
+            for service in service_keys.REPLACEMENT_SERVICES
+        },
         "plex": {
             "enabled": bool(plex.get("enabled", True)),
             "base_url": str(plex.get("base_url") or ""),
