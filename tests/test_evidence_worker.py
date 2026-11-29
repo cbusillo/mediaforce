@@ -1799,7 +1799,7 @@ class EvidenceWorkerTests(unittest.TestCase):
     def test_animation_probe_runs_once_per_changed_title_through_the_evidence_queue(self) -> None:
         from mediaforce.core.db_tables import animation_sorts, series_metadata
         from mediaforce.library.animation_probe import ANIMATION_PROBE
-        from mediaforce.library.content_kinds import queue_animation_probes, retry_animation_probe
+        from mediaforce.library.content_kinds import current_animation_title, queue_animation_probes, retry_animation_probe
 
         self.config.raw.update(video={}, audio={}, subtitle={}, planning={})
         for number, show in [(1, "Toons"), (2, "Toons"), (3, "Drama")]:
@@ -1812,12 +1812,27 @@ class EvidenceWorkerTests(unittest.TestCase):
                 connection.execute(series_metadata.insert().values(series_prefix=f"tv/{show}", tmdb_genres_json=json.dumps([genre]), updated_at="now"))
             self.assertEqual(queue_animation_probes(connection, self.config), 1)
             self.assertEqual(queue_animation_probes(connection, self.config), 0)
-        analyzer = Mock(return_value={"median_score": 95.0})
+        analyzer = Mock(side_effect=[ValueError("The frame timing could not be measured."), {"size_limited": True}])
         deps = replace(self._deps(analyzer), evidence_host_rows=lambda _: [])
         self.assertEqual(process_evidence_queue_once(config_path=self.config.paths.config_path, config=self.config, deps=deps), 1)
         with open_db(self.config.paths.db_path) as connection:
             row = connection.execute(select(animation_sorts)).one()
-            self.assertEqual((row.title, row.median_score), ("tv/Toons/Season 1", 95.0))
+            title = current_animation_title(connection, row.title, self.config.library_type_map)
+            assert title is not None
+            self.assertFalse(title.measured)
+            self.assertIsNone(title.error)
+            queued = library_item_evidence_state.c.evidence_kind == ANIMATION_PROBE
+            state = connection.execute(select(library_item_evidence_state).where(queued)).one()
+            self.assertEqual(state.work_status, "retry_wait")
+            self.assertIsNotNone(state.retry_not_before)
+            connection.execute(update(library_item_evidence_state).where(queued).values(retry_not_before="2000-01-01"))
+        self.assertEqual(process_evidence_queue_once(config_path=self.config.paths.config_path, config=self.config, deps=deps), 1)
+        with open_db(self.config.paths.db_path) as connection:
+            title = current_animation_title(connection, row.title, self.config.library_type_map)
+            assert title is not None
+            self.assertEqual(title.look, "live_action")
+            self.assertTrue(title.size_limited)
+            self.assertIsNone(title.median_score)
             self.assertEqual(queue_animation_probes(connection, self.config), 0)
             connection.execute(library_items.update().where(library_items.c.id == row.item_id).values(content_version_fingerprint="new-source"))
             self.assertEqual(queue_animation_probes(connection, self.config), 1)
@@ -1827,7 +1842,7 @@ class EvidenceWorkerTests(unittest.TestCase):
                 library_item_evidence_state.c.evidence_kind == ANIMATION_PROBE,
             ).values(work_status="failed", last_error="The video could not be read."))
             self.assertTrue(retry_animation_probe(connection, self.config, row.title, "new-source"))
-        analyzer.assert_called_once()
+        self.assertEqual(analyzer.call_count, 2)
 
     def _insert_item(
             self,

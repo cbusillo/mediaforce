@@ -665,7 +665,9 @@ def _sample_starts(duration_seconds: float | None, range_count: int) -> list[flo
     count = max(1, range_count)
     if count == 1 or duration_seconds < 30:
         return [0.0]
-    return [duration_seconds * fraction for fraction in (0.10, 0.50, 0.90)[:count]]
+    if count <= 3:
+        return [duration_seconds * fraction for fraction in (0.10, 0.50, 0.90)[:count]]
+    return [duration_seconds * (0.10 + 0.80 * index / (count - 1)) for index in range(count)]
 
 
 def _normalized_field_order(value: object) -> str:

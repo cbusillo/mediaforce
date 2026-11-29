@@ -848,5 +848,6 @@ animation_sorts = Table(
     Column("item_id", Integer, ForeignKey("library_items.id", ondelete="CASCADE"), nullable=False),
     Column("source", Text, nullable=False),
     Column("median_score", REAL),
+    Column("size_limited", Boolean),
     Column("hdr", Boolean),
 )

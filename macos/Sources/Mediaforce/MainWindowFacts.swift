@@ -57,6 +57,7 @@ struct MainWindowFacts: Decodable, Sendable {
 
     struct AnimationFailure: Decodable, Sendable {
         let prefix: String
+        var reason: String? = nil
     }
 
     struct PendingKind: Decodable, Sendable {

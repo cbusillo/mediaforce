@@ -71,11 +71,13 @@ struct KindsFacts: Decodable, Sendable, Equatable {
         let error: String?
         let originalMissing: Bool?
         let hdr: Bool?
+        var sizeLimited: Bool? = nil
         var id: String { prefix }
         var name: String { prefix.split(separator: "/").dropFirst().joined(separator: " · ") }
         var explanation: String {
             if hdr == true { return "HDR picture · Uses the live action look" }
-            if error != nil { return "The short test needs another try" }
+            if sizeLimited == true { return "The sample did not fit the cartoon size · Uses the live action look" }
+            if let error { return error }
             if originalMissing == true { return "Waiting for the original file" }
             switch look {
             case "cartoon": return "Easy to compress · Uses the cartoon look"

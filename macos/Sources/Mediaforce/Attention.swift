@@ -121,7 +121,7 @@ struct Attention: Equatable, Sendable {
         let failures = facts.work.animationFailures.map { failure in
             let prefix = failure.prefix
             return AttentionNotice(id: "animation:\(prefix)", title: prefix.split(separator: "/").dropFirst().joined(separator: " · "),
-                            body: "Open Cartoons to retry this title’s short test.", opens: .kind("cartoon"))
+                            body: failure.reason ?? "Open Cartoons to retry this title’s short test.", opens: .kind("cartoon"))
         }
         var notices = kinds + samples + seasons + computers + originals + failures
         if facts.work.needsGenreSoundDecision {

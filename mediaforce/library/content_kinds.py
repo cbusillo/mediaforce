@@ -12,6 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.utils import timestamp
+from mediaforce.encoding.plain_failure import plain_failure_summary
 from mediaforce.library.animation_probe import ANIMATION_PROBE, animation_look
 
 from mediaforce.core.db import DBClient
@@ -204,14 +205,15 @@ class AnimationTitle:
     catalog_source: str
     original_path: str | None
     error: str | None = None
+    size_limited: bool = False
 
     @property
     def measured(self) -> bool:
-        return bool(self.hdr) or self.median_score is not None
+        return self.look != "unmeasured"
 
     @property
     def look(self) -> SeasonKind:
-        if self.hdr:
+        if self.hdr or self.size_limited:
             return "live_action"
         if self.median_score is not None:
             return animation_look(self.median_score)
@@ -219,8 +221,8 @@ class AnimationTitle:
 
     def payload(self) -> dict[str, Any]:
         return {"prefix": self.prefix, "source": self.source, "median_score": self.median_score,
-                "look": self.look, "hdr": self.hdr,
-                "error": self.error, "original_missing": self.original_path is None and not self.measured}
+                "look": self.look, "hdr": self.hdr, "size_limited": self.size_limited,
+                "error": plain_failure_summary(self.error), "original_missing": self.original_path is None and not self.measured}
 
 
 def _animation_titles(connection: DBClient, seasons: Mapping[str, list[Mapping[str, Any]]], series_of: Mapping[str, str],
@@ -253,7 +255,7 @@ def _animation_titles(connection: DBClient, seasons: Mapping[str, list[Mapping[s
             error = failure.last_error if failure and failure.work_source_fingerprint == catalog_source and current else None
             candidate = AnimationTitle(title, int(item["id"]), source, current.median_score if current is not None else None,
                                        current.hdr if current is not None else None,
-                                       catalog_source, path, error)
+                                       catalog_source, path, error, bool(current and current.size_limited))
             candidates.append((candidate, str(item["rel_path"])))
         titles[title] = min(candidates, key=lambda pair: (not pair[0].measured, pair[0].original_path is None,
                                                           record is None or pair[0].item_id != record.item_id, pair[1]))[0]
@@ -276,7 +278,7 @@ def queue_animation_probes(connection: DBClient, config: MediaforceConfig, *, li
         if title.measured or not title.original_path or not title.source or root not in config.source_root_map or queued.get(title.item_id) == title.catalog_source:
             continue
         with connection.begin_nested():
-            values = {"item_id": title.item_id, "source": title.source, "median_score": None, "hdr": None}
+            values = {"item_id": title.item_id, "source": title.source, "median_score": None, "hdr": None, "size_limited": None}
             statement = sqlite_insert(animation_sorts).values(title=title.prefix, **values)
             connection.execute(statement.on_conflict_do_update(index_elements=[animation_sorts.c.title], set_=values,
                 where=or_(animation_sorts.c.source != title.source, animation_sorts.c.item_id != title.item_id)))
