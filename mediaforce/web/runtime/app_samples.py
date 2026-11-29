@@ -14,6 +14,7 @@ from mediaforce.tuning.size_goals import DECIMAL_MEGABYTE_BYTES, guided_size_goa
     with_compression_intent, operator_intent_from_policy
 from mediaforce.tuning.stream_budget import item_output_size_goal
 from mediaforce.web.runtime.app_window import file_identity, season_identity
+from mediaforce.web.runtime.folder_state import failed_sample_comparison
 from mediaforce.web.runtime.folder_actions import APPROVED_SAMPLE_NOTES, ApprovalNeedsConfirmation, QueueNeedsChoice, \
     ReviewedDraftChanged
 
@@ -53,13 +54,16 @@ class SamplePreparations:
                 self._active.remove(prefix)
 
 
-def sample_facts(folder: Mapping[str, Any], status: Mapping[str, Any]) -> dict[str, Any]:
+def sample_facts(folder: Mapping[str, Any], status: Mapping[str, Any], *, review_dir: Path | None = None) -> dict[str, Any]:
     calibration = object_dict(folder.get("calibration"))
     page_state = object_dict(status.get("page_state"))
+    if review_dir is not None and page_state.get("primary_action") == "choose_size" and page_state.get("recovery_kind") == "test":
+        job = object_dict(status.get("exact_calibration_job"))
+        calibration = failed_sample_comparison(job, review_dir) or calibration
     lifecycle = object_dict(folder.get("lifecycle"))
     sample_item = object_dict(calibration.get("sample_item")) or object_dict(folder.get("sample_item"))
     selection = object_dict(object_dict(calibration.get("sample_item")).get("representative_selection"))
-    moments = sample_moments(calibration)
+    moments = sample_moments(calibration, review_dir=review_dir)
     balances = _balance_choices(folder)
     effective_balance = _effective_balance(balances)
     if page_state.get("primary_action") == "retry_sample":

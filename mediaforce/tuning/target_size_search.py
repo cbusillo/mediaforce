@@ -2146,6 +2146,8 @@ def _next_crf(
         candidate for candidate in candidates
         if candidate.predicted_whole_episode_bytes is not None and candidate.predicted_whole_episode_bytes < lower
     ]
+    if not any(candidate.quality_floor_met for candidate in candidates) and min_crf not in measured_crfs:
+        return min_crf
     if above and below:
         sorted_candidates = sorted(candidates, key=lambda candidate: candidate.crf)
         pairs: list[tuple[int, int]] = []
@@ -2264,6 +2266,8 @@ def _failure_status(
 ) -> tuple[SearchStatus, str]:
     if not any(candidate.quality_floor_met for candidate in candidates):
         return "needs_review", NO_QUALITY_SAFE_CANDIDATE
+    if _best_reachable(candidates) is None:
+        return "bound_exhausted", "quality_safe_candidates_exceed_source_cap"
     in_band = [candidate for candidate in candidates if candidate.within_sample_band and not candidate.violates_source_cap]
     if in_band and not any(candidate.quality_floor_met for candidate in in_band):
         return "quality_conflict", "target_band_violates_quality_floor"

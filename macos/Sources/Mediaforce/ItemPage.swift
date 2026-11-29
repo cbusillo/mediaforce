@@ -121,7 +121,7 @@ struct ItemPage: View {
                                     Text(Words.movieQueueStatus(work, queue: facts.movieQueue))
                                         .foregroundStyle(.secondary)
                                 }
-                                if let file = facts.selectedFile(selected) {
+                                if let file = facts.selectedFile(selected), file.canShowPlayer {
                                     FilePlayer(file: file, model: model) {
                                         Task { await act(.putOriginalBack, file) }
                                     }

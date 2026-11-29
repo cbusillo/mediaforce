@@ -31,6 +31,8 @@ from mediaforce.hosts.types import HostReadinessError, is_storage_io_failure
 from mediaforce.hosts.transport import EncodeConnectionLostError, ssh_host_unreachable
 from mediaforce.remote import execution_mode_for_host, run_remote_command, ssh_client_options
 from mediaforce.reviewing.artifact_identity import reviewed_artifact_fingerprint
+from mediaforce.reviewing.helpers import default_timestamps
+from mediaforce.web.runtime.folder_state import review_pairs
 from mediaforce.state_cleanup import purge_transient_artifacts
 from mediaforce.tuning.content_intent_observations import (
     build_content_intent_boundary_compatibility,
@@ -93,6 +95,18 @@ class CalibrationRunDeps:
     plan_av1_cold_start: Callable[..., Any] | None = None
     secure_review_artifacts: Callable[..., Any] | None = None
     check_sample_audio: Callable[..., Any] | None = None
+
+
+class _SizeComparisonAvailable(RuntimeError):
+    def __init__(self, error: TargetSizeSearchError, pairs: list[dict[str, Any]]) -> None:
+        super().__init__(str(error))
+        self.search_error = error
+        self.pairs = pairs
+
+
+def _comparison_clips(config: MediaforceConfig, clips: list[Any], deps: CalibrationRunDeps) -> list[dict[str, Any]]:
+    return [{"path": deps.review_url(config, clip.output_path), "timestamp_seconds": clip.timestamp_seconds,
+             "duration_seconds": clip.duration_seconds, "size_bytes": clip.size_bytes} for clip in clips]
 
 
 class _CalibrationTelemetry:
@@ -596,6 +610,10 @@ def run_calibration_job(
                     calibration_job_id=job_id,
                 )
 
+        if calibration_payload.get("mode") == "sample" and not review_pairs(
+                object_list(calibration_payload.get("source_clips")), object_list(calibration_payload.get("preview_clips")), [],
+        ):
+            raise RuntimeError("Mediaforce couldn’t make a playable comparison of the original and sample.")
         telemetry.update("saving_results")
         calibration_payload["job_id"] = job_id
         deps.save_calibration_state(config, prefix, calibration_payload)
@@ -640,7 +658,8 @@ def run_calibration_job(
                     }}),
                 },
             )
-    except TargetSizeSearchError as exc:
+    except (TargetSizeSearchError, _SizeComparisonAvailable) as exc:
+        search_error = exc.search_error if isinstance(exc, _SizeComparisonAvailable) else exc
         terminal_status = _fail_unless_ended(
             config=config,
             prefix=prefix,
@@ -649,8 +668,9 @@ def run_calibration_job(
             deps=deps,
             error=quality_error_message(exc),
             result={
-                "target_size_status": exc.status,
-                "target_size_trace": exc.trace,
+                **({"comparison_pairs": exc.pairs} if isinstance(exc, _SizeComparisonAvailable) else {}),
+                "target_size_status": search_error.status,
+                "target_size_trace": search_error.trace,
             },
         )
     except RemoteQualityTimeoutError as exc:
@@ -1115,7 +1135,56 @@ def _run_sampled_calibration_on_host(
             completed=completed,
             total=total,
         )
-    quality_result = deps.search_quality_for_source(quality_source_path, video_policy, **quality_kwargs)
+    output_dir = config.paths.review_dir / calibration_run_id / "item-00"
+
+    def render_clips(crf: float, clip_times: list[float]) -> tuple[list[Any], list[Any]]:
+        if progress_callback is not None:
+            progress_callback("building_review", completed=0, total=3)
+        previews = deps.encode_preview_clips(
+            source_path=quality_source_path,
+            source_codec=str(sample_item.get("video_codec") or ""),
+            output_dir=output_dir,
+            timestamps=clip_times,
+            duration_seconds=8.0,
+            encoder=str(video_policy["encoder"]),
+            pixel_format=str(video_policy["pixel_format"]),
+            preset=preset,
+            crf=crf,
+            svt_params=encoder_parameters,
+            audio_plan=review_audio_plan,
+            video_filter=video_filter,
+            host=quality_host,
+            process_controller=process_controller,
+        )
+        if progress_callback is not None:
+            progress_callback("building_review", completed=1, total=3)
+        originals = deps.render_source_review_clips(
+            source_path=quality_source_path,
+            source_codec=str(sample_item.get("video_codec") or ""),
+            output_dir=output_dir,
+            timestamps=clip_times,
+            duration_seconds=8.0,
+            audio_plan=review_audio_plan,
+            host=quality_host,
+            process_controller=process_controller,
+        )
+        if progress_callback is not None:
+            progress_callback("building_review", completed=2, total=3)
+        return previews, originals
+
+    try:
+        quality_result = deps.search_quality_for_source(quality_source_path, video_policy, **quality_kwargs)
+    except TargetSizeSearchError as exc:
+        candidate = object_dict(exc.trace.get("best_reachable_candidate"))
+        if (exc.status not in {"quality_conflict", "bound_exhausted"} or candidate.get("quality_floor_met") is not True
+                or candidate.get("violates_source_cap") is not False):
+            raise
+        times = default_timestamps(float_value(sample_item.get("duration_seconds")), 8.0)
+        measured_previews, references = render_clips(float(candidate["crf"]), times)
+        pairs = review_pairs(_comparison_clips(config, references, deps), _comparison_clips(config, measured_previews, deps), [])
+        if not pairs:
+            raise
+        raise _SizeComparisonAvailable(exc, pairs) from exc
     if progress_callback is not None:
         progress_callback("measuring_quality")
     sample_result: SampleEncodeResult = deps.run_sample_encode(
@@ -1179,39 +1248,7 @@ def _run_sampled_calibration_on_host(
         else:
             timestamps = [0.0]
         review_moments = []
-    output_dir = config.paths.review_dir / calibration_run_id / "item-00"
-    if progress_callback is not None:
-        progress_callback("building_review", completed=0, total=3)
-    preview_clips = deps.encode_preview_clips(
-        source_path=quality_source_path,
-        source_codec=str(sample_item.get("video_codec") or ""),
-        output_dir=output_dir,
-        timestamps=timestamps,
-        duration_seconds=8.0,
-        encoder=str(video_policy["encoder"]),
-        pixel_format=str(video_policy["pixel_format"]),
-        preset=preset,
-        crf=quality_result.crf,
-        svt_params=encoder_parameters,
-        audio_plan=review_audio_plan,
-        video_filter=video_filter,
-        host=quality_host,
-        process_controller=process_controller,
-    )
-    if progress_callback is not None:
-        progress_callback("building_review", completed=1, total=3)
-    source_clips = deps.render_source_review_clips(
-        source_path=quality_source_path,
-        source_codec=str(sample_item.get("video_codec") or ""),
-        output_dir=output_dir,
-        timestamps=timestamps,
-        duration_seconds=8.0,
-        audio_plan=review_audio_plan,
-        host=quality_host,
-        process_controller=process_controller,
-    )
-    if progress_callback is not None:
-        progress_callback("building_review", completed=2, total=3)
+    preview_clips, source_clips = render_clips(quality_result.crf, timestamps)
     # The browser compares the retained source/preview pair directly. Avoid a
     # redundant controller-side ffmpeg composite for remote sample jobs.
     compare_clips = [] if remote_review else deps.generate_compare_clips_from_review_pairs(

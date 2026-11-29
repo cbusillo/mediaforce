@@ -2367,7 +2367,7 @@ def create_app(
         payloads = _season_payloads(normalized_prefix)
         if payloads is None:
             return None
-        facts = with_first_sample_question(sample_facts(*payloads), sample_start_waits.values())
+        facts = with_first_sample_question(sample_facts(*payloads, review_dir=config.paths.review_dir), sample_start_waits.values())
         if preparing or normalized_prefix in sample_preparations:
             return {**facts, "state": "preparing_sample", "action": None, "failure": None, "approval_kind": None}
         return {**facts, "approval_kind": _app_sample_kind(normalized_prefix) if facts["state"] == "ready_to_compare" else None}

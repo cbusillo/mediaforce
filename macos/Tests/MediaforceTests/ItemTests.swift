@@ -41,6 +41,15 @@ final class ItemTests: XCTestCase {
         XCTAssertEqual(season.waiting.map(\.libraryItemId), [7])
     }
 
+    func testAnUnverifiedOriginalWithoutAComparisonDoesNotOpenAnEmptyPlayer() throws {
+        let season = try facts([
+            file(1, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate"}"#),
+            file(2, stage: "published", bytes: 200, original: 500),
+        ])
+        XCTAssertFalse(season.files[0].canShowPlayer)
+        XCTAssertTrue(season.files[1].canShowPlayer)
+    }
+
     func testEachFileSaysWhyInPlainWords() throws {
         let season = try facts([
             file(3, stage: "kept_original", bytes: 500, kept: "put_back"),

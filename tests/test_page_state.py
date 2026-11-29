@@ -410,14 +410,24 @@ def test_a_sample_stopped_by_its_size_goal_offers_another_size(trace: dict[str, 
 
 
 @pytest.mark.parametrize("stopped_sample", [True, False])
-def test_a_size_failure_without_a_comparison_goes_back_to_sample_preparation(stopped_sample: bool) -> None:
+def test_a_size_failure_without_a_comparison_recovers_at_the_scope_that_failed(stopped_sample: bool) -> None:
     facts = ({"sample_job": _sample("failed", result={"target_size_trace": {"status": "quality_conflict"}})}
              if stopped_sample else {"workflow": _workflow("attention"), "encode_job": _encode(
                  "needs_attention", "conflicts with the configured quality floor (target_requires_crossing_quality_floor)",
              )})
     state = _decide(calibration=_review_ready(review_pairs=[]), **facts)
 
-    assert (state["recovery_kind"], state["primary_action"], state["failure"]) == ("test", "make_sample", "missing_clips")
+    expected = ("test", "make_sample", "missing_clips") if stopped_sample else ("season", "review_files", "quality_conflict")
+    assert (state["recovery_kind"], state["primary_action"], state["failure"]) == expected
+
+
+def test_a_newer_season_sample_cannot_clear_an_unmeasurable_episode() -> None:
+    error = ("The approved target size conflicts with the configured quality floor "
+             "(target_requires_crossing_quality_floor); target=614349216 bytes, best_reachable=142821508 bytes.")
+    state = _decide(workflow=_workflow("attention"), encode_job=_encode("needs_attention", error),
+                    sample_job=_sample("completed"), calibration=_review_ready())
+
+    assert (state["recovery_kind"], state["primary_action"], state["failure"]) == ("season", "retry_encode", "no_quality_safe_candidate")
 
 
 # --- Confirmed cases, from database rows -----------------------------------------------------

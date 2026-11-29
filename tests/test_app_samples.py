@@ -687,13 +687,14 @@ def test_first_sample_start_failures_retry_then_ask_and_success_or_settings_clea
     assert len(attempted) == 3
 
 
-@pytest.mark.parametrize("code", ["choose_size", "choose_balance"])
-def test_a_first_sample_choice_the_season_cannot_offer_never_asks_and_retries_like_a_refusal(code: str) -> None:
+@pytest.mark.parametrize(("code", "missing"), [("choose_size", {"calibration": {}}), ("choose_size", {"size_goal_options": []}),
+                                              ("choose_balance", {"compression_intent_options": []})])
+def test_a_first_sample_choice_the_season_cannot_offer_never_asks_and_retries_like_a_refusal(code: str, missing: dict[str, Any]) -> None:
     cards = [{"prefix": PREFIX, **_status("needs_test", "make_sample")}]
     kinds = [{"kind": "live_action", "shows": [{"sample_season": PREFIX}]}]
 
     def nothing_to_choose(prefix: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        return _folder(prefix=prefix, calibration={}, compression_intent_options=[]), _status("needs_test", "make_sample")
+        return _folder(prefix=prefix, **missing), _status("needs_test", "make_sample")
 
     def make(_folder_payload: Mapping[str, Any], _status_payload: Mapping[str, Any]) -> dict[str, Any]:
         return {"ok": False, "code": code}

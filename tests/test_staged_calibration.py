@@ -18,12 +18,14 @@ from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import open_db
 from mediaforce.encoding.encode_queue import load_encode_job, save_encode_job
 from mediaforce.tuning.calibration_jobs import save_job
+from mediaforce.tuning.target_size_search import TargetSizeSearchError
+from mediaforce.web.runtime.app_samples import sample_facts
 from mediaforce.web.runtime import encode_runtime
 from mediaforce.core.process_control import ManagedProcessController, ProcessCancelledError
 from mediaforce.encoding import staged_host
 from mediaforce.encoding.quality import QualitySearchResult, SampleEncodeResult
 from mediaforce.execution import resolve_stream_budget_ledger
-from mediaforce.review import encode_preview_clips, render_source_review_clips
+from mediaforce.review import BrowserReviewClip, encode_preview_clips, render_source_review_clips
 from mediaforce.web.runtime import calibration_runtime as runtime
 
 
@@ -113,6 +115,32 @@ def local_stage(run: dict[str, Any], *, fault: str | None = None, free_kib: int 
         return real_stage(*args, **kwargs)
 
     return patch("mediaforce.web.runtime.calibration_runtime.staged_job", side_effect=stage)
+
+
+def test_a_size_conflict_renders_its_measured_alternative_without_approving_it(sample_run: dict[str, Any]) -> None:
+    deps = sample_run["deps"]
+    directory = sample_run["config"].paths.review_dir
+    directory.mkdir()
+    candidate = {"crf": 23, "quality_floor_met": True, "violates_source_cap": False, "predicted_whole_episode_bytes": 420_000_000}
+    deps.search_quality_for_source.side_effect = TargetSizeSearchError("No setting fits", status="quality_conflict",
+                                                                     trace={"best_reachable_candidate": candidate})
+    for name, render in [("sample", deps.encode_preview_clips), ("original", deps.render_source_review_clips)]:
+        path = directory / name
+        path.write_bytes(b"clip fixture")
+        render.return_value = [BrowserReviewClip(path, 10.0, 8.0, path.stat().st_size)]
+    deps.review_url = lambda _config, clip_path: f"/review-media/{clip_path.name}"
+    with local_stage(sample_run), pytest.raises(runtime._SizeComparisonAvailable) as failed:
+        runtime.run_sampled_calibration(**sample_run)
+    assert deps.encode_preview_clips.call_args.kwargs["crf"] == candidate["crf"]
+    deps.save_calibration_state.assert_not_called()
+    job = {"result": {"comparison_pairs": failed.value.pairs, "target_size_trace": failed.value.search_error.trace}}
+    status = {"page_state": {"primary_action": "choose_size", "recovery_kind": "test"}, "exact_calibration_job": job}
+    folder = {"prefix": "tv/Show/Season 1"}
+    facts = sample_facts(folder, status, review_dir=directory)
+    assert len(facts["moments"]) == 1
+    assert facts["estimated_episode_bytes"] == candidate["predicted_whole_episode_bytes"]
+    (directory / "original").unlink()
+    assert not sample_facts(folder, status, review_dir=directory)["moments"]
 
 
 def assert_scratch_empty(run: dict[str, Any]) -> None:
