@@ -20,6 +20,7 @@ struct ItemFacts: Decodable, Sendable {
         let state: String
         let approved: Bool
         let active: Bool?
+        var startBlocker: String?
     }
 
     struct MovieQueue: Decodable, Sendable {
@@ -257,8 +258,14 @@ extension MediaforceClient {
         try await folderAction(prefix, "keep-redo-copy/\(file.id)", body: [:])
     }
 
-    func changeSeasonRedo(_ prefix: String, stop: Bool) async throws -> ItemActionResult {
-        try await folderAction(prefix, stop ? "stop-season" : "redo-season", body: [:])
+    enum SeasonRedoAction: String {
+        case stop = "stop-season"
+        case start = "redo-season"
+        case cancel = "cancel-redo"
+    }
+
+    func changeSeasonRedo(_ prefix: String, _ action: SeasonRedoAction) async throws -> ItemActionResult {
+        try await folderAction(prefix, action.rawValue, body: [:])
     }
 
     func retryUnfinished(_ prefix: String) async throws -> ItemActionResult {

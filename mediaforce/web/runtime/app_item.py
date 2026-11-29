@@ -30,7 +30,7 @@ from mediaforce.web.runtime.app_window import season_identity
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.core.db_tables import season_redos
 from mediaforce.encoding.encode_queue import load_active_encode_jobs_for_prefix
-from mediaforce.web.runtime.season_redo import cartoon_redo_approval
+from mediaforce.web.runtime.season_redo import cartoon_redo_approval, redo_start_blocker
 from mediaforce.web.runtime.kind_approvals import movie_queue_facts
 from mediaforce.web.runtime.production_approval import LoadCalibrationState
 from mediaforce.web.runtime.episode_progress import load_season_episode_progress
@@ -88,9 +88,16 @@ def item_payload(
             ).where(staged_artifacts.c.library_item_id.in_(ids))).mappings()
         }
         redo_row = connection.execute(select(season_redos).where(season_redos.c.prefix == scope.prefix)).mappings().first()
-        redo = redo_row["state"] if redo_row else None
         remaining = json.loads(redo_row["remaining_json"]) if redo_row and redo_row["remaining_json"] else {}
-        redo_active = bool(redo == "running" and load_active_encode_jobs_for_prefix(connection, scope.prefix))
+        redo_facts = None
+        if redo_row:
+            state = redo_row["state"]
+            redo_facts = {
+                "state": state,
+                "active": state == "running" and bool(load_active_encode_jobs_for_prefix(connection, scope.prefix)),
+                "approved": cartoon_redo_approval(config, scope.prefix) is not None,
+                "start_blocker": redo_start_blocker(connection, config, scope.prefix, state),
+            }
         kept = {
             int(item_id): str(reason)
             for item_id, reason in connection.execute(
@@ -143,7 +150,7 @@ def item_payload(
         })
     files.sort(key=lambda row: (row["episode"] is None, row["season"] or 0, row["episode"] or 0, row["name"]))
     return {
-        "season_redo": ({"state": redo, "active": redo_active, "approved": cartoon_redo_approval(config, scope.prefix) is not None} if redo else None),
+        "season_redo": redo_facts,
         "prefix": scope.prefix,
         "domain": scope.domain,
         "kind": scope.kind,
