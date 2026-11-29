@@ -10,9 +10,11 @@ from sqlalchemy import literal_column, select
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import encode_jobs
+from mediaforce.library.replacement_state import replaced_sources
 from mediaforce.core.type_defs import object_dict
 from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RECENT_ENCODE_JOB_STATUSES, encode_run_manifest_files, encode_run_rel_paths
 from mediaforce.library.media_scopes import path_matches_scope
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.web.runtime.encode_runtime import encode_writer_cleanup_pending, retained_encode_writer_filter, unfinished_child_reason
 
 
@@ -32,6 +34,7 @@ def file_encode_outcomes(
 ) -> dict[int, FileEncodeOutcome]:
     if not files:
         return {}
+    replaced_since = replaced_sources(connection, files.keys())
     remaining = set(files)
     current: dict[int, tuple[dict[str, Any], bool]] = {}
     holds: dict[int, list[dict[str, Any]]] = {}
@@ -64,6 +67,8 @@ def file_encode_outcomes(
         job["writer_cleanup_pending"] = custody_hold
         reason, _label, needs_owner = (unfinished_child_reason(job) if job["status"] not in {"completed", "running"}
                                       else ("", "", False))
+        if reason == NO_QUALITY_SAFE_CANDIDATE and not custody_hold and replaced_since:
+            affected = {item_id for item_id in affected if job["created_at"] > replaced_since.get(files[item_id], "")}
         held = custody_hold or needs_owner or reason == "size_exception_declined"
         display_paths = (encode_run_rel_paths(job) if display_progress_fallback and not references and not held
                          and job["status"] != "completed" else [])

@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from mediaforce.web.routes.folders import request_body
+from mediaforce.library.service_keys import REPLACEMENT_SERVICES
 from mediaforce.web.routes.local_requests import refusal_unless_this_mac
 from mediaforce.web.settings_runtime import SettingsValidationError
 
@@ -139,13 +140,16 @@ def register_metadata_settings_routes(
             value = body.get(name)
             return dict(value) if isinstance(value, dict) else {}
 
-        try:
-            result = await run_in_threadpool(
-                save_metadata_settings_action,
+        def save() -> dict[str, Any]:
+            return save_metadata_settings_action(
                 plex=_connection("plex"),
                 tmdb=_connection("tmdb"),
+                addresses={name: entry["address"] for name in REPLACEMENT_SERVICES if "address" in (entry := _connection(name))},
                 revision=str(body.get("revision") or ""),
             )
+
+        try:
+            result = await run_in_threadpool(save)
         except SettingsValidationError as exc:
             return JSONResponse({"ok": False, "code": exc.code}, status_code=400)
         except ValueError:

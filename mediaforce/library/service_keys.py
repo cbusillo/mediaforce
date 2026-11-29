@@ -17,8 +17,12 @@ STATE_HASH_LENGTH = 12
 SECURITY_TOOL = "/usr/bin/security"
 SECURITY_TIMEOUT_SECONDS = 10.0
 SECURITY_ITEM_NOT_FOUND = 44
-SERVICE_KEY_ENVIRONMENT = {"plex": "MEDIAFORCE_PLEX_TOKEN", "tmdb": "MEDIAFORCE_TMDB_TOKEN"}
-SERVICE_KEY_LABELS = {"plex": "Plex key", "tmdb": "TMDB key"}
+REPLACEMENT_SERVICES = ("sonarr", "radarr")
+SERVICE_KEY_ENVIRONMENT = {
+    "plex": "MEDIAFORCE_PLEX_TOKEN", "tmdb": "MEDIAFORCE_TMDB_TOKEN",
+    **{service: f"MEDIAFORCE_{service.upper()}_TOKEN" for service in REPLACEMENT_SERVICES},
+}
+SERVICE_KEY_LABELS = {"plex": "Plex key", "tmdb": "TMDB key", "sonarr": "Sonarr key", "radarr": "Radarr key"}
 SERVICE_KEY_PATTERN = re.compile(r"[A-Za-z0-9._~+/=-]{1,4096}")
 
 

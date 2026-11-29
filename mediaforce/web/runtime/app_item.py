@@ -22,6 +22,8 @@ from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
 from mediaforce.library.media_scopes import MediaScope, resolve_media_scope
+from mediaforce.library.replacement_state import replacement_requests, replacement_state
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.library.motion_holds import compressible_motion_files, queue_motion_holds
 from mediaforce.library.motion_keep_state import library_item_source_sql
 from mediaforce.library.staged_validation import staged_validation_outcome
@@ -58,7 +60,8 @@ def item_payload(
             candidate_eligibility=workflow_eligibility(decisions, motion_holds),
             library_types=config.library_type_map,
         )
-        items = [item for item in workflow.items if item.state != "missing"]
+        requests = replacement_requests(connection, [item.item_id for item in workflow.items])
+        items = [item for item in workflow.items if item.state != "missing" or item.item_id in requests]
         if not items:
             return None
         episodes = {
@@ -69,12 +72,10 @@ def item_payload(
         queue = (movie_queue_facts(connection, config, scope.prefix, ids, load_calibration_state, now=time(),
                                   computers=computers(connection, config) if computers else ())
                  if scope.kind in {"movie_title", "movie_file"} and load_calibration_state is not None else None)
-        sizes = {
-            int(item_id): int(size or 0)
-            for item_id, size in connection.execute(
-                select(library_items.c.id, library_items.c.size_bytes).where(library_items.c.id.in_(ids))
-            )
-        }
+        sources = {row.id: row for row in connection.execute(select(
+            library_items.c.id, library_items.c.size_bytes, library_item_source_sql().label("fingerprint"),
+            library_items.c.discovered_at,
+        ).where(library_items.c.id.in_(ids)))}
         stages = {
             int(row["library_item_id"]): row
             for row in connection.execute(select(
@@ -112,6 +113,13 @@ def item_payload(
         sound_facts = sound(scope.prefix) if scope.domain == "tv" else None
     movie_decisions = {decision.item_id: decision for decision in decisions} if scope.domain == "movie" else {}
     can_compress = scope.root in config.source_root_map
+    arrivals: dict[tuple[str, ...], str] = {}
+    if requests:
+        for sibling in items:
+            movie = movie_decisions.get(sibling.item_id)
+            slot = _replacement_slot(sibling.rel_path, scope.domain)
+            if slot and sibling.state != "missing" and (movie is None or movie.production_included):
+                arrivals[slot] = max(arrivals.get(slot, ""), sources[sibling.item_id].discovered_at)
     files = []
     for item in items:
         episode = episodes.get(item.rel_path) or {}
@@ -127,13 +135,23 @@ def item_payload(
                 wait_reason = {"code": movie.target_size_blocker.code}
             if episode.get("stage") == "held" and not movie.production_included:
                 held_reason = f"movie_{movie.media_role}" if can_compress else "browse_only"
+        request = requests.get(item.item_id)
+        fingerprint = sources[item.item_id].fingerprint
+        replacement = replacement_state(request, fingerprint, item.state == "missing")
+        if item.state == "missing":
+            slot = _replacement_slot(item.rel_path, scope.domain)
+            if not replacement or (request and slot and arrivals.get(slot, "") >= request["updated_at"]):
+                continue
+        check_original = (wait_reason or {}).get("code") == NO_QUALITY_SAFE_CANDIDATE
+        can_replace = (scope.domain in {"tv", "movie"} and can_compress and not stage
+                       and check_original and not episode.get("additional_wait_reasons"))
         files.append({
             "library_item_id": item.item_id,
             "rel_path": item.rel_path,
             "name": name,
             "season": int(number.group(1)) if number else None,
             "episode": int(number.group(2)) if number else None,
-            "stage": episode.get("stage") or "not_started",
+            "stage": ("waiting" if replacement == "searched" else "needs_you") if replacement else episode.get("stage") or "not_started",
             "validation": episode.get("validation"),
             "wait_reason": wait_reason,
             "additional_wait_reasons": episode.get("additional_wait_reasons", []),
@@ -143,7 +161,9 @@ def item_payload(
             "redo_wait": (remaining.get(str(item.item_id)) or {}).get("reason"),
             "percent_complete": episode.get("percent_complete"),
             "size_question": episode.get("size_question"),
-            "bytes": sizes.get(item.item_id, 0),
+            "bytes": sources[item.item_id].size_bytes,
+            "replace_fingerprint": fingerprint if can_replace or replacement else None,
+            "replacement": replacement,
             "original_bytes": int(stage.get("source_size_bytes") or 0) if replaced else None,
             "original_backup": replaced and bool(stage.get("archived_source_path")) and item.item_id not in removed,
             "held_copy": _held_copy_facts(config, stage),
@@ -162,6 +182,14 @@ def item_payload(
         "movie_queue": queue,
         "still_airing": _still_airing(lifecycle) if scope.domain == "tv" else None,
     }
+
+
+def _replacement_slot(rel_path: str, domain: str) -> tuple[str, ...]:
+    path = PurePosixPath(rel_path)
+    if domain == "movie" and len(path.parts) > 2:
+        return path.parent.parts
+    episode = _EPISODE_NUMBER.search(path.name)
+    return (*path.parent.parts, *episode.groups()) if domain == "tv" and episode else ()
 
 
 def _identity(scope: MediaScope) -> dict[str, Any]:

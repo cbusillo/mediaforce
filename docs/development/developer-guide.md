@@ -92,12 +92,19 @@ config. A library path may not contain or sit inside the working folder.
 Changing an existing library's type needs a compatibility preview and never
 moves media; see [typed library settings](../architecture/typed-library-settings.md).
 
-Enter the Plex and TMDB tokens in Settings › Plex and TMDB. The server keeps
-them in the login Keychain (service `Mediaforce`, accounts `plex` and `tmdb`;
+Enter service keys in Settings › Connected services. The server keeps
+them in the login Keychain (service `Mediaforce`, one account per service;
 a server on another state folder uses its own `Mediaforce <hash>` entries)
 through Apple's `security` tool. Settings only learns whether a key is set and
 accepted. `MEDIAFORCE_PLEX_TOKEN` and `MEDIAFORCE_TMDB_TOKEN` in the
 environment or `.env` still work until a key is entered in Settings.
+
+Set the Sonarr address and key for episodes, or Radarr for movies. On a file
+marked **Check the original**, **Replace** asks for confirmation. Mediaforce
+checks the original, then asks the service to remove the file and search for
+another copy. If the search fails after removal, **Search again** resumes it.
+A library scan picks up the new copy. If the same damaged download returns,
+the file asks for a different release. A search can be requested again while the file is missing.
 
 On macOS Mediaforce prefers Homebrew's `ffmpeg-full` from
 `/opt/homebrew/opt/ffmpeg-full/bin`; override with `MEDIAFORCE_FFMPEG` or

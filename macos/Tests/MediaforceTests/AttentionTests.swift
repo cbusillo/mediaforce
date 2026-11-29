@@ -23,6 +23,7 @@ final class AttentionTests: XCTestCase {
         startPrefix: String? = nil,
         oneTime: Bool = false,
         settingsAvailable: Bool = false,
+        replacementProblems: String = "[]",
         backups: Int = 0
     ) throws -> MainWindowFacts {
         let finishedJSON = finished.map { season in
@@ -48,7 +49,7 @@ final class AttentionTests: XCTestCase {
         }
         let json = """
         {"observed_at": "2026-10-24T12:00:00+00:00",
-         "work": {"state": "idle", "paused_by_owner": false, "stop_reasons": [], "running_count": 0, "waiting_count": 0, "kinds_needing_you": [\(kindsJSON.joined(separator: ","))]},
+         "work": {"replacement_problems": \(replacementProblems),"state": "idle", "paused_by_owner": false, "stop_reasons": [], "running_count": 0, "waiting_count": 0, "kinds_needing_you": [\(kindsJSON.joined(separator: ","))]},
          "library": {"tv": {"show_count": 0, "season_count": 0, "episode_count": 0, "total_bytes": 0, "original_bytes": 0},
                      "movies": {"title_count": 0, "total_bytes": 0, "original_bytes": 0},
                      "other": {"item_count": 0, "total_bytes": 0, "original_bytes": 0}},
@@ -66,6 +67,14 @@ final class AttentionTests: XCTestCase {
 
     private let older = Finished(prefix: "tv/F/Season 2", at: "2026-10-20T00:00:00+00:00")
     private let newer = Finished(prefix: "tv/F/Season 3", at: "2026-10-22T00:00:00+00:00")
+
+    func testFailedReplacementSearchBadgesAndOpensTheMissingFile() throws {
+        let path = "movies/Test/Test.mkv"
+        let pending = try facts(replacementProblems: #" [{"path":"\#(path)","state":"deleted"}] "#)
+        let result = Attention.review(pending, remembered: Attention.review(try facts(), remembered: nil).memory)
+        XCTAssertEqual(result.badgeCount, 1)
+        XCTAssertEqual(result.notices.map(\.opens), [.item(path)])
+    }
 
     func testCancelledOriginalWaitIsVisibleAndNotifiesOnlyWhenAProblemNeedsAttention() throws {
         let remembered = Attention.review(try facts(), remembered: nil).memory

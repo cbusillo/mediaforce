@@ -51,6 +51,8 @@ struct ItemFacts: Decodable, Sendable {
         let sizeQuestion: SizeQuestion?
         let bytes: Int64
         let originalBytes: Int64?
+        var replaceFingerprint: String?
+        var replacement: String?
         var redoWait: String?
         let originalBackup: Bool
         let heldCopy: HeldCopy?
@@ -60,7 +62,7 @@ struct ItemFacts: Decodable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case libraryItemId, relPath, name, season, episode, stage, validation, waitReason, additionalWaitReasons, keptReason, heldReason
-            case canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy
+            case canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement
         }
 
         /// What the player shows: a held copy against the file as it is, a compressed file against its backup, or the
@@ -70,6 +72,8 @@ struct ItemFacts: Decodable, Sendable {
             if compressed { return (.compressed, originalBackup ? .original : nil) }
             return (.original, nil)
         }
+
+        var canPlayOriginal: Bool { replacement == nil || replacement == "returned_damaged" }
 
         var opensPlayerAutomatically: Bool { waitReason?.code != "no_quality_safe_candidate" || playerSides.comparedWith != nil }
 
@@ -167,17 +171,21 @@ struct ItemActionResult: Decodable, Sendable {
     let ok: Bool
     let code: String?
     let message: String?
+    var confirmation: String?
+    var target: String?
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         ok = try values.decodeIfPresent(Bool.self, forKey: .ok) ?? false
         code = try values.decodeIfPresent(String.self, forKey: .code)
+        confirmation = try values.decodeIfPresent(String.self, forKey: .confirmation)
+        target = try values.decodeIfPresent(String.self, forKey: .target)
         // A refusal raised as a request error carries its sentence as `detail`.
         message = try values.decodeIfPresent(String.self, forKey: .message) ?? values.decodeIfPresent(String.self, forKey: .detail)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case ok, code, message, detail
+        case ok, code, message, detail, confirmation, target
     }
 
     private init(ok: Bool, message: String?) {
@@ -205,6 +213,11 @@ extension MediaforceClient {
     /// One file's answer, from its season's page or from Needs you.
     func answer(_ action: ItemAction, in prefix: String, for file: ItemFacts.File) async throws -> ItemActionResult {
         switch action {
+        case .replaceDamaged(let confirmation):
+            try await folderAction(file.relPath, "replace-damaged/\(file.id)",
+                                   body: ["confirmed": confirmation != nil, "preview": confirmation == nil,
+                                          "search_only": ["deleted", "searched"].contains(file.replacement),
+                                          "confirmation": confirmation ?? "", "fingerprint": file.replaceFingerprint ?? ""])
         case .compressAsIs: try await compressAsIs(prefix, [file.id], reconsiderKept: true)
         case .makeAgain: try await makeAgain(prefix, file.libraryItemId)
         case .keepThisCopy: try await keepThisCopy(prefix, file.libraryItemId)
@@ -300,7 +313,7 @@ extension MediaforceClient {
     private func folderAction(_ prefix: String, _ action: String, body: [String: Any]) async throws -> ItemActionResult {
         var request = URLRequest(url: baseURL.appending(path: "api/folders").appending(path: prefix).appending(path: action))
         request.httpMethod = "POST"
-        if action == "put-original-back" { request.timeoutInterval = 3600 }
+        if action == "put-original-back" || action.hasPrefix("replace-damaged/") { request.timeoutInterval = 3600 }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await session.data(for: request)

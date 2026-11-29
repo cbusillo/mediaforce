@@ -138,11 +138,11 @@ signed app that starts at login and updates itself, use the download above.
   and tallest picture in Settings if you want bigger files.
 - **It is early.** Setup needs Terminal, and screens and settings still
   change often.
-- **It replaces your files.** Originals are kept until you approve cleanup,
-  but keep your own backup too.
+- **It replaces your files.** After compression, the original stays in Cleanup until you approve its removal.
+  Confirming **Replace** on a damaged download deletes that original. Keep your own backup.
 - **It does not** compress VR and 3D video yet (those files are listed and
   left alone), tell animated movies from live action, run on Windows, or
-  download, rename or organize media.
+  rename or organize media. If an original is damaged, **Replace** can ask Sonarr or Radarr to search for another copy.
 
 ## For developers
 
