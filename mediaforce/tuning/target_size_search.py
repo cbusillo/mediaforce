@@ -38,6 +38,7 @@ MAX_TARGET_SIZE_CANDIDATES = 6
 # measure this many settings strictly between them. Bisection settles a gap of up to seven untried
 # settings within it, so a size that lands in the band is never left unmeasured for want of one sample.
 MAX_BRACKET_FILL_MEASUREMENTS = 3
+NO_QUALITY_SAFE_CANDIDATE = "no_quality_safe_candidate"
 QUALITY_SAFE_BRACKET_MISS_REASON = "quality_safe_bracket_misses_target_band"
 TARGET_SIZE_BOUND_EXPANSION_STEP = 8
 MAX_FINAL_OUTPUT_RETRIES = 1
@@ -2261,6 +2262,8 @@ def _failure_status(
         min_crf: int,
         max_crf: int,
 ) -> tuple[SearchStatus, str]:
+    if not any(candidate.quality_floor_met for candidate in candidates):
+        return "needs_review", NO_QUALITY_SAFE_CANDIDATE
     in_band = [candidate for candidate in candidates if candidate.within_sample_band and not candidate.violates_source_cap]
     if in_band and not any(candidate.quality_floor_met for candidate in in_band):
         return "quality_conflict", "target_band_violates_quality_floor"
@@ -2273,8 +2276,6 @@ def _failure_status(
     ]
     if size_reachable and not any(candidate.quality_floor_met for candidate in size_reachable):
         return "quality_conflict", "target_requires_crossing_quality_floor"
-    if not any(candidate.quality_floor_met for candidate in candidates):
-        return "quality_conflict", "all_candidates_violate_quality_floor"
     shape = _curve_shape(candidates)
     if shape == "non_monotonic":
         return "needs_review", "non_monotonic_size_curve_exhausted"
@@ -2403,8 +2404,7 @@ def _trace_payload(
 
 def _best_reachable(candidates: list[TargetSizeCandidate]) -> TargetSizeCandidate | None:
     quality_safe = [candidate for candidate in candidates if candidate.quality_floor_met and not candidate.violates_source_cap]
-    pool = quality_safe or candidates
-    return min(pool, key=lambda candidate: (_candidate_distance(candidate), -candidate.metric_score), default=None)
+    return min(quality_safe, key=lambda candidate: (_candidate_distance(candidate), -candidate.metric_score), default=None)
 
 
 def _curve_shape(candidates: list[TargetSizeCandidate]) -> CurveShape:

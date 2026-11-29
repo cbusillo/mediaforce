@@ -389,6 +389,7 @@ def test_a_stopped_run_records_what_stopped_it(error: str | None, failure: str) 
     state = _decide(
         workflow=_workflow("attention", "needs_attention", job_id="encode-old"),
         encode_job=_encode("needs_attention", error),
+        calibration=_review_ready(),
         sample_job=_sample("failed", finished_at=BEFORE_STOP, error="Failed to find a suitable crf."),
     )
 
@@ -402,10 +403,21 @@ def test_a_stopped_run_records_what_stopped_it(error: str | None, failure: str) 
     ({"status": "infeasible", "selection_reason": "target_lower_bound_exceeds_source_relative_cap"}, "bound_exhausted"),
 ])
 def test_a_sample_stopped_by_its_size_goal_offers_another_size(trace: dict[str, Any], failure: str) -> None:
-    state = _decide(sample_job=_sample("failed", result={"target_size_trace": trace}))
+    state = _decide(calibration=_review_ready(), sample_job=_sample("failed", result={"target_size_trace": trace}))
 
     assert state["failure"] == failure
     assert state["primary_action"] == "choose_size"
+
+
+@pytest.mark.parametrize("stopped_sample", [True, False])
+def test_a_size_failure_without_a_comparison_goes_back_to_sample_preparation(stopped_sample: bool) -> None:
+    facts = ({"sample_job": _sample("failed", result={"target_size_trace": {"status": "quality_conflict"}})}
+             if stopped_sample else {"workflow": _workflow("attention"), "encode_job": _encode(
+                 "needs_attention", "conflicts with the configured quality floor (target_requires_crossing_quality_floor)",
+             )})
+    state = _decide(calibration=_review_ready(review_pairs=[]), **facts)
+
+    assert (state["recovery_kind"], state["primary_action"], state["failure"]) == ("test", "make_sample", "missing_clips")
 
 
 # --- Confirmed cases, from database rows -----------------------------------------------------

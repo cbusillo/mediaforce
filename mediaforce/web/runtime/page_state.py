@@ -11,6 +11,7 @@ from mediaforce.encoding.plain_failure import plain_failure_summary
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND
 from mediaforce.tuning.calibration_jobs import load_latest_job, load_latest_jobs_for_prefixes
 from mediaforce.tuning.quality_risk import build_quality_risk_contract
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.web.runtime.encode_runtime import OWNER_CHILD_STATUSES, unfinished_child_reason
 from mediaforce.web.runtime.folder_actions import quality_risk_blocks_production
 from mediaforce.library.content_kinds import look_group
@@ -74,6 +75,7 @@ FailureKind = RecordedStopReason | Literal[
     "arithmetic_infeasible",
     "bound_exhausted",
     "quality_conflict",
+    "no_quality_safe_candidate",
     "missing_clips",
     "restarted",
     "no_access",
@@ -176,6 +178,10 @@ class PageStateSources:
 
 def decide_page_state(facts: PageStateFacts) -> PageState:
     state = _decide_page_state(facts)
+    if state.recovery_kind == "season" and state.failure == NO_QUALITY_SAFE_CANDIDATE:
+        state = replace(state, recovery_kind="test", primary_action="make_sample")
+    if state.primary_action == "choose_size" and not _review_availability(facts.calibration, None)[0]:
+        state = replace(state, recovery_kind="test", primary_action="make_sample", failure="missing_clips")
     needs_you = _needs_you(state, facts)
     state = replace(state, needs_you=needs_you, primary_action=(
         "review_files" if state.key == "making_season" and needs_you else state.primary_action))
@@ -616,6 +622,8 @@ def _encode_failure(job: Mapping[str, Any], children: Sequence[Mapping[str, Any]
         return "containment_unproven"
     recorded = {unfinished_child_reason(run)[0] for run in runs if run.get("status") in OWNER_CHILD_STATUSES}
     error = str(job.get("error") or "")
+    if NO_QUALITY_SAFE_CANDIDATE in error:
+        return NO_QUALITY_SAFE_CANDIDATE
     if any(reason in error for reason in _ENCODE_QUALITY_FLOOR_REASONS):
         return "quality_conflict"
     for reason in _RECORDED_STOP_REASONS:
@@ -628,6 +636,8 @@ def _failure_from_error(error: Any) -> FailureKind:
     normalized = str(error or "").strip().lower()
     if not normalized:
         return "unexplained"
+    if NO_QUALITY_SAFE_CANDIDATE in normalized:
+        return NO_QUALITY_SAFE_CANDIDATE
     if "restart" in normalized or "interrupted" in normalized:
         return "restarted"
     if "permission" in normalized or "denied" in normalized:

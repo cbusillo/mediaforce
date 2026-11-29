@@ -16,7 +16,6 @@ from mediaforce.tuning.stream_budget import item_output_size_goal
 from mediaforce.web.runtime.app_window import file_identity, season_identity
 from mediaforce.web.runtime.folder_actions import APPROVED_SAMPLE_NOTES, ApprovalNeedsConfirmation, QueueNeedsChoice, \
     ReviewedDraftChanged
-from mediaforce.web.runtime.page_state import SIZE_GOAL_FAILURES
 
 SaveProfileFn = Callable[[str, bool, bool, str, str], Mapping[str, Any]]
 QueueEncodeFn = Callable[[str, str, bool, bool, str], Mapping[str, Any]]
@@ -28,8 +27,6 @@ REFUSED = {"ok": False, "code": "refused"}
 DEFAULT_BALANCE = "balanced"
 # How many samples in a row may fail before a season's sample waits on the owner instead of being made again.
 SAMPLE_REMAKE_LIMIT = 3
-# A sample the owner stopped, or whose size goal can't be reached, waits on the owner rather than being made again.
-_NOT_REMADE_FAILURES = SIZE_GOAL_FAILURES | {"stopped"}
 _FIRST_SAMPLE_QUESTIONS = frozenset({"choose_size", "choose_balance", "sample_blocked"})
 
 
@@ -62,6 +59,7 @@ def sample_facts(folder: Mapping[str, Any], status: Mapping[str, Any]) -> dict[s
     lifecycle = object_dict(folder.get("lifecycle"))
     sample_item = object_dict(calibration.get("sample_item")) or object_dict(folder.get("sample_item"))
     selection = object_dict(object_dict(calibration.get("sample_item")).get("representative_selection"))
+    moments = sample_moments(calibration)
     balances = _balance_choices(folder)
     effective_balance = _effective_balance(balances)
     if page_state.get("primary_action") == "retry_sample":
@@ -77,7 +75,7 @@ def sample_facts(folder: Mapping[str, Any], status: Mapping[str, Any]) -> dict[s
         "wait_detail": page_state.get("wait_detail"),
         "action": page_state.get("primary_action"),
         "failure": page_state.get("failure"),
-        "moments": sample_moments(calibration),
+        "moments": moments,
         "coverage_summary": sample_coverage_summary(
             object_dict(selection.get("coverage")), is_tv=object_dict(folder.get("media_scope")).get("domain") == "tv",
         ) or selection.get("coverage_summary"),
@@ -98,7 +96,7 @@ def sample_facts(folder: Mapping[str, Any], status: Mapping[str, Any]) -> dict[s
         "size_choices": [
             {"key": choice["key"], "target_bytes": int_value(object_dict(choice["resolved_size_goal"]).get("target_size_bytes"))}
             for choice in _size_choices(folder)
-        ],
+        ] if moments else [],
         "picture": _picture(folder),
         "balance_choices": [
             {"key": choice["key"], "label": choice["title"], "detail": str(choice.get("detail") or ""),
@@ -259,11 +257,16 @@ def prepare_waiting_samples(
 ) -> dict[str, SampleStartWait]:
     cards = list(cards)
     groups = {str(group["kind"]): group for group in kinds}
+    waits: dict[str, SampleStartWait] = {}
     for season in samples_to_remake(cards, failed_in_a_row):
         payloads = load_payloads(season)
-        if payloads is not None and samples_to_remake([{**payloads[1], "prefix": season}], failed_in_a_row):
-            make(*payloads)
-    waits: dict[str, SampleStartWait] = {}
+        if payloads is not None:
+            if not samples_to_remake([{**payloads[1], "prefix": season}], failed_in_a_row):
+                continue
+            result = make(*payloads)
+            if result.get("ok") or result.get("code") == SamplePreparations.already_preparing:
+                continue
+        waits[season] = _refused_start(season, (previous or {}).get(season))
     for kind, candidates in kind_sample_candidates(groups.values(), cards).items():
         wait = None
         started = False
@@ -285,9 +288,13 @@ def prepare_waiting_samples(
         elif wait.reason in {"choose_size", "choose_balance"}:
             waits[kind] = wait
         else:
-            repeated = prior is not None and prior.reason in {"retry_backoff", "sample_blocked"}
-            waits[kind] = SampleStartWait(wait.prefix, "sample_blocked" if repeated else "retry_backoff")
+            waits[kind] = _refused_start(wait.prefix, prior)
     return waits
+
+
+def _refused_start(prefix: str | None, prior: SampleStartWait | None) -> SampleStartWait:
+    repeated = prior is not None and prior.reason in {"retry_backoff", "sample_blocked"}
+    return SampleStartWait(prefix, "sample_blocked" if repeated else "retry_backoff")
 
 
 def _start_refusal(folder: Mapping[str, Any], result: Mapping[str, Any]) -> str:
@@ -297,7 +304,7 @@ def _start_refusal(folder: Mapping[str, Any], result: Mapping[str, Any]) -> str:
 
 def _season_offers_the_choice(folder: Mapping[str, Any], code: str) -> bool:
     if code == "choose_size":
-        return bool(_size_choices(folder))
+        return bool(_size_choices(folder) and sample_moments(object_dict(folder.get("calibration"))))
     if code == "choose_balance":
         return bool(_balance_choices(folder))
     return True
@@ -307,20 +314,27 @@ def with_first_sample_question(facts: dict[str, Any], waits: Iterable[SampleStar
     reason = next((wait.reason for wait in waits if wait.prefix == facts["prefix"]), None)
     if reason not in _FIRST_SAMPLE_QUESTIONS or facts["action"] not in (None, "make_sample"):
         return facts
-    return {**facts, "action": "choose_size" if reason == "choose_size" else "make_sample"}
+    return {**facts, "action": "choose_size" if reason == "choose_size" and facts["size_choices"] else "make_sample"}
 
 
-def samples_to_remake(cards: Iterable[Mapping[str, Any]], failed_in_a_row: Callable[[str], int]) -> list[str]:
+def samples_to_remake(
+        cards: Iterable[Mapping[str, Any]], failed_in_a_row: Callable[[str], int], *,
+        start_waits: Mapping[str, SampleStartWait] | None = None,
+) -> list[str]:
     """The seasons whose sample needs making again, which Mediaforce makes again by itself at the season's size goal
     (#1149), until that season's samples have failed SAMPLE_REMAKE_LIMIT times in a row."""
     remade = []
     for card in cards:
+        prefix = str(card["prefix"])
+        wait = start_waits.get(prefix) if start_waits else None
+        if wait is not None and wait.reason == "sample_blocked":
+            continue
         state = object_dict(card.get("page_state"))
         if (state.get("key") == "needs_help" and state.get("recovery_kind") == "test"
                 and state.get("primary_action") in ("make_sample", "retry_sample")
-                and state.get("failure") not in _NOT_REMADE_FAILURES
-                and failed_in_a_row(str(card["prefix"])) < SAMPLE_REMAKE_LIMIT):
-            remade.append(str(card["prefix"]))
+                and state.get("failure") != "stopped"
+                and failed_in_a_row(prefix) < SAMPLE_REMAKE_LIMIT):
+            remade.append(prefix)
     return remade
 
 

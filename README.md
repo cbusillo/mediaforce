@@ -33,7 +33,8 @@ some shows need more, and your results will vary.
 - **Needs you.** Only real judgment calls reach you: a sample to watch, a
   file that came out much smaller than its sample, a computer that needs
   fixing. They appear in one list, with a notification and a Dock
-  badge.
+  badge. When a size decision needs comparison clips, Mediaforce tries to make
+  them first. If it still cannot, the sample page tells you to check the original.
 - **Other computers.** Extra Macs and Linux computers can share the work
   over SSH. Mediaforce sets up a Mac for you, can wake a sleeping one when
   work is waiting, and sends files to a computer that cannot see your

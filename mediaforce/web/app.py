@@ -1227,7 +1227,10 @@ def create_app(
                 library_types=config.library_type_map,
                 season_cards=cards,
                 file_sample_cards=lambda paths: library_file_sample_cards(connection, config, _page_state_sources(), paths),
-                remaking_samples=samples_to_remake(cards, lambda prefix: sample_failures_in_a_row(connection, prefix, limit=SAMPLE_REMAKE_LIMIT)),
+                remaking_samples=samples_to_remake(
+                    cards, lambda prefix: sample_failures_in_a_row(connection, prefix, limit=SAMPLE_REMAKE_LIMIT),
+                    start_waits=sample_start_waits,
+                ),
                 computers=_cached_computers(connection, config),
                 controller_storage=controller_storage_recovery_snapshot(config),
                 storage_admits_work=controller_storage_admission_issue(config, None) is None,

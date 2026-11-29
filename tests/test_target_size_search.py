@@ -656,6 +656,26 @@ class TargetSizeSearchTests(unittest.TestCase):
         self.assertEqual(trace["best_reachable_candidate"]["predicted_whole_episode_bytes"], 328_000_000 + ledger.non_video_bytes)
         self.assertIn("quality floor", str(context.exception).lower())
 
+    def test_under_budget_measurements_that_all_fail_quality_cannot_offer_a_reachable_size(self) -> None:
+        ledger = self._ledger(target_bytes=614_349_216, source_size_bytes=5_469_722_455)
+
+        def measure(_source: Path, *, crf: float, **_kwargs: Any) -> SampleEncodeResult:
+            size = 73_291_935 if crf == 18 else 17_300_552
+            return SampleEncodeResult("VMAF", 47.2, 83.6, 84.0, size, "")
+
+        with self.assertRaises(TargetSizeSearchError) as failed:
+            search_target_size(
+                Path("episode.mkv"), self._policy(), source_codec="h264", metric_name="vmaf", metric_target=85,
+                min_metric_score=80, preset=4, pixel_format="yuv420p10le", sample_every="8m", sample_duration="20s",
+                min_crf=18, max_crf=38, svt_params=[], video_filter=None, stream_budget_ledger=ledger,
+                transform_plan=self._transform_plan(), process_controller=None, host=None, quality_temp_dir=None,
+                run_sample_encode=measure,
+            )
+
+        self.assertEqual(failed.exception.status, "needs_review")
+        self.assertIsNone(failed.exception.trace["best_reachable_candidate"])
+        self.assertTrue(failed.exception.trace["candidates"])
+
     def test_source_cap_below_target_band_reports_bound_exhaustion_without_sampling(self) -> None:
         ledger = self._ledger(target_bytes=300_000_000, source_size_bytes=1_000_000_000, max_encoded_percent=20)
         calls = 0
