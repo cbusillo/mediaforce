@@ -4409,7 +4409,7 @@ def claim_next_runnable_encode_job(
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             window = next_job.get("update_window")
             if read_update_intent(config.paths.db_path.parent) != intent or (
-                intent is not None and (not isinstance(window, _UpdateWindow) or not window.allows_claim(connection, next_job["update_seconds"]))
+                intent is not None and (not isinstance(window, _UpdateWindow) or not window.allows_claim(connection, next_job["update_estimate"]))
             ):
                 connection.rollback()
                 return None
@@ -4465,8 +4465,8 @@ class _UpdateWindow:
     finish: datetime
     sample: bool = False
 
-    def allows_claim(self, connection: DBClient, seconds: int) -> bool:
-        if datetime.now(UTC) + timedelta(seconds=seconds) > self.finish:
+    def allows_claim(self, connection: DBClient, estimate: EncodeDurationEstimate) -> bool:
+        if not estimate.fits_before(self.finish, datetime.now(UTC)):
             return False
         jobs = calibration_jobs if self.sample else encode_jobs
         return connection.execute(select(jobs.c.job_id).where(
@@ -4481,7 +4481,7 @@ def _update_window(intent: dict, hosts: list[dict[str, Any]], now: datetime) -> 
     for host in hosts:
         for job in host.get("running_jobs", []):
             if job["job_id"] in originals:
-                finish = running_encode_finish(job["progress"]) or now + timedelta(seconds=UNKNOWN_FINISH_ALLOWANCE_SECONDS)
+                finish = running_encode_finish(job["progress"], now) or now + timedelta(seconds=UNKNOWN_FINISH_ALLOWANCE_SECONDS)
                 windows.append(_UpdateWindow(job["job_id"], finish))
     return max(windows, key=lambda window: window.finish, default=None)
 
@@ -4602,7 +4602,7 @@ def load_next_runnable_encode_job(
             save_encode_job(connection, candidate_job)
             defer_parent_sync(candidate_job)
         if window is not None and host_estimate is not None:
-            candidate_job.update(update_window=window, update_seconds=host_estimate.total_seconds)
+            candidate_job.update(update_window=window, update_estimate=host_estimate)
         return candidate_job
 
     def reserve_waiting_reason(
@@ -4776,8 +4776,7 @@ def load_next_runnable_encode_job(
         if window is not None:
             if not estimate_items or any(float_value(item.get("duration_seconds")) <= 0 for item in estimate_items):
                 continue
-            eligible_hosts = [host for host in host_rows if
-                              now + timedelta(seconds=estimate_for_host(host).total_seconds) <= window.finish]
+            eligible_hosts = [host for host in host_rows if estimate_for_host(host).fits_before(window.finish, now)]
             if not eligible_hosts:
                 continue
         selection_key = (*_encode_host_selection_key(job), best_fit_host_selection, admission_key, scratch_source_size)

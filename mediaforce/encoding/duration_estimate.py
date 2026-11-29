@@ -48,6 +48,9 @@ class EncodeDurationEstimate:
     host_sample_size: int
     confidence: str
 
+    def fits_before(self, deadline: datetime, now: datetime) -> bool:
+        return self.total_seconds <= (deadline - now).total_seconds()
+
 
 def load_encode_duration_samples(connection: DBClient) -> tuple[EncodeDurationSample, ...]:
     cache_key = str(connection.engine.url.database or id(connection.engine))
@@ -227,10 +230,11 @@ def estimate_encode_job_duration(
     )
 
 
-def running_encode_finish(progress: dict[str, Any]) -> datetime | None:
+def running_encode_finish(progress: dict[str, Any], now: datetime) -> datetime | None:
     seconds = float_value(progress.get("eta_seconds"))
     measured = _parse_timestamp(progress.get("updated_at"))
-    return measured + timedelta(seconds=seconds) if measured is not None and seconds > 0 else None
+    finish = measured + timedelta(seconds=seconds) if measured is not None and seconds > 0 else None
+    return finish if finish is not None and finish > now else None
 
 
 def estimate_fits_before_schedule_close(
@@ -242,7 +246,7 @@ def estimate_fits_before_schedule_close(
     closes_at = parse_schedule_close_deadline(host.get("schedule_closes_at"))
     if closes_at is None:
         return True
-    return estimate.total_seconds <= max((closes_at - now.astimezone(UTC)).total_seconds(), 0.0)
+    return estimate.fits_before(closes_at, now.astimezone(UTC))
 
 
 def _estimate_confidence(sample_size: int) -> str:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import plistlib
-from datetime import datetime, timedelta, timezone
 import shutil
 import sqlite3
 import subprocess
@@ -28,8 +27,7 @@ class FakeServer:
 
     def __init__(self, update: deploy.AppUpdate) -> None:
         self.update = update
-        self.running = {"encode": 0, "sample": 0}
-        self.sample_seconds: int | None = None
+        self.running_encodes = 0
         self.failing_build: str | None = None
         self.answering_build: str | None = None
         self.launchctl: list[list[str]] = []
@@ -37,9 +35,8 @@ class FakeServer:
     def api(self, _base: str, route: str, *, post: bool = False) -> dict[str, Any]:
         _ = post
         if route.startswith("/api/dashboard?"):
-            return {"encode_queue": {"running_count": self.running["encode"]},
-                    "calibration_queue": {"sample": {"running_count": self.running["sample"],
-                        "running": [{"job_id": "sample", "progress": {"estimate": {"remaining_seconds_high": self.sample_seconds}}}] * self.running["sample"]},
+            return {"encode_queue": {"running_count": self.running_encodes},
+                    "calibration_queue": {"sample": {"running_count": 0, "running": []},
                         "full": {"running_count": 0, "running": []}}}
         build = deploy.bundle_build(self.update.app)
         if route == "/api/dashboard/scan-job" and build == self.failing_build:
@@ -115,38 +112,29 @@ def _work(update: deploy.AppUpdate) -> tuple[bool, bool, bool]:
 
 def test_update_holds_new_background_work_and_prepares_after_the_last_file(update: Update) -> None:
     app_update, server = update
-    server.running["encode"] = 1
+    server.running_encodes = 1
     deploy.prepare_update(app_update, "2")
     assert _phase(app_update) == "draining" and _work(app_update) == (True, False, True) and server.launchctl == []
     resumed = resume_encode_queue_action(connection_factory=lambda: open_db(app_update.config.paths.db_path),
                                          config=app_update.config, now_iso=lambda: "now")
     assert resumed["ok"] is False
-    server.running["encode"] = 0
+    server.running_encodes = 0
     deploy.prepare_update(app_update, "2")
     assert _phase(app_update) == "prepared" and server.launchctl[-1][0] == "disable"
 
 
-def test_update_keeps_the_original_running_files_across_polls_and_relaunch(update: Update) -> None:
+def test_running_episode_missing_from_the_dashboard_stays_protected_across_polls(update: Update) -> None:
     app_update, server = update
-    server.running["encode"] = 1
+    episode = {"job_id": "original", "job_kind": "shard", "prefix": "tv/show", "status": "running",
+               "manifest_path": "episode.json", "created_at": "now", "updated_at": "now"}
     with open_db(app_update.config.paths.db_path) as db:
-        save_encode_job(db, {"job_id": "movie", "prefix": "movies", "status": "running", "manifest_path": "movie.json",
-                             "created_at": "now", "updated_at": "now"})
+        save_encode_job(db, episode)
     deploy.prepare_update(app_update, "2")
-    with sqlite3.connect(app_update.config.paths.db_path) as db:
-        db.execute("UPDATE encode_jobs SET job_id = 'episode'")
-    deploy.prepare_update(deploy.AppUpdate(app_update.config_path, app_update.app, app_update.home), "2")
-    assert _intent(app_update)["original_encodes"] == ["movie"]
-
-
-def test_long_sample_leaves_time_to_compress_another_file(update: Update) -> None:
-    app_update, server = update
-    server.running["sample"] = 1
-    server.sample_seconds = 7200
-    before = datetime.now(timezone.utc)
+    with open_db(app_update.config.paths.db_path) as db:
+        save_encode_job(db, {**episode, "status": "completed"})
+        save_encode_job(db, {**episode, "job_id": "later"})
     deploy.prepare_update(app_update, "2")
-    assert datetime.fromisoformat(_intent(app_update)["sample_finishes"]["sample"]) >= before + timedelta(hours=2)
-    assert server.launchctl == []
+    assert _intent(app_update)["original_encodes"] == ["original"] and server.launchctl == []
 
 
 def test_publication_holding_its_lock_keeps_the_old_server_running(update: Update) -> None:
@@ -176,7 +164,7 @@ def test_encode_claimed_before_hold_is_not_interrupted(update: Update) -> None:
     save = deploy._write_intent
 
     def claim_before_hold(support: Path, intent: dict[str, Any]) -> None:
-        server.running["encode"] = 1
+        server.running_encodes = 1
         save(support, intent)
 
     with patch.object(deploy, "_write_intent", side_effect=claim_before_hold):

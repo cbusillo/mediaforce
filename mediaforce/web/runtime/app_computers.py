@@ -74,7 +74,7 @@ def computers_payload(
                 "opens_at": computer.get("schedule_next_opens_at"),
                 "week": _open_windows(computer, policy, *_this_week(observed_at)),
             },
-            "running": [_running(job) for job in computer.get("running_jobs") or []],
+            "running": [_running(job, observed_at) for job in computer.get("running_jobs") or []],
             "done": _done(own, observed_at),
             "hour_takes_seconds": estimate.total_seconds if estimate.host_sample_size else None,
             "recent": [_recent(file) for file in own[:RECENT_FILE_LIMIT]],
@@ -82,7 +82,8 @@ def computers_payload(
         })
     intent = read_update_intent(config.paths.db_path.parent)
     return {"observed_at": observed_at.isoformat(timespec="seconds"), "computers": rows,
-            "update_waiting_for": intent.get("original_encodes", []) if intent and intent.get("phase") == "draining" else None}
+            "update_wait": {"originals": intent.get("original_encodes", []), "other_work": intent.get("waiting", [])}
+            if intent and intent.get("phase") == "draining" else None}
 
 
 def _finished_files(connection: DBClient) -> list[_Finished]:
@@ -138,13 +139,13 @@ def _recent(file: _Finished) -> dict[str, Any]:
             "replaced": file.replaced}
 
 
-def _running(job: Mapping[str, Any]) -> dict[str, Any]:
+def _running(job: Mapping[str, Any], observed_at: datetime) -> dict[str, Any]:
     progress = object_dict(job.get("progress"))
     rel_path = str(progress.get("current_item_rel_path") or progress.get("rel_path") or "")
     identity = _file_identity(rel_path) if rel_path else {**season_identity(str(job["prefix"])), "episode": None}
     percent = progress.get("percent_complete")
     stage = STARTING_STATES.get(str(progress.get("progress_state") or "").lower(), "compressing")
-    finish = running_encode_finish(progress)
+    finish = running_encode_finish(progress, observed_at)
     return {
         "id": job["job_id"], "run": job.get("started_at"), **identity, "stage": stage,
         "progress": min(1.0, max(0.0, float_value(percent) / 100)) if percent is not None and stage == "compressing" else None,

@@ -708,17 +708,17 @@ def prepare_update(update: AppUpdate, build: str) -> None:
     uri = database_path.resolve().as_uri() + "?mode=rw"
     with closing(sqlite3.connect(uri, uri=True, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)) as database, database:
         database.execute("BEGIN IMMEDIATE")
-        if work.running:
-            if "original_encodes" not in intent:
-                intent["original_encodes"] = [row[0] for row in database.execute(
-                    "SELECT job_id FROM encode_jobs WHERE status = 'running'"
-                )]
-            intent["sample_finishes"] = _sample_finish_estimates(work.dashboard["calibration_queue"], _utc_now())
+        running_encodes = [row[0] for row in database.execute("SELECT job_id FROM encode_jobs WHERE status = 'running'")]
+        sample_finishes = _sample_finish_estimates(database, work.dashboard["calibration_queue"], _utc_now())
+        draining = bool(running_encodes or sample_finishes or work.running)
+        if draining:
+            intent.setdefault("original_encodes", running_encodes)
+            intent["sample_finishes"] = sample_finishes
         else:
             intent.pop("original_encodes", None)
             intent.pop("sample_finishes", None)
-        _write_intent(update.support, {**intent, "phase": "draining", "waiting": work.running})
-    if work.running:
+        _write_intent(update.support, {**intent, "phase": "draining", "waiting": work.other_work})
+    if draining:
         return
     pending_encode = None
     try:
@@ -930,6 +930,7 @@ class ControllerWork:
     dashboard: dict
     release: dict
     running: list[str]
+    other_work: list[str]
 
 
 def _observe_work(base_url: str, database: Path) -> ControllerWork:
@@ -939,23 +940,25 @@ def _observe_work(base_url: str, database: Path) -> ControllerWork:
     live_scans = work.get("running_scan_passes", int((dashboard.get("scan_job") or {}).get("status") == "running"))
     calibration = dashboard["calibration_queue"]
     found = (
-        (dashboard["encode_queue"]["running_count"], "files are compressing"),
-        (calibration["sample"]["running_count"] + calibration["full"]["running_count"], "samples are running"),
-        (max(counts["unfinished_scan_rows"], live_scans), "library checks are running"),
-        (counts["active_evidence"], "files are being measured"),
-        (_publishing(database), "files are being published"),
+        (dashboard["encode_queue"]["running_count"], "files are compressing", None),
+        (calibration["sample"]["running_count"] + calibration["full"]["running_count"], "samples are running", "samples"),
+        (max(counts["unfinished_scan_rows"], live_scans), "library checks are running", "library checks"),
+        (counts["active_evidence"], "files are being measured", "file measurements"),
+        (_publishing(database), "files are being published", "file publication"),
     )
-    return ControllerWork(dashboard, work, [f"{count} {words}" for count, words in found if count])
+    return ControllerWork(dashboard, work, [f"{count} {message}" for count, message, _ in found if count],
+                          [activity for count, _, activity in found if count and activity])
 
 
-def _sample_finish_estimates(queues: dict, now: datetime) -> dict[str, str]:
+
+def _sample_finish_estimates(database: sqlite3.Connection, queues: dict, now: datetime) -> dict[str, str]:
+    estimates = {job["job_id"]: ((job.get("progress") or {}).get("estimate") or {}).get("remaining_seconds_high")
+                 for lane in ("sample", "full") for job in queues[lane].get("running", [])}
     finishes = {}
-    for lane in ("sample", "full"):
-        for job in queues[lane].get("running", []):
-            estimate = (job.get("progress") or {}).get("estimate") or {}
-            seconds = estimate.get("remaining_seconds_high")
-            duration = seconds if isinstance(seconds, (float, int)) else UNKNOWN_FINISH_ALLOWANCE_SECONDS
-            finishes[job["job_id"]] = (now + timedelta(seconds=duration)).isoformat()
+    for (job_id,) in database.execute("SELECT job_id FROM calibration_jobs WHERE status IN ('starting', 'running')"):
+        seconds = estimates.get(job_id)
+        duration = seconds if isinstance(seconds, (float, int)) and seconds > 0 else UNKNOWN_FINISH_ALLOWANCE_SECONDS
+        finishes[job_id] = (now + timedelta(seconds=duration)).isoformat()
     return finishes
 
 

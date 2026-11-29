@@ -104,9 +104,10 @@ source builds leave both empty. The steps around Sparkle are in
 `mediaforce/ops/controller_deploy.py`, run by the app as
 `mediaforce-server service update reconcile|prepare|cancel|rollback`. Updates
 install automatically between files. While the original files or samples run, an idle computer can
-start a queued file whose estimated duration fits before their latest expected finish. A file with
-no finish estimate allows up to 15 minutes of estimated work. New files cannot extend this window.
-Computers shows which file is holding the update. An overrun finishes normally. A step that fails is tried again after 1, 2 and 5 minutes, then
+start a queued file whose estimated duration fits before their latest expected finish. When the finish time is unknown or has passed, a computer can start up to 15 minutes of estimated
+work. Only the original files and running samples set that limit. An admitted file that overruns its
+estimate finishes normally and can delay installation. Computers names the file and other work the
+update is waiting for. New samples, library checks, publication and cleanup wait from the start. A step that fails is tried again after 1, 2 and 5 minutes, then
 every 10, while the app runs; one still failing after an hour is told once in a
 notification, and Check for Updates… gives the same reason until a step
 succeeds. While `runtime/update-intent.json`

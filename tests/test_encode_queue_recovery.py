@@ -20545,18 +20545,38 @@ raise SystemExit(0)
             self.assertEqual(selected["host"]["key"], "tight")
 
     def test_update_admits_a_fitting_file_on_an_idle_computer_until_the_original_finishes(self) -> None:
+        self._assert_update_admission(sample=False, measured=web_app._now_iso())
+
+    def test_update_admits_short_files_when_the_previous_finish_estimate_has_passed(self) -> None:
+        self._assert_update_admission(sample=False, measured=(datetime.now(UTC) - timedelta(hours=4)).isoformat())
+
+    def test_update_admits_short_files_while_a_sample_is_running(self) -> None:
+        self._assert_update_admission(sample=True, measured=web_app._now_iso())
+
+    def _assert_update_admission(self, *, sample: bool, measured: str) -> None:
         worker = self._encode_host_row("idle", schedule_closes_at=None)
         slow = {**self._encode_host_row("slow", schedule_closes_at=None), "active_encode_count": 1, "running_jobs": [
-            {"job_id": "movie", "progress": {"eta_seconds": 7200, "updated_at": web_app._now_iso()}}
+            {"job_id": "movie", "progress": {"eta_seconds": 7200, "updated_at": measured}}
         ]}
         with open_db(self.config.paths.db_path) as connection:
             for job, seconds in (("movie", 20000), ("too-long", 30000), ("episode", 600)):
+                if sample and job == "movie":
+                    continue
                 manifest = f"{job}.json"
                 self._write_manifest(manifest, [self._estimate_manifest_item(seconds)])
                 self._save_job(connection, job_id=job, manifest_name=manifest, host=slow if job == "movie" else {},
                                status="running" if job == "movie" else "queued", attempt_count=0, bypass_schedule=True)
             connection.commit()
-            controller_deploy._write_intent(self.config.paths.db_path.parent, {"phase": "draining", "original_encodes": ["movie"]})
+            intent: dict[str, Any] = {"phase": "draining", "original_encodes": [] if sample else ["movie"]}
+            if sample:
+                save_calibration_job(connection, {"job_id": "sample", "prefix": "tv/show", "status": "running", "lane": "sample",
+                                                  "action": "baseline", "host": slow, "created_at": measured, "updated_at": measured})
+                connection.commit()
+                queues = {"sample": {"running": [{"job_id": "sample", "progress": {"estimate": {"remaining_seconds_high": 7200}}}]},
+                          "full": {"running": []}}
+                with closing(sqlite3.connect(self.config.paths.db_path)) as db:
+                    intent["sample_finishes"] = controller_deploy._sample_finish_estimates(db, queues, datetime.now(UTC))
+            controller_deploy._write_intent(self.config.paths.db_path.parent, intent)
             deps = web_app._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[worker, slow])
             deps.load_config = Mock(return_value=self.config)
@@ -20569,7 +20589,8 @@ raise SystemExit(0)
                 chosen = load_encode_job(connection, "episode")
                 assert chosen is not None and chosen["job_id"] == "episode" and chosen["host"]["key"] == "idle"
                 assert chosen["schedule_close_deadline_at"] is None
-                connection.execute(update(encode_jobs).where(encode_jobs.c.job_id == "movie").values(status="completed"))
+                jobs, original = (calibration_jobs, "sample") if sample else (encode_jobs, "movie")
+                connection.execute(update(jobs).where(jobs.c.job_id == original).values(status="completed"))
                 self._save_job(connection, job_id="another", manifest_name="episode.json", host={},
                                status="queued", attempt_count=0)
                 connection.commit()
