@@ -320,7 +320,6 @@ def probe_animation(
             )
         return result.stdout
 
-    budget = _picture_budget(item, path, ffprobe, lambda command: run(command, timeout=3600))
     cadence = analyze_cadence(
         path,
         video_stream=video_stream,
@@ -351,6 +350,7 @@ def probe_animation(
         cadence_decision=decision if evidence else None,
         cadence_source_fingerprint=item["source_fingerprint"],
     )
+    budget = _picture_budget(item, path, ffprobe, lambda command: run(command, timeout=3600))
     scratch = Path("/tmp") / f"mediaforce-animation-{uuid.uuid4().hex}"
     check = AnimationCheck(run, "ffmpeg" if command_runner else ffmpeg_binary(), ffprobe, scratch, video, filters, budget)
     run(["mkdir", "-m", "700", str(scratch)])
