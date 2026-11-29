@@ -10,6 +10,7 @@ struct ItemPage: View {
     var namePage: (String) -> Void = { _ in }
     // The file in the player; one named when the page opens plays first.
     @State var selected: ItemFacts.File.ID?
+    @State private var requestedOriginal: ItemFacts.File.ID?
     @State private var facts: ItemFacts?
     @State private var work: SampleFacts?
     @State private var show: TVShowsFacts.Show?
@@ -122,11 +123,14 @@ struct ItemPage: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 if let file = facts.selectedFile(selected) {
-                                    FilePlayer(file: file, model: model) {
-                                        Task { await act(.putOriginalBack, file) }
+                                    if file.opensPlayerAutomatically || requestedOriginal == file.id {
+                                        FilePlayer(file: file, model: model) {
+                                            Task { await act(.putOriginalBack, file) }
+                                        }
+                                        .id("\(file.id) \(file.stage) \(file.bytes) \(file.originalBackup)")
+                                    } else {
+                                        Button("Play original") { requestedOriginal = file.id }
                                     }
-                                    // A file that is published, put back or loses its backup plays again from the start.
-                                    .id("\(file.id) \(file.stage) \(file.bytes) \(file.originalBackup)")
                                     if file.keptReason != nil && file.canCompressAsIs == true {
                                         Button(Words.compressAsIs) { Task { await act(.compressAsIs, file) } }
                                     }

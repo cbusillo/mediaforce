@@ -316,7 +316,9 @@ extension Words {
         case "goal_too_small": "The size goal is too small for this sample."
         case "size_under_target", "size_over_target", "size_unverified": "The sample came out the wrong size."
         case "no_access": "Mediaforce couldn't open the source files."
-        case "missing_clips": "Its comparison clips are gone."
+        case "sample_budget_unusable": "These settings leave no usable video size for a comparison. Review the size and sound settings before making another sample."
+        case "no_quality_safe_candidate": "None of the samples kept enough picture detail. Check that the original plays correctly."
+        case "missing_clips": "Mediaforce couldn’t make a playable comparison. Check the original or the size goal before trying again."
         case "restarted": "It was interrupted by a restart."
         case "stopped": "It was stopped."
         case "containment_unproven":
@@ -1384,6 +1386,7 @@ extension Words {
         case "restart_stopped":
             "Mediaforce restarted while \(computer) was compressing it and can't tell whether that work ended. Check \(computer)."
         case "restart_stopped_last_attempt": "Mediaforce restarted during its last try."
+        case "no_quality_safe_candidate": "Mediaforce couldn’t verify its picture. Check the original, then retry this file."
         case "quality_floor_size_conflict": "To look right it needs more space than its size goal."
         case "final_size_target_miss": "The compressed copy didn't come out at its size goal."
         case "containment_unproven":
@@ -1414,6 +1417,7 @@ extension Words {
         case "size_held": "Much smaller than its sample"
         case "stopped": "Stopped"
         case "restart_stopped", "restart_stopped_last_attempt": "Stopped by a restart"
+        case "no_quality_safe_candidate": "Check the original"
         case "quality_floor_size_conflict": "Needs more than its size goal"
         case "final_size_target_miss": "Missed its size goal"
         case "containment_unproven": "On hold until a computer is checked"

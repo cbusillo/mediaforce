@@ -71,13 +71,13 @@ from mediaforce.encoding.remote_cleanup import RemoteHostUnreachableError, confi
     end_remote_output_writers
 from mediaforce.encoding.dispatch_coordination import STANDALONE_CLI_ENCODE_ORIGINS, locked_encode_dispatch as _locked_encode_dispatch
 from mediaforce.encoding.helpers import resolve_item_staging_path
-from mediaforce.encoding.plain_failure import FINAL_SIZE_MISS_RE, QUALITY_FLOOR_CONFLICT_RE, \
+from mediaforce.encoding.plain_failure import FINAL_SIZE_MISS_RE, QUALITY_FLOOR_CONFLICT_RE, no_reachable_quality_setting, \
     QUALITY_SAFE_BRACKET_MISS_RE, final_size_miss_sentence
 from mediaforce.encoding.streams import StreamPlanIdentityError
 from mediaforce.tuning.av1_cold_start import AV1ColdStartContractError
 from mediaforce.tuning.content_intent_observations import ContentIntentObservationConflictError
 from mediaforce.tuning.quality_observations import QualityObservationConflictError
-from mediaforce.tuning.target_size_search import QUALITY_SAFE_BRACKET_MISS_REASON, FinalSizeMissError, \
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE, QUALITY_SAFE_BRACKET_MISS_REASON, FinalSizeMissError, \
     TargetSizeSearchError
 from mediaforce.tuning.compression_intent import (
     CompressionEvidenceKind,
@@ -1804,6 +1804,7 @@ def aggregate_encode_parent_job(
 _UNFINISHED_REASON_LABELS = {
     "retrying": "trying again soon",
     "stopped": "stopped",
+    NO_QUALITY_SAFE_CANDIDATE: "its picture could not be verified",
     "quality_floor_size_conflict": "waiting for your OK to use more space",
     "size_exception_declined": "kept as the original, your choice",
     "final_size_target_miss": "didn't pass the final size check",
@@ -1925,6 +1926,8 @@ def _attention_child_reason(child: Mapping[str, Any]) -> str:
         return analysis_kind
     error = str(child.get("error") or "")
     # Children recorded before these failures had their own kinds still carry the original message.
+    if no_reachable_quality_setting(error):
+        return NO_QUALITY_SAFE_CANDIDATE
     if QUALITY_FLOOR_CONFLICT_RE.search(error):
         return "quality_floor_size_conflict"
     if FINAL_SIZE_MISS_RE.search(error):
@@ -5657,6 +5660,8 @@ def _classify_encode_failure(exc: Exception, job: dict[str, Any]) -> str:
         return "storage_io"
     if is_database_busy_failure(message):
         return "controller_database_busy"
+    if isinstance(exc, TargetSizeSearchError) and exc.trace.get("selection_reason") == NO_QUALITY_SAFE_CANDIDATE:
+        return "unknown"
     if isinstance(exc, CERTAIN_ENCODE_FAILURES) or _encode_failure_has_measured_evidence(str(exc)):
         return "deterministic"
     if _encode_failure_is_ssh_transport(message, host_payload):

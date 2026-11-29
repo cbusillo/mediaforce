@@ -7,11 +7,13 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.type_defs import object_dict, object_list
 from mediaforce.encoding.encode_queue import list_child_encode_jobs, load_encode_job
-from mediaforce.encoding.plain_failure import plain_failure_summary
+from mediaforce.encoding.plain_failure import no_reachable_quality_setting, plain_failure_summary
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND
 from mediaforce.tuning.calibration_jobs import load_latest_job, load_latest_jobs_for_prefixes
 from mediaforce.tuning.quality_risk import build_quality_risk_contract
-from mediaforce.web.runtime.encode_runtime import OWNER_CHILD_STATUSES, unfinished_child_reason
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
+from mediaforce.web.runtime.encode_runtime import OWNER_CHILD_STATUSES, size_exception_question, unfinished_child_reason
+from mediaforce.web.runtime.folder_state import failed_sample_comparison
 from mediaforce.web.runtime.folder_actions import quality_risk_blocks_production
 from mediaforce.library.content_kinds import look_group
 from mediaforce.web.runtime.folder_tuning_advice import review_gate
@@ -74,6 +76,8 @@ FailureKind = RecordedStopReason | Literal[
     "arithmetic_infeasible",
     "bound_exhausted",
     "quality_conflict",
+    "no_quality_safe_candidate",
+    "sample_budget_unusable",
     "missing_clips",
     "restarted",
     "no_access",
@@ -161,6 +165,7 @@ class PageStateFacts:
     # The approval governing this folder, from the nearest folder holding one.
     approval: EffectiveApproval | None = None
     approval_review_blocked: bool = False
+    failed_comparison_ready: bool = False
     sample_wait: SampleWait | None = None
     # The staged-file summary, when the caller read one.
     staged_integrity: Mapping[str, Any] | None = None
@@ -176,6 +181,8 @@ class PageStateSources:
 
 def decide_page_state(facts: PageStateFacts) -> PageState:
     state = _decide_page_state(facts)
+    if state.primary_action == "choose_size" and state.recovery_kind == "season" and not _review_availability(facts.calibration, None)[0]:
+        state = replace(state, primary_action="review_files")
     needs_you = _needs_you(state, facts)
     state = replace(state, needs_you=needs_you, primary_action=(
         "review_files" if state.key == "making_season" and needs_you else state.primary_action))
@@ -209,7 +216,8 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
 
     if lane == "processing":
         return PageState("making_season", "active", source_job=_source_job(encode_job, "encode"))
-    if lane == "attention" and not _sample_answers_stop(sample_job, encode_job):
+    if lane == "attention" and (_file_needs_its_own_review(facts.encode_children or [encode_job])
+                                or not _sample_answers_stop(sample_job, encode_job)):
         failure = _encode_failure(encode_job, facts.encode_children)
         return PageState(
             "needs_help",
@@ -241,6 +249,15 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
         return PageState("needs_help", "attention", recovery_kind="files", primary_action="review_files")
     if sample_status in SAMPLE_FAILED_STATUSES:
         failure = sample_failure(sample_job)
+        if failure in SIZE_GOAL_FAILURES and not facts.failed_comparison_ready:
+            trace = object_dict(object_dict(sample_job.get("result")).get("target_size_trace"))
+            impossible_goal = failure == "arithmetic_infeasible" or trace.get("selection_reason") in {
+                "target_lower_bound_exceeds_source_relative_cap", "source_relative_cap_consumed_by_non_video_budget",
+                "quality_safe_candidates_exceed_source_cap",
+            }
+            return PageState("needs_help", "attention", recovery_kind="test", primary_action="make_sample",
+                             failure="sample_budget_unusable" if impossible_goal else "missing_clips",
+                             source_job=_source_job(sample_job, "sample"))
         return PageState(
             "needs_help",
             "attention",
@@ -410,6 +427,7 @@ def _facts(
             else ()
         ),
         sample_job=sample_job if _is_sample_job(sample_job) else None,
+        failed_comparison_ready=bool(failed_sample_comparison(sample_job or {}, config.paths.review_dir)),
         calibration=calibration,
         approval=approval,
         sample_wait=wait,
@@ -485,6 +503,11 @@ def _sample_time(job: Mapping[str, Any]) -> datetime | None:
     if str(job.get("status") or "") in SAMPLE_RUNNING_STATUSES | SAMPLE_WAITING_STATUSES:
         return _timestamp(job.get("created_at"))
     return _timestamp(job.get("finished_at") or job.get("updated_at") or job.get("created_at"))
+
+
+def _file_needs_its_own_review(runs: Sequence[Mapping[str, Any]]) -> bool:
+    return any(no_reachable_quality_setting(str(run.get("error") or "")) or size_exception_question(run)
+               for run in runs if run.get("status") in OWNER_CHILD_STATUSES)
 
 
 def _sample_answers_stop(sample_job: Mapping[str, Any], encode_job: Mapping[str, Any]) -> bool:
@@ -594,7 +617,7 @@ def sample_failure(job: Mapping[str, Any]) -> FailureKind:
 
 def _stopped_season_action(failure: FailureKind, children: Sequence[Mapping[str, Any]]) -> PageAction:
     if failure in SIZE_GOAL_FAILURES:
-        return "choose_size"
+        return "review_files" if any(map(size_exception_question, children)) else "choose_size"
     if failure == CONTAINMENT_UNPROVEN_FAILURE_KIND and not _season_retry_would_remake_a_file(children):
         return "check_computer"
     return "retry_encode"
@@ -616,6 +639,8 @@ def _encode_failure(job: Mapping[str, Any], children: Sequence[Mapping[str, Any]
         return "containment_unproven"
     recorded = {unfinished_child_reason(run)[0] for run in runs if run.get("status") in OWNER_CHILD_STATUSES}
     error = str(job.get("error") or "")
+    if no_reachable_quality_setting(error):
+        return NO_QUALITY_SAFE_CANDIDATE
     if any(reason in error for reason in _ENCODE_QUALITY_FLOOR_REASONS):
         return "quality_conflict"
     for reason in _RECORDED_STOP_REASONS:
@@ -628,6 +653,10 @@ def _failure_from_error(error: Any) -> FailureKind:
     normalized = str(error or "").strip().lower()
     if not normalized:
         return "unexplained"
+    if NO_QUALITY_SAFE_CANDIDATE in normalized:
+        return NO_QUALITY_SAFE_CANDIDATE
+    if "couldn’t make a playable comparison" in normalized:
+        return "missing_clips"
     if "restart" in normalized or "interrupted" in normalized:
         return "restarted"
     if "permission" in normalized or "denied" in normalized:

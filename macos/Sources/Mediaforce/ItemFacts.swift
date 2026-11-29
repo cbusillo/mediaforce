@@ -71,6 +71,8 @@ struct ItemFacts: Decodable, Sendable {
             return (.original, nil)
         }
 
+        var opensPlayerAutomatically: Bool { waitReason?.code != "no_quality_safe_candidate" || playerSides.comparedWith != nil }
+
         var compressed: Bool { stage == "published" }
         /// Held because Mediaforce couldn't confirm its last run ended; only the Director can release it.
         var unconfirmedStop: WaitReason? {

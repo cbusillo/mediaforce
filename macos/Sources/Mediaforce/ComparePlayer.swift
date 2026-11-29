@@ -33,8 +33,12 @@ struct ComparePlayer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ComparePicture(players: players, layout: layout, names: clipNames, gettingReady: gettingReady,
-                           couldNotPlay: couldNotPlay, view: $view)
+            if players.failed {
+                Text(couldNotPlay).foregroundStyle(.secondary)
+            } else {
+                ComparePicture(players: players, layout: layout, names: clipNames, gettingReady: gettingReady,
+                               couldNotPlay: couldNotPlay, view: $view)
+            }
             HStack(spacing: 10) {
                 Button(players.playing ? Words.pause : Words.play, systemImage: players.playing ? "pause.fill" : "play.fill") {
                     players.toggle()
@@ -146,7 +150,7 @@ struct ComparePlayer: View {
             case .clips(let clips):
                 ForEach(clips.indices, id: \.self) { index in
                     Button(Words.momentTime(clips[index].atSeconds)) {
-                        if index == clip { players.seek(to: 0) } else { clip = index; load(clips[index]) }
+                        if index == clip && !players.failed { players.seek(to: 0) } else { clip = index; load(clips[index]) }
                     }
                     .buttonStyle(.bordered)
                     .tint(index == clip ? .accentColor : nil)
