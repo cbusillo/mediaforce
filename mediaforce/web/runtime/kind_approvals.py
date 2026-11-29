@@ -25,23 +25,23 @@ from sqlalchemy import select
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_readonly_db
-from mediaforce.core.db_tables import encode_jobs, library_items, staged_artifacts, item_events
+from mediaforce.core.db_tables import encode_jobs, library_items, library_item_evidence_state, staged_artifacts, item_events
 from mediaforce.library.calculation_reuse import LibraryCalculations, reuse_library_calculation
 from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, load_active_encode_jobs_for_prefix, load_queue_state
 from mediaforce.core.type_defs import object_dict
-from mediaforce.library.animation_probe import CARTOON_TARGET_MB
+from mediaforce.library.animation_probe import ANIMATION_PROBE, CARTOON_TARGET_MB
 from mediaforce.ops.runtime_install import update_hold_reason
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.motion_keep_state import library_item_ids_kept_original
 from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, derive_item_workflow_state
-from mediaforce.library.content_kinds import look_group, season_grouping, season_kind_report
-from mediaforce.tuning.calibration_jobs import load_latest_job, load_latest_sample_job, load_latest_jobs_for_prefixes
+from mediaforce.library.content_kinds import current_animation_title, look_group, season_grouping, season_kind_report
+from mediaforce.tuning.calibration_jobs import load_latest_sample_job, load_latest_jobs_for_prefixes
 from mediaforce.tuning.size_goals import tallest_picture
 from mediaforce.web.runtime.app_samples import sample_moments
 from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
 from mediaforce.web.runtime.production_approval import KEEP_FULL_HEIGHT_FIELD, EffectiveApproval, LoadCalibrationState, \
     SampleWait, approval_prefixes, cached_calibration_loader, effective_production_approval, holds_approval, production_approval_contract, \
-    offered_library_types, production_calibration, sample_allows_kind, sample_kept_full_height, season_prefix_of
+    offered_library_types, production_calibration, sample_allows_kind, sample_finished_before, sample_kept_full_height, season_prefix_of
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.web.runtime.page_state import SAMPLE_FAILED_STATUSES, SAMPLE_RUNNING_STATUSES, SAMPLE_WAITING_STATUSES
 from mediaforce.web.runtime.production_holds import approval_identity
@@ -276,18 +276,39 @@ class KindAwareLoader:
         if calibration is None:
             return None
         approval = EffectiveApproval(season, calibration, production_approval_contract(calibration), kind=kind)
-        has_folder = any(load(config, prefix) is not None for prefix in approval_prefixes(rel_path))
-        if kind == CARTOON and contents and season in contents.failed_seasons:
+        drafts = [prefix for prefix in approval_prefixes(rel_path) if load(config, prefix) is not None]
+        if drafts and (len(drafts) != 1 or not approval.current or approval.contract is None):
             return None
-        if has_folder or (kind == CARTOON and contents is None and config.paths.db_path.exists()):
-            if has_folder and (not approval.current or not config.paths.db_path.exists()):
+        if not config.paths.db_path.exists():
+            return None if drafts else approval
+        accepted_sample = object_dict(load(config, drafts[0])).get("accepted_sample_job_id") if drafts else None
+        if drafts and drafts != [season]:
+            if not accepted_sample:
                 return None
             with open_readonly_db(config.paths.db_path) as connection:
-                job = load_latest_sample_job(connection, season) if kind == CARTOON else load_latest_job(connection, season)
-            if (kind == CARTOON and job and job.get("status") in SAMPLE_FAILED_STATUSES
-                    or not sample_allows_kind(config, rel_path, load, job, calibration.get("kind_approved_at"))):
+                parent_job = load_latest_sample_job(connection, drafts[0])
+            if parent_job and parent_job.get("job_id") != accepted_sample:
                 return None
-        return approval
+        if contents and season not in contents.title_samples:
+            return approval if accepted_sample or not drafts else None
+        with open_readonly_db(config.paths.db_path) as connection:
+            job = contents.title_samples.get(season) if contents else load_latest_sample_job(connection, season)
+            if job is None:
+                return approval if accepted_sample or not drafts else None
+            if accepted_sample and job.get("job_id") == accepted_sample and job.get("status") in {"completed", "pending_review"}:
+                return approval
+            if sample_finished_before(job, calibration.get("kind_approved_at")):
+                return approval
+            title = current_animation_title(connection, season, config.library_type_map)
+            if title is None or title.look != kind:
+                return None
+            sorted_at = connection.scalar(select(library_item_evidence_state.c.updated_at).where(
+                library_item_evidence_state.c.library_item_id == title.item_id,
+                library_item_evidence_state.c.evidence_kind == ANIMATION_PROBE,
+                library_item_evidence_state.c.work_source_fingerprint == title.catalog_source,
+                library_item_evidence_state.c.work_status == "completed",
+            ))
+        return approval if sample_finished_before(job, sorted_at) else None
 
 
 KIND_QUEUE_WAITS_CODE = "kind_queue_waits"
@@ -645,6 +666,7 @@ class _KindContents:
     report: dict[str, Any]
     samples: dict[str, dict[str, Any]]
     kinds_by_season: dict[str, str]
+    title_samples: dict[str, dict[str, Any]]
     failed_seasons: set[str]
     kind_approvals: dict[str, dict[str, Any] | None]
     load_calibration: LoadCalibrationState
@@ -705,7 +727,8 @@ def _kind_contents(connection: DBClient, config: MediaforceConfig, load_calibrat
             newest[str(kind)] = job
     measured_kinds = {row["season"]: row["kind"] for row in report["seasons"]}
     measured_kinds.update(kinds_by_season)
-    return _KindContents(episodes, approvals_by_show, report, {**fallback, **newest}, measured_kinds, failed,
+    return _KindContents(episodes, approvals_by_show, report, {**fallback, **newest}, measured_kinds,
+                         {job["prefix"]: job for job in samples}, failed,
                          {kind: load_kind_approval(config, kind) for kind in APPROVABLE_KINDS}, load_calibration_state)
 
 

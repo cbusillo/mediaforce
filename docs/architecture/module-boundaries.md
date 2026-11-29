@@ -162,9 +162,8 @@ app.
   - `folder_state.py`
   - `folder_actions.py`
   - `kind_approvals.py`
-    - one approval per kind of content (live action; cartoons are decided show
-      by show), copied from a current folder approval with a size per 45
-      minutes, its 4K choice (`POST /api/app/kinds/{kind}/picture`), and the
+    - one approval per kind of content (live action or cartoons), copied from a
+      current folder approval with a size per 45 minutes, its 4K choice (`POST /api/app/kinds/{kind}/picture`), and the
       calibration loader that lets the approval resolver find it; a darker or
       bright live action approval saved before #1385 is carried over to live
       action once at startup, darker first
@@ -215,11 +214,11 @@ app.
       owner asked for (`tuning/size_goals.py`), so a sample is never left
       without one
   - `production_approval.py`
-    - the one rule for which sample approval governs a file: the nearest folder
-      holding an approval (the file, then its season, show and library); when
-      no folder on that path holds any saved sample, the approval for the
-      season's or movie title's kind of content, if the Director approved one;
-      under a kind's approval, 4K comes down to the library's tallest picture
+    - resolves folder approvals and [replacement files](../development/developer-guide.md#looks-and-samples) for every production caller. A
+      current look covers an unapproved season or movie sample that finished
+      before approval or before the title was sorted into the look. A newer
+      sample and a saved sample at another scope keep their review.
+      Under a kind's approval, 4K comes down to the library's tallest picture
       unless the Director chose to keep it, which changes the approval's
       contract
     - a production action runs under the nearest saved sample at or above its

@@ -17,7 +17,7 @@ from mediaforce.library.content_kinds import look_group
 from mediaforce.web.runtime.folder_tuning_advice import review_gate
 from mediaforce.web.runtime.job_runtime import retryable_saved_sample_job, sample_target_size_failure
 from mediaforce.web.runtime.production_approval import EffectiveApproval, LoadCalibrationState, \
-    SampleWait, cached_calibration_loader, effective_production_approval, holds_approval, offered_library_types, sample_wait, \
+    SampleWait, cached_calibration_loader, effective_production_approval, offered_library_types, sample_wait, \
     season_prefix_of
 
 PageStateKey = Literal[
@@ -176,7 +176,9 @@ class PageStateSources:
 
 def decide_page_state(facts: PageStateFacts) -> PageState:
     state = _decide_page_state(facts)
-    state = replace(state, needs_you=_needs_you(state, facts))
+    needs_you = _needs_you(state, facts)
+    state = replace(state, needs_you=needs_you, primary_action=(
+        "review_files" if state.key == "making_season" and needs_you else state.primary_action))
     approval = facts.approval
     if approval is None:
         return state
@@ -395,8 +397,7 @@ def _facts(
             # A season in a library not set to compress follows no look; it says so instead of offering a sample.
             wait = (sample_wait(config, prefix, load_calibration) if look_group(library_types, prefix) == prefix
                     else SampleWait(measurement_reasons=("measurement_library_disabled",)))
-        elif (approval.kind is not None and approval.current and calibration is not None
-              and not holds_approval(calibration)):
+        elif approval.kind is not None and approval.current and approval.contract is not None:
             wait = SampleWait(kind=approval.kind)
     return PageStateFacts(
         prefix=prefix,

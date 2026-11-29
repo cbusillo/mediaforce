@@ -150,8 +150,11 @@ look with the looks: live action and cartoons across TV and movies. VR & 3D has 
 approved line offers Bring down to the library's tallest picture or Keep 4K.
 Cartoons starts at 150 MB per 45 minutes. Its size picker saves the choice for
 all cartoons. A matching, passing sample can set the look, with Futurama
-preferred. A failed sample stays on its season, where a size change applies
-to that season. Existing season approvals continue to govern their files.
+preferred. A season or movie follows its shared look when its unapproved sample
+finished before the look was approved or before the title was sorted into it.
+A later sample keeps its own review.
+A folder with its own approval keeps that decision. During compression,
+Needs you lists file decisions that can be acted on.
 Library itself opens the combined overview; its Browse all opens Media, every
 library in one list.
 
