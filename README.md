@@ -24,8 +24,10 @@ some shows need more, and your results will vary.
 - **Rollback copies.** Each replaced original moves to a Cleanup folder.
   Nothing is deleted until you approve it on the Space saved page. If a season is marked
   for a redo, its backups stay out of cleanup. On the season page, **Stop this season**
-  cancels its queued episodes and lets running episodes finish. After the cartoon look is
-  approved, **Redo at the cartoon look** uses the kept originals. Each current episode
+  cancels its queued episodes and lets running episodes finish. Before the redo starts,
+  **Cancel redo** releases the original backups for cleanup in Space saved and keeps the
+  published episodes. If the season measures as live action, the cartoon redo cannot start.
+  After the cartoon look is approved, **Redo at the cartoon look** uses the kept originals. Each current episode
   stays in the library until its replacement passes its checks. If an original or its
   saved settings cannot be found, restore them and retry, or choose **Keep current episode**.
 - **Needs you.** Only real judgment calls reach you: a sample to watch, a

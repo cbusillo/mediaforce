@@ -2004,6 +2004,24 @@ def test_redo_waits_for_group_approval_then_plans_from_the_archived_episode(tmp_
     assert resolve_item_quality_source_path(config, item, host={"media_access": "stream"}) == backup
 
 
+def test_pending_cartoon_redo_cannot_queue_after_the_season_measures_as_live_action(tmp_path: Path) -> None:
+    from mediaforce.core.db_tables import season_redos
+    from mediaforce.web.runtime.app_item import item_payload
+
+    config = _config(tmp_path)
+    item_id = _insert_episode(config)
+    assert approve_kind(config, "cartoon", SEASON, _approved_on(config, EPISODE, size_mb=150), approved_at="now")["ok"]
+    with open_db(config.paths.db_path) as connection:
+        connection.execute(season_redos.insert().values(prefix=SEASON, state="stopped"))
+        connection.execute(series_metadata.insert().values(series_prefix=SEASON.rsplit("/", 1)[0], tmdb_genres_json='["Animation"]', updated_at="now"))
+        _save_probe(connection, SEASON, 80)
+    result, manifests = _queue(config, SEASON, _loader({}, {}), only_library_item_ids=[item_id], season_redo=True)
+    assert not result["ok"] and not manifests
+    page = item_payload(config, SEASON, sound=lambda _: None)
+    assert page and page["season_redo"]["start_blocker"] == result["message"]
+    assert page["season_redo"]["state"] == "stopped"
+
+
 def test_stopping_one_season_leaves_running_episodes_and_other_seasons_alone(tmp_path: Path) -> None:
     from mediaforce.core.db_tables import season_redos
     from mediaforce.web.runtime.season_redo import stop_redo_season
