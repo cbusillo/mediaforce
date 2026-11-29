@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 UPDATE_INTENT_NAME = "update-intent.json"
+UNKNOWN_FINISH_ALLOWANCE_SECONDS = 15 * 60
 # The live service. A proof build names its own label and port in its Info.plist so it can never address this one.
 SERVICE_LABEL = "com.mediaforce.web"
 SERVER_PORT = 8777

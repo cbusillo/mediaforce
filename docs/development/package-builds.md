@@ -103,15 +103,15 @@ A build checks for updates only when its Info.plist names a feed
 source builds leave both empty. The steps around Sparkle are in
 `mediaforce/ops/controller_deploy.py`, run by the app as
 `mediaforce-server service update reconcile|prepare|cancel|rollback`. Updates
-install automatically between files: at once when nothing runs, otherwise after
-draining files that finish within 15 minutes. An update that has waited an hour
-for that starts draining anyway; `runtime/update-waiting.json` notes when it
-began waiting until the intent record takes over. Draining never cuts off a
-running file. A step that fails is tried again after 1, 2 and 5 minutes, then
+install automatically between files. While the original files or samples run, an idle computer can
+start a queued file whose estimated duration fits before their latest expected finish. When the finish time is unknown or has passed, a computer can start up to 15 minutes of estimated
+work. Only the original files and running samples set that limit. An admitted file that overruns its
+estimate finishes normally and can delay installation. Computers names the file and other work the
+update is waiting for. New samples, library checks, publication and cleanup wait from the start. A step that fails is tried again after 1, 2 and 5 minutes, then
 every 10, while the app runs; one still failing after an hour is told once in a
 notification, and Check for Updates… gives the same reason until a step
 succeeds. While `runtime/update-intent.json`
-exists beside the database, it holds new work and cleanup; pauses a person set
+exists beside the database, it holds cleanup and, after draining, all new work; pauses a person set
 are never changed. A failed new build rolls back on its own; a stuck update is
 recovered by running `reconcile` or `rollback` from either the installed app or
 the stage's saved copy.

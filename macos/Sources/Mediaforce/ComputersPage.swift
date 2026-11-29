@@ -155,6 +155,9 @@ struct ComputersPage: View {
                 let wide = width >= ComputerRow.wideWidth
                 VStack(alignment: .leading, spacing: 0) {
                     if store.failed { ComputerFactsStale(lastHeard: store.lastHeard) }
+                    if let wait = machines.updateWait {
+                        Text(Words.updateWait(machines, wait: wait)).foregroundStyle(.secondary).padding(.vertical, 8)
+                    }
                     if wide { ComputerRow.header }
                     ForEach(facts.computers) { computer in
                         Divider()
@@ -859,6 +862,21 @@ extension Words {
         let hours = minutes / 60
         if hours == 0 { return "\(minutes) min" }
         return minutes % 60 == 0 ? "\(hours) h" : "\(hours) h \(minutes % 60) min"
+    }
+
+    static func updateWait(_ facts: ComputersFacts, wait: ComputersFacts.UpdateWait) -> String {
+        let running = facts.computers.flatMap { machine in machine.running.map { (machine, $0) } }
+        let originalFiles = running.filter { wait.originals.contains($0.1.job ?? "") }
+        let waiting = originalFiles.isEmpty && wait.otherWork.isEmpty ? running : originalFiles
+        guard let (machine, file) = waiting.max(by: {
+            ($0.1.finishesAt.flatMap(ActivityFacts.date) ?? .distantFuture) < ($1.1.finishesAt.flatMap(ActivityFacts.date) ?? .distantFuture)
+        }) else {
+            return wait.otherWork.isEmpty ? "Waiting to update after the current work finishes."
+                : "Waiting to update after Mediaforce finishes \(wait.otherWork.formatted(.list(type: .and)))."
+        }
+        let estimate = file.finishesAt.flatMap(ActivityFacts.date).map { ", around \(moment($0, now: facts.now))" } ?? ""
+        let message = "Waiting to update after \(fileTitle(file)) finishes on \(machine.name ?? machine.key)\(estimate)."
+        return wait.otherWork.isEmpty ? message : message + " Also waiting for \(wait.otherWork.formatted(.list(type: .and)))."
     }
 
     /// A file as a person names it: the show, season and episode, or the movie.

@@ -7,9 +7,8 @@ import UserNotifications
 
 /// Mediaforce updates itself between files, with no click (Director decision,
 /// https://github.com/cbusillo/mediaforce/issues/1314#issuecomment-6841277256). Sparkle checks on its schedule but may
-/// download only a build the bundled server has prepared: at once when nothing runs, otherwise after running files that
-/// finish soon, or after an hour of waiting for that. Nothing else waits because an update exists. Each launch lets the
-/// server start and check the new build, or go back to the saved one on its own. Sparkle checks hourly; Check for
+/// download only a build the bundled server has prepared between files. Each launch lets the server start and check
+/// the new build, or go back to the saved one on its own. Sparkle checks hourly; Check for
 /// Updates… runs that same background check now and then says plainly what it found. A server step that fails is tried again on a backoff while the app
 /// runs; one that keeps failing for an hour is told once, and Check for Updates… gives the same reason.
 @MainActor

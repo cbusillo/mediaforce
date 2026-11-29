@@ -30,7 +30,7 @@ from mediaforce.ops.login_item import (
     _require_success, _run_command, _verify_signed_bundle, disable_login_item, render_login_item_plist,
 )
 from mediaforce.ops.runtime_install import (
-    SERVICE_LABEL, UPDATE_INTENT_NAME, bundle_build, bundle_service, read_update_intent, register_runtime_roots,
+    SERVICE_LABEL, UNKNOWN_FINISH_ALLOWANCE_SECONDS, UPDATE_INTENT_NAME, bundle_build, bundle_service, read_update_intent, register_runtime_roots,
     require_own_support, require_private_credentials, retain_deploy_stage, retained_deploy_stage, runtime_activity, saved_service_config,
 )
 from mediaforce.web.runtime.controller_storage_recovery import READY_FRESHNESS_SECONDS
@@ -47,12 +47,6 @@ UPDATE_FAILED_NAME = "failed-update-builds.json"
 # The update record's phase while a release is installed over the saved service: it holds new work, publication and
 # cleanup until the new server passed its checks, and lets only the release's own server start.
 INSTALLING = "installing"
-# An update drains running files only when every one is expected to finish within this, or once it has waited
-# DRAIN_CAP_SECONDS for that moment; draining never cuts a running file off.
-DRAIN_START_SECONDS = 15 * 60
-DRAIN_CAP_SECONDS = 60 * 60
-# When an update first waited for that moment, kept beside the intent record until the record takes over.
-UPDATE_WAITING_NAME = "update-waiting.json"
 
 
 def _api(base_url: str, route: str) -> dict:
@@ -629,14 +623,6 @@ def _is_present(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
 
-# The bundled app's update: the same staged transaction, run around Sparkle's automatic installer (Director decision,
-# https://github.com/cbusillo/mediaforce/issues/1314#issuecomment-6841277256). Sparkle may download only a prepared
-# build; Mediaforce prepares at once when nothing runs, or drains files that finish soon, or that have kept it waiting an
-# hour (https://github.com/cbusillo/mediaforce/issues/1476). The intent record beside the database is the hold while it
-# exists, across quit, replacement and reboot. Phases: draining -> saving -> prepared -> (Sparkle installs) -> starting -> done; a candidate that fails its
-# checks rolls back on its own: failed -> rolling-back -> restoring -> done.
-
-
 class UpdateRefused(RuntimeError):
     pass
 
@@ -699,10 +685,6 @@ def run_update_step(step: str, app: Path, build: str | None) -> int:
 
 
 def prepare_update(update: AppUpdate, build: str) -> None:
-    """Get ready to install `build` when the time is right: at once when nothing runs; otherwise, once every running
-    file is expected to finish within DRAIN_START_SECONDS or the update has waited DRAIN_CAP_SECONDS for that, stop
-    starting new ones and wait for those. Then save the old app, launch item and database and stop the server. Phase
-    "prepared" lets Sparkle install exactly `build`."""
     saved = update.paths.plist.read_bytes()
     if Path(plistlib.loads(saved)["ProgramArguments"][0]) != update.paths.program:
         raise UpdateRefused("Open the app that runs the installed service before updating.")
@@ -719,19 +701,25 @@ def prepare_update(update: AppUpdate, build: str) -> None:
     # A newer build reuses the same transaction: the saved old pair and the stopped server are just as right for it.
     intent: dict[str, Any] = {**(existing or {"from": bundle_build(update.app), "app": str(update.app)}), "database": str(update.config.paths.db_path.resolve()), "to": build}
     if intent.get("phase") == "prepared":
-        _save_intent(update, intent)
+        _write_intent(update.support, intent)
         return
     database_path = update.config.paths.db_path
     work = _observe_work(update.base_url, database_path)
-    if work.running:
-        if intent.get("phase") == "draining" or _waited_too_long(update, intent) or _finishing_soon(update, work.dashboard):
-            _save_intent(update, {**intent, "phase": "draining", "waiting": work.running})
-        return
     uri = database_path.resolve().as_uri() + "?mode=rw"
     with closing(sqlite3.connect(uri, uri=True, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)) as database, database:
         database.execute("BEGIN IMMEDIATE")
-        if existing is None:
-            _write_intent(update.support, {**intent, "phase": "draining", "waiting": []})
+        running_encodes = [row[0] for row in database.execute("SELECT job_id FROM encode_jobs WHERE status = 'running'")]
+        sample_finishes = _sample_finish_estimates(database, work.dashboard["calibration_queue"], _utc_now())
+        draining = bool(running_encodes or sample_finishes or work.running)
+        if draining:
+            intent.setdefault("original_encodes", running_encodes)
+            intent["sample_finishes"] = sample_finishes
+        else:
+            intent.pop("original_encodes", None)
+            intent.pop("sample_finishes", None)
+        _write_intent(update.support, {**intent, "phase": "draining", "waiting": work.other_work})
+    if draining:
+        return
     pending_encode = None
     try:
         work = _observe_work(update.base_url, database_path)
@@ -743,7 +731,7 @@ def prepare_update(update: AppUpdate, build: str) -> None:
             back_out_update(update)
     stage = update.support / "deployments" / f"update-{intent['from']}-to-{build}-{_utc_now():%Y%m%dT%H%M%S%fZ}"
     intent.update(phase="saving", stage=str(stage), pending_encode=pending_encode, waiting=[])
-    _save_intent(update, intent)
+    _write_intent(update.support, intent)
     try:
         stage.mkdir(parents=True)
         _atomic_write(stage / "launch-item.before.plist", saved)
@@ -761,7 +749,7 @@ def prepare_update(update: AppUpdate, build: str) -> None:
             backup_database(config.paths.db_path, stage / "before.sqlite")
         retain_deploy_stage(update.support, stage)
         intent["phase"] = "prepared"
-        _save_intent(update, intent)
+        _write_intent(update.support, intent)
     except Exception as cause:
         try:
             back_out_update(update)
@@ -807,7 +795,7 @@ def back_out_update(update: AppUpdate, *, aborted_build: str | None = None) -> N
         raise UpdateRefused("the app was already replaced; finish or roll back the update instead")
     if intent["phase"] != "draining":
         intent["phase"] = "restoring"
-        _save_intent(update, intent)
+        _write_intent(update.support, intent)
         saved = Path(intent["stage"]) / "launch-item.before.plist"
         if saved.exists() and _listener_is_closed(update.port):
             _atomic_write(update.paths.plist, saved.read_bytes())
@@ -826,7 +814,7 @@ def _finish(update: AppUpdate, intent: dict) -> None:
         raise UpdateRefused("the saved service runs another copy of the app; move this app back to its saved place")
     restarting = intent["phase"] == "starting"
     intent["phase"] = "starting"
-    _save_intent(update, intent)
+    _write_intent(update.support, intent)
     try:
         _verify_signed_bundle(update.app)
         started_at = _utc_now()
@@ -841,7 +829,7 @@ def _finish(update: AppUpdate, intent: dict) -> None:
     except Exception as exc:
         disable_login_item(update.paths)
         intent.update(phase="failed", failure=str(exc))
-        _save_intent(update, intent)
+        _write_intent(update.support, intent)
         _record_failed_build(update.support, intent["to"])
         raise
     _end(update)
@@ -864,7 +852,7 @@ def rollback_update(update: AppUpdate) -> str | None:
                             "installing the same or a newer release with --stopped")
     # Every step below is repeatable from the saved pair; an interrupted rollback is run again, from either app copy.
     intent["phase"] = "rolling-back"
-    _save_intent(update, intent)
+    _write_intent(update.support, intent)
     disable_login_item(update.paths)
     wait_for_closed_listener(update.port)
     failed = stage / f"failed-{_utc_now():%Y%m%dT%H%M%S%fZ}"
@@ -888,7 +876,7 @@ def rollback_update(update: AppUpdate) -> str | None:
             shutil.move(installed, failed / installed.name)
         incoming_app.rename(installed)
     intent["phase"] = "restoring"
-    _save_intent(update, intent)
+    _write_intent(update.support, intent)
     _atomic_write(update.paths.plist, (stage / "launch-item.before.plist").read_bytes())
     start_saved_launch_item(update.paths.plist)
     wait_until_healthy(update.base_url, DEFAULT_STARTUP_TIMEOUT)
@@ -942,6 +930,7 @@ class ControllerWork:
     dashboard: dict
     release: dict
     running: list[str]
+    other_work: list[str]
 
 
 def _observe_work(base_url: str, database: Path) -> ControllerWork:
@@ -951,50 +940,26 @@ def _observe_work(base_url: str, database: Path) -> ControllerWork:
     live_scans = work.get("running_scan_passes", int((dashboard.get("scan_job") or {}).get("status") == "running"))
     calibration = dashboard["calibration_queue"]
     found = (
-        (dashboard["encode_queue"]["running_count"], "files are compressing"),
-        (calibration["sample"]["running_count"] + calibration["full"]["running_count"], "samples are running"),
-        (max(counts["unfinished_scan_rows"], live_scans), "library checks are running"),
-        (counts["active_evidence"], "files are being measured"),
-        (_publishing(database), "files are being published"),
+        (dashboard["encode_queue"]["running_count"], "files are compressing", None),
+        (calibration["sample"]["running_count"] + calibration["full"]["running_count"], "samples are running", "samples"),
+        (max(counts["unfinished_scan_rows"], live_scans), "library checks are running", "library checks"),
+        (counts["active_evidence"], "files are being measured", "file measurements"),
+        (_publishing(database), "files are being published", "file publication"),
     )
-    return ControllerWork(dashboard, work, [f"{count} {words}" for count, words in found if count])
+    return ControllerWork(dashboard, work, [f"{count} {message}" for count, message, _ in found if count],
+                          [activity for count, _, activity in found if count and activity])
 
 
-def _finishing_soon(update: AppUpdate, dashboard: dict) -> bool:
-    """Whether every running file is expected to finish within DRAIN_START_SECONDS, from the app's own estimates. Work
-    without an estimate is never cut short: draining waits until one says it is nearly done."""
-    for lane in ("sample", "full"):
-        queue = dashboard["calibration_queue"][lane]
-        jobs = queue.get("running", [])
-        if len(jobs) < queue["running_count"]:
-            return False
-        for job in jobs:
-            estimate = (job.get("progress") or {}).get("estimate") or {}
-            remaining = estimate.get("remaining_seconds_high")
-            if remaining is None or remaining > DRAIN_START_SECONDS:
-                return False
-    activity = _api(update.base_url, "/api/app/activity")
-    deadline = _utc_now() + timedelta(seconds=DRAIN_START_SECONDS)
-    finishes = [running.get("finishes_at") for computer in activity["computers"] for running in computer["running"]]
-    return len(finishes) >= dashboard["encode_queue"]["running_count"] and all(
-        finish and datetime.fromisoformat(finish) <= deadline for finish in finishes
-    )
 
-
-def _waited_too_long(update: AppUpdate, intent: dict) -> bool:
-    """Whether this update has waited DRAIN_CAP_SECONDS for a moment when files finish soon. The first wait is noted
-    once and kept across calls and relaunches; a note left by another update starts a new wait."""
-    path = update.file(UPDATE_WAITING_NAME)
-    try:
-        note = json.loads(path.read_text())
-        if (note["from"], note["to"]) != (intent["from"], intent["to"]):
-            raise ValueError("another update")
-        since = datetime.fromisoformat(note["since"])
-    except (OSError, ValueError, KeyError, TypeError):
-        since = _utc_now()
-        _write_runtime(update.support, UPDATE_WAITING_NAME, {"from": intent["from"], "to": intent["to"],
-                                                              "since": since.isoformat()})
-    return _utc_now() - since >= timedelta(seconds=DRAIN_CAP_SECONDS)
+def _sample_finish_estimates(database: sqlite3.Connection, queues: dict, now: datetime) -> dict[str, str]:
+    estimates = {job["job_id"]: ((job.get("progress") or {}).get("estimate") or {}).get("remaining_seconds_high")
+                 for lane in ("sample", "full") for job in queues[lane].get("running", [])}
+    finishes = {}
+    for (job_id,) in database.execute("SELECT job_id FROM calibration_jobs WHERE status IN ('starting', 'running')"):
+        seconds = estimates.get(job_id)
+        duration = seconds if isinstance(seconds, (float, int)) and seconds > 0 else UNKNOWN_FINISH_ALLOWANCE_SECONDS
+        finishes[job_id] = (now + timedelta(seconds=duration)).isoformat()
+    return finishes
 
 
 def _publishing(database: Path) -> int:
@@ -1016,19 +981,9 @@ def _require_intent(update: AppUpdate) -> dict:
     return intent
 
 
-def _save_intent(update: AppUpdate, intent: dict) -> None:
-    """The intent record takes over from the waiting note."""
-    _write_intent(update.support, intent)
-    update.file(UPDATE_WAITING_NAME).unlink(missing_ok=True)
-
-
 def _write_intent(support: Path, intent: dict) -> None:
-    _write_runtime(support, UPDATE_INTENT_NAME, intent)
-
-
-def _write_runtime(support: Path, name: str, value: dict) -> None:
     (support / "runtime").mkdir(parents=True, exist_ok=True)
-    _atomic_write(support / "runtime" / name, json.dumps(value, indent=2).encode())
+    _atomic_write(support / "runtime" / UPDATE_INTENT_NAME, json.dumps(intent, indent=2).encode())
 
 
 def _failed(update: AppUpdate) -> list[str]:
