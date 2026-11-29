@@ -14,8 +14,8 @@ reserve on every configured storage volume involved in the operation.
 - Recheck immediately before dispatch and before every promotion because other
   work can consume capacity after queue admission.
 - Add the persisted requirements of already-running encode jobs before admitting
-  another job on the same measured volume. Sub-threshold shards cannot each
-  claim the same free bytes independently.
+  another job on the same measured volume. Jobs of any size can run together
+  when their combined requirements and operating headroom fit.
 - Defer a promotion that must copy bytes across volumes while another runnable
   encode job is active, so that copy cannot consume bytes the active work has
   already reserved. Same-volume promotion is a rename that needs no free bytes,
@@ -39,7 +39,6 @@ reserve on every configured storage volume involved in the operation.
 [media.free_space_reserve]
 operating_headroom_gib = 16
 staged_output_overhead_percent = 10
-large_job_gib = 16
 ```
 
 The staged-output reserve uses the approved stream-budget target when one is
@@ -47,8 +46,7 @@ available and adds `staged_output_overhead_percent` for normal size variance. It
 falls back to the configured source-relative cap, then the full source size,
 rather than guessing optimistically. Cross-volume source archiving reserves the
 full source as the rollback copy; same-volume moves are renames and require no
-second copy. A job at or above `large_job_gib` serializes with existing running
-encode work using the current persisted queue state. Capacity probes are reused
+second copy. Capacity probes are reused
 within one scheduler pass, including best-fit retries and running-job reserve
 reconstruction. A probe that timed out is reused the same way, so one pass
 waits on an unreachable worker once rather than once per file.

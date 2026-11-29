@@ -21921,12 +21921,12 @@ raise SystemExit(0)
         self.assertEqual(shard_b["status"], "running")
         self.assertEqual(parent["status"], "running")
 
-    def test_process_encode_queue_once_aggregates_active_reserves(self) -> None:
+    def test_queue_rechecks_space_for_a_second_computer_while_a_large_job_runs(self) -> None:
         gib = 1024 ** 3
         staging_root = self.root / "shared-reserve" / "staging"
         source_root = self.root / "shared-reserve" / "source"
         manifests = []
-        for index in (1, 2):
+        for index, size_gib in enumerate((20, 10), start=1):
             manifests.append(
                 self._write_manifest(
                     f"manifest-reserve-{index}.json",
@@ -21934,7 +21934,7 @@ raise SystemExit(0)
                         "source_path": str(source_root / f"episode-{index}.mkv"),
                         "staging_path": str(staging_root / f"episode-{index}.mkv"),
                         "rel_path": f"tv/show/episode-{index}.mkv",
-                        "source_size_bytes": 10 * gib,
+                        "source_size_bytes": size_gib * gib,
                         "resolved_policy": {"video": {"max_encoded_percent": 80}},
                     }],
                 )
@@ -21946,12 +21946,17 @@ raise SystemExit(0)
         deps.load_config = Mock(return_value=reserve_config)
         deps.dispatch_encode_job = Mock()
         deps.active_encode_process_controllers = Mock(return_value=[])
-        deps.host_runtime_rows = Mock(return_value=[self._encode_host_row("local", schedule_closes_at=None)])
+        first_host, second_host = (self._encode_host_row(key, schedule_closes_at=None) for key in ("first", "second"))
+        deps.host_runtime_rows = Mock(return_value=[first_host, second_host])
+        free_bytes = 40 * gib
+        running_volume_offline = False
         probe_calls: list[Path] = []
 
         def volume_probe(path: Path) -> VolumeCapacity:
             probe_calls.append(path)
-            return VolumeCapacity("shared", path, 30 * gib)
+            if running_volume_offline and path == source_root / "episode-1.mkv":
+                raise OSError("storage offline")
+            return VolumeCapacity("shared", path, free_bytes)
 
         def reserve_preflight(
                 config: MediaforceConfig,
@@ -21983,8 +21988,8 @@ raise SystemExit(0)
         with patch(
                 "mediaforce.web.runtime.encode_runtime.select_encode_host",
                 side_effect=[
-                    ({"key": "local", "label": "Local", "mode": "local"}, None),
-                    ({"key": "local", "label": "Local", "mode": "local"}, None),
+                    (first_host, None),
+                    (second_host, None),
                 ],
         ):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -21996,6 +22001,26 @@ raise SystemExit(0)
         assert waiting_job is not None
         self.assertIn("already reserved by active work", str(waiting_job["waiting_reason"]))
         self.assertEqual(probe_calls.count(staging_root), 1)
+
+        free_bytes = 2 * 1024 * gib
+        with patch("mediaforce.web.runtime.encode_runtime.select_encode_host", return_value=(second_host, None)):
+            running_volume_offline = True
+            encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
+            deps.dispatch_encode_job.assert_called_once()
+            with open_db(self.config.paths.db_path) as connection:
+                waiting_job = load_encode_job(connection, "reserve-job-2")
+            assert waiting_job is not None
+            self.assertIn("storage offline", waiting_job["waiting_reason"])
+            running_volume_offline = False
+            encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
+
+        self.assertEqual([call.kwargs["job_id"] for call in deps.dispatch_encode_job.mock_calls],
+                         ["reserve-job-1", "reserve-job-2"])
+        with open_db(self.config.paths.db_path) as connection:
+            for index, host in enumerate((first_host, second_host), start=1):
+                job = load_encode_job(connection, f"reserve-job-{index}")
+                assert job is not None
+                self.assertEqual((job["status"], job["host"]["key"]), ("running", host["key"]))
 
     def test_process_encode_queue_once_continues_after_dispatch_failure(self) -> None:
         deps = web_app._encode_queue_runtime_deps()
@@ -22718,7 +22743,6 @@ raise SystemExit(0)
     def test_unfinished_breakdown_separates_waits_that_need_the_owner(self) -> None:
         waits = [
             "Waiting for free-space reserve on /Volumes/Media: needs 40 GB free, 12 GB available.",
-            encode_runtime.LARGE_COMPRESSION_RESERVE_WAITING_REASON,
             "Waiting for a measurable free-space reserve: cannot measure /Volumes/Media. Mount or repair it.",
             "Waiting for complete free-space reserve inputs. Rebuild the production plan or rescan the folder.",
             "Controller storage: Unexpected volume at /Volumes/Media. Reconnect storage in Finder or with Set up computer; "
@@ -22739,8 +22763,8 @@ raise SystemExit(0)
                 ("storage to reconnect", 2, True),
                 ("needs its plan rebuilt", 1, True),
                 ("storage to mount or repair", 1, True),
-                ("waiting for free space", 2, False),
                 ("Encode host is warming up.", 1, False),
+                ("waiting for free space", 1, False),
             ],
         )
 
@@ -30736,7 +30760,6 @@ raise SystemExit(0)
                 "free_space_reserve": {
                     "operating_headroom_gib": 0.001,
                     "staged_output_overhead_percent": 10,
-                    "large_job_gib": 16,
                 },
             },
             "remote_hosts": [],
