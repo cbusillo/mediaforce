@@ -613,16 +613,23 @@ def _run_evidence_command(config: MediaforceConfig, args: argparse.Namespace) ->
     action = str(args.evidence_action)
     try:
         if action == "register-original":
-            from mediaforce.library.original_registration import build_original_preview
+            from mediaforce.library.original_registration import build_original_preview, original_problem_reason
 
             overrides = {}
             for value in args.codec_override:
-                item, reason = value.split("=", 1)
-                if int(item) in overrides:
+                try:
+                    identifier, reason = value.split("=", 1)
+                    item = int(identifier)
+                except ValueError as error:
+                    raise ValueError("Give each format exception as a file number followed by = and its reason") from error
+                if item in overrides:
                     raise ValueError("Name each item's exception once")
-                overrides[int(item)] = reason
-            summary = build_original_preview(config, args.items, assertion=args.assertion,
-                overrides=overrides)
+                overrides[item] = reason
+            try:
+                summary = build_original_preview(config, args.items, assertion=args.assertion, overrides=overrides)
+            except Exception as error:
+                print(f"Evidence command blocked: {original_problem_reason(error)}")
+                return 2
         elif action == "restore-source":
             with open_db(config.paths.db_path) as connection:
                 stats = restore_published_source_evidence(connection, apply=True)

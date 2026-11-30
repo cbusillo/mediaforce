@@ -1633,3 +1633,48 @@ def test_library_reuse_observes_native_confirmation_and_original_move(originals:
         else:
             connection.execute(source_transitions.update().where(source_transitions.c.operation_id == "move").values(outcome="committed"))
         assert report() == initial
+
+
+def test_unexpected_catalog_error_stays_out_of_preview_and_saved_failure(
+        originals: tuple[MediaforceConfig, int, Path], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from mediaforce.core.db_tables import item_events
+
+    config, item, _path = originals
+    preview = registration.build_original_preview(config, [item], assertion="Independent acquisition")
+    _confirm(preview)
+    diagnostic = "invalid literal for int() in private file details"
+
+    def fail_check(*_args: Any) -> bool:
+        raise ValueError(diagnostic)
+
+    with monkeypatch.context() as broken:
+        broken.setattr("mediaforce.library.original_registration._matches_scanned_identity", fail_check)
+        reason = registration.list_original_previews(config)[0]["problems"][0]["reason"]
+        assert reason == registration.OriginalProblem.CHECK_FAILED.value
+        assert diagnostic not in reason
+        registration.queue_original_approval(config, preview["preview_id"], preview["manifest_hash"])
+
+    assert diagnostic in caplog.text
+    with open_db(config.paths.db_path) as connection:
+        event = connection.execute(select(item_events).where(item_events.c.event_type == "original_confirmation_failed")).mappings().one()
+        details = json.loads(event["details_json"])
+        assert details["reason"] == reason
+        details["reason"] = diagnostic
+        connection.execute(update(item_events).where(item_events.c.id == event["id"]).values(details_json=json.dumps(details)))
+    assert registration.list_original_previews(config)[0]["problems"][0]["reason"] == reason
+
+
+def test_failed_worker_diagnostic_stays_out_of_original_preview(originals: tuple[MediaforceConfig, int, Path]) -> None:
+    from mediaforce.core.db_tables import library_item_evidence_state
+
+    config, item, _path = originals
+    preview = registration.build_original_preview(config, [item], assertion="Independent acquisition")
+    _confirm(preview)
+    assert registration.queue_original_approval(config, preview["preview_id"], preview["manifest_hash"])
+    diagnostic = "cannot decode private probe output"
+    with open_db(config.paths.db_path) as connection:
+        connection.execute(update(library_item_evidence_state).where(library_item_evidence_state.c.library_item_id == item).values(
+            work_status="failed", last_error=diagnostic))
+    problem, = registration.list_original_previews(config)[0]["problems"]
+    assert problem["item_id"] == item and problem["reason"]
+    assert diagnostic not in problem["reason"]

@@ -166,7 +166,9 @@ recovery and one-off runs; `uv run mediaforce --help` lists every command.
   original itself. A format exception names its item, for example
   `--codec-override '123=Independently acquired AV1 download'`. Approval files
   live under the app's `mediaforce/mac-app/original-approvals`; back them up
-  with the database. Agents do not write confirmations or delete originals.
+  with the database. Needs you explains known original-file problems. When a
+  check fails unexpectedly, the technical details go to the log. Agents do
+  not write confirmations or delete originals.
 - `report`, `content-kinds`, `quality-memory`, `target-defaults`,
   `target-production-evidence`, `staged-integrity SCOPE [--details]`:
   read-only reports.
