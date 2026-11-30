@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
-from test_web_route_security import _json_request, _route_endpoint
+from test_web_route_security import _get_response, _json_request, _route_endpoint
 from test_page_state import _review_ready
 from sqlalchemy import create_engine, select
 from test_content_kinds import _admit_historical_original, _fingerprint, _item as _content_item, _save_probe
@@ -1618,7 +1618,7 @@ def test_library_reads_reuse_the_main_windows_calculations_and_the_next_read_see
         app = web_app.create_app(config.paths.config_path)
 
     def read(path: str) -> dict[str, Any]:
-        response = _route_endpoint(app, path, "GET")()
+        response = _get_response(app, path)
         assert response.status_code == 200
         return json.loads(response.body)
 

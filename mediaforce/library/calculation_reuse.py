@@ -1,4 +1,3 @@
-import threading
 from hashlib import sha256
 from pickle import dumps
 from sqlite3 import Connection as SQLiteConnection
@@ -17,7 +16,6 @@ from mediaforce.core.db import DBClient
 
 class LibraryCalculations:
     def __init__(self) -> None:
-        self._lock = threading.RLock()
         self._saved: dict[str, tuple[object, Any]] = {}
         self._reads: dict[str, tuple[object, bytes]] = {}
 
@@ -43,33 +41,31 @@ class LibraryCalculations:
             return tuple(_saved_input_digest(connection, select(query) if isinstance(query, Table) else query) for query in queries)
         revision = _database_revision(connection)
         tokens = _table_change_tokens(connection) if driver.in_transaction else {}
-        with self._lock:
-            digests = []
-            for source in queries:
-                if isinstance(source, Table) and source.name in tokens:
-                    digests.append((source.name, tokens[source.name]))
-                    continue
-                query = select(source) if isinstance(source, Table) else source
-                compiled = query.compile()
-                key = repr((str(compiled), compiled.params))
-                state = _tables_state(query, tokens) or revision
-                saved = self._reads.get(key)
-                if saved is None or saved[0] != state:
-                    saved = state, _saved_input_digest(connection, query)
-                    self._reads[key] = saved
-                digests.append(saved[1])
-            return tuple(digests)
+        digests = []
+        for source in queries:
+            if isinstance(source, Table) and source.name in tokens:
+                digests.append((source.name, tokens[source.name]))
+                continue
+            query = select(source) if isinstance(source, Table) else source
+            compiled = query.compile()
+            key = repr((str(compiled), compiled.params))
+            state = _tables_state(query, tokens) or revision
+            saved = self._reads.get(key)
+            if saved is None or saved[0] != state:
+                saved = state, _saved_input_digest(connection, query)
+                self._reads[key] = saved
+            digests.append(saved[1])
+        return tuple(digests)
 
     def reuse[T](
         self, name: str, inputs: object, calculate: Callable[[], T], copy_result: Callable[[T], T], still_current: Callable[[], bool]
     ) -> T:
-        with self._lock:
-            saved = self._saved.get(name)
-            if saved is None or saved[0] != inputs:
-                saved = (inputs, calculate())
-                if still_current():
-                    self._saved[name] = saved
-            return copy_result(saved[1])
+        saved = self._saved.get(name)
+        if saved is None or saved[0] != inputs:
+            saved = (inputs, calculate())
+            if still_current():
+                self._saved[name] = saved
+        return copy_result(saved[1])
 
 
 @dataclass(frozen=True, slots=True)
