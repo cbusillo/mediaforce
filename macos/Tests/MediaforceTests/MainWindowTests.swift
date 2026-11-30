@@ -5,15 +5,15 @@ import XCTest
 final class StubServer: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var respond: (@Sendable (URLRequest) throws -> HTTPURLResponse)?
     nonisolated(unsafe) static var body = Data("{}".utf8)
-    nonisolated(unsafe) static var holdNextKinds: (@Sendable (StubServer) -> Void)?
+    nonisolated(unsafe) static var heldRequest: (path: String, start: @Sendable (StubServer) -> Void)?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        if request.url?.path == "/api/app/kinds", let hold = Self.holdNextKinds {
-            Self.holdNextKinds = nil
-            hold(self)
+        if let held = Self.heldRequest, request.url?.path == held.path {
+            Self.heldRequest = nil
+            held.start(self)
             return
         }
         do {
@@ -31,6 +31,15 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    static func holdNext(_ path: String) -> AsyncStream<@Sendable (Data) -> Void> {
+        let (held, continuation) = AsyncStream<@Sendable (Data) -> Void>.makeStream()
+        heldRequest = (path, { request in
+            continuation.yield { body in request.finish(body: body) }
+            continuation.finish()
+        })
+        return held
     }
 
     override func stopLoading() {}
@@ -146,7 +155,7 @@ final class MediaforceClientActionTests: XCTestCase {
 
     override func tearDown() {
         StubServer.respond = nil
-        StubServer.holdNextKinds = nil
+        StubServer.heldRequest = nil
         super.tearDown()
     }
 
@@ -235,7 +244,7 @@ final class MainWindowModelTests: XCTestCase {
 
     override func tearDown() {
         StubServer.respond = nil
-        StubServer.holdNextKinds = nil
+        StubServer.heldRequest = nil
         StubServer.body = Data("{}".utf8)
         super.tearDown()
     }
@@ -311,12 +320,7 @@ final class MainWindowModelTests: XCTestCase {
         let older = Data("{\"kinds\": [], \"left_out\": [{\"season\": \"tv/Old/Season 1\", \"kind\": \"unmeasured\", \"waiting_bytes\": 1}]}".utf8)
         let newer = Data("{\"kinds\": [], \"left_out\": []}".utf8)
         let model = model { _ in (200, newer) }
-        let (held, continuation) = AsyncStream<@Sendable (Data) -> Void>.makeStream()
-        StubServer.holdNextKinds = { request in
-            let finish: @Sendable (Data) -> Void = { body in request.finish(body: body) }
-            continuation.yield(finish)
-            continuation.finish()
-        }
+        let held = StubServer.holdNext("/api/app/kinds")
         let first = Task { await model.refreshKinds() }
         for await finish in held {
             await model.refreshKinds(unlessLoading: true)
@@ -354,6 +358,33 @@ final class MainWindowModelTests: XCTestCase {
         XCTAssertEqual(model.connection, .slow)
         XCTAssertEqual(model.lastHeard, heard)
         XCTAssertNotNil(model.facts)
+    }
+
+    func testABusyLibraryReportsTheReasonAndRecoversOnTheNextCheck() async {
+        let model = model { _ in (503, Data()) }
+        await model.refresh()
+        XCTAssertEqual(model.connection, .slow)
+        XCTAssertEqual(model.problem?.kind, .readingLibrary)
+        StubServer.respond = { request in
+            StubServer.body = Data(MainWindowTests.facts.utf8)
+            return HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        }
+        await model.refresh()
+        XCTAssertEqual(model.connection, .reachable)
+        XCTAssertNil(model.problem)
+    }
+
+    func testALateWindowReplyCannotReplaceANewerRefresh() async {
+        let model = model { _ in (503, Data()) }
+        let held = StubServer.holdNext("/api/app/main-window")
+        let first = Task { await model.refresh() }
+        for await finish in held {
+            await model.refresh()
+            finish(Data(MainWindowTests.facts.utf8))
+        }
+        await first.value
+        XCTAssertEqual(model.connection, .slow)
+        XCTAssertNil(model.facts)
     }
 
     func testARefusedConnectionIsUnreachable() async {

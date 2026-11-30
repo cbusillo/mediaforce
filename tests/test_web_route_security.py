@@ -1,10 +1,12 @@
 import asyncio
 import json
 import unittest
+from inspect import iscoroutine
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
+from starlette.responses import Response
 from starlette.routing import Route
 
 from mediaforce.web.routes.folders import register_folder_routes
@@ -24,6 +26,11 @@ def _route_endpoint(app: FastAPI, path: str, method: str) -> Any:
         if isinstance(route, Route) and route.path == path and method.upper() in (route.methods or set()):
             return route.endpoint
     raise AssertionError(f"Route not found: {method.upper()} {path}")
+
+
+def _get_response(app: FastAPI, path: str) -> Response:
+    response = _route_endpoint(app, path, "GET")()
+    return asyncio.run(response) if iscoroutine(response) else response
 
 
 class WebRouteSecurityTests(unittest.TestCase):
