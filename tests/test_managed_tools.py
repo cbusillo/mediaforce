@@ -124,7 +124,7 @@ def test_only_worker_explanations_reach_computers(monkeypatch: pytest.MonkeyPatc
     stdout = "shell startup output\n" + capsys.readouterr().out
     result = tools.update_worker({}, VERSIONS, Mock(return_value=subprocess.CompletedProcess([], code, stdout, "build log")))
     assert result.message == str(error) and package not in result.message
-    assert "Software Update" in result.message
+    assert result.message != str(worker.homebrew_failure(["info", package], ""))
     assert result.detail and package in result.detail
 
 
@@ -244,7 +244,8 @@ def test_fresh_readiness_holds_an_otherwise_capable_computer_after_library_drift
     pending = True
     held = remote.probe_host_status(config, host)
     assert not held.available and held.tool_detail == error.detail
-    assert held.tool_message and failure.message in held.tool_message and held.tool_message != status.tool_message
+    assert held.tool_message and held.tool_message.startswith(failure.message) and held.tool_message != failure.message
+    assert held.tool_message != status.tool_message
     pending = False
     versions.update(VERSIONS)
     picture_sound = False

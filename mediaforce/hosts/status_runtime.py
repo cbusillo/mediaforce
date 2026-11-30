@@ -439,7 +439,7 @@ def _remote_host_status(
                     )
                     if using_current_tools:
                         message += " This computer can keep working with its current tools. Mediaforce will try again later."
-                    elif latest.detail:
+                    elif latest.failure_kind == "update_failed":
                         message += " Work on this computer will wait. Mediaforce will try again later."
                     status.tool_message = message
             elif issue:

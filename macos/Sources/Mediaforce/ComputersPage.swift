@@ -395,7 +395,7 @@ struct ComputerPage: View {
                 Text(message).fixedSize(horizontal: false, vertical: true)
             }
             if let detail = machine.host.toolDetail {
-                DisclosureGroup("Tool update details") {
+                DisclosureGroup(Words.toolUpdateDetails) {
                     Text(detail).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }
