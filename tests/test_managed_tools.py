@@ -220,15 +220,17 @@ def test_fresh_readiness_holds_an_otherwise_capable_computer_after_library_drift
     status = remote.probe_host_status(config, host)
     assert not status.available and status.can_update_tools
     assert status.detail and "libvmaf" in status.detail
-    failure = HostSetupResult(False, "Homebrew could not read the tool versions.", failure_kind="update_failed")
+    package = "libvmaf"
+    failure = HostSetupResult(False, worker.homebrew_failure(["info", package], ""), failure_kind="update_failed")
     monkeypatch.setattr(tools, "update_result", lambda *_: failure)
     failure.failure_kind = None
     assert not remote.probe_host_status(config, host).available
     failure.failure_kind = "update_failed"
     status = remote.probe_host_status(config, host)
     assert status.available and status.can_update_tools
-    assert not status.issues and status.tool_message and failure.message in status.tool_message
-    assert "try again" in status.tool_message
+    assert not status.issues and status.tool_message
+    assert package not in status.tool_message and "Homebrew" not in status.tool_message
+    assert status.tool_detail == failure.message
     pending = True
     assert not remote.probe_host_status(config, host).available
     pending = False

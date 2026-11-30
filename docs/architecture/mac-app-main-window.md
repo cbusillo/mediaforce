@@ -302,7 +302,9 @@ state, what needs the Director, and the fixes `/api/hosts?compact=1` offers
 (check again, start, set up with the account password, trust again), read again
 every 30 seconds while it is open. Both pages link to Settings › Computers for
 setup. A notification, the menu bar and Needs you open these pages, not
-Settings.
+Settings. When an update check fails and the current tools can still do the
+work, both pages say so and explain that Mediaforce will try again. Open
+**Tool update details** on the computer’s page to read the original error.
 
 Each running file on the Activity page and on a computer's row has a Stop. It
 asks first only when the file is at least half done, then reads "Stopping"

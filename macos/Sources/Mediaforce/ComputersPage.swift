@@ -6,6 +6,7 @@ enum HostsFacts {
     struct Host: Decodable, Sendable {
         let key: String
         let toolMessage: String?
+        let toolDetail: String?
         let connectionAdvice: String?
         let available: Bool
         let setupSupported: Bool
@@ -392,6 +393,11 @@ struct ComputerPage: View {
             }
             if let message = machine.host.toolMessage {
                 Text(message).fixedSize(horizontal: false, vertical: true)
+            }
+            if let detail = machine.host.toolDetail {
+                DisclosureGroup("Tool update details") {
+                    Text(detail).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if !machine.running.isEmpty {
                 ForEach(machine.running) { file in

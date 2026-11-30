@@ -86,6 +86,7 @@ class HostStatus:
     tool_message: str | None = None
     repair_video_tools: bool = False
     dark_wake: bool = False
+    tool_detail: str | None = None
 
     def hold_for_tool_update(self, message: str) -> None:
         self.available = False
