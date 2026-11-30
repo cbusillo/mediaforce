@@ -1,4 +1,8 @@
+import re
+from collections import defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Mapping
 
@@ -7,6 +11,7 @@ from sqlalchemy import and_, exists, literal, or_, select, true, union_all
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import library_items
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
+from mediaforce.library.movie_workflow import classify_movie_path, readable_media_stem
 
 ScopeDomain = Literal["tv", "movie", "other"]
 ScopeKind = Literal[
@@ -20,6 +25,67 @@ ScopeKind = Literal[
 ]
 ScopeMatch = Literal["exact_item", "descendants"]
 ScopeGroup = tuple[str, str, str, str]
+
+
+EPISODE_NUMBER = re.compile(r"s(\d+)e(\d+)", re.IGNORECASE)
+
+
+def media_file_name(rel_path: str, media_type: str) -> str:
+    path = PurePosixPath(rel_path)
+    stem = readable_media_stem(path.stem)
+    if media_type == "tv":
+        if episode := EPISODE_NUMBER.search(path.stem):
+            show = path.parts[1] if len(path.parts) > 2 else readable_media_stem(path.stem[:episode.start()])
+            return f"{show}, Season {int(episode[1])}, Episode {int(episode[2])}".lstrip(", ")
+        if len(path.parts) >= 3:
+            return ", ".join(part for part in (*path.parts[1:-1], stem) if part)
+    fallback = path.parent.name if len(path.parts) > 2 else "Untitled video"
+    if media_type != "movie" or len(path.parts) < 2:
+        return stem or fallback
+    movie = classify_movie_path(rel_path, root=path.parts[0])
+    return movie.display_name(stem) if movie else stem or fallback
+
+
+def distinct_media_names(paths: Iterable[str], media_type: str) -> dict[str, str]:
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for path in paths:
+        by_name[media_file_name(path, media_type)].append(path)
+    names = {}
+    for name, members in by_name.items():
+        if len(members) == 1:
+            names[members[0]] = name
+            continue
+        versions = {}
+        for path in members:
+            match = re.search(r"(?i)(?<![a-z0-9])(720p|1080[pi]|2160p|4k)(?![a-z0-9])", PurePosixPath(path).stem)
+            if match:
+                versions[path] = "4K" if match[1].lower() in {"2160p", "4k"} else match[1].lower()
+        if len(set(versions.values())) == len(members):
+            names.update({path: f"{name}, {version} copy" for path, version in versions.items()})
+            continue
+        for index, path in enumerate(sorted(members), 1):
+            names[path] = f"{name}, file {index}"
+    return names
+
+
+def catalog_file_names(connection: DBClient, library_types: Mapping[str, str]) -> Callable[[str], str]:
+    @cache
+    def sibling_names(prefix: str, domain: str) -> dict[str, str]:
+        scope = scope_descendant_filter(library_items.c.rel_path, prefix) if "/" in prefix else library_items.c.parent_dir == prefix
+        paths = connection.scalars(select(library_items.c.rel_path).where(LIBRARY_ITEM_PRESENT, scope))
+        return distinct_media_names(paths, domain)
+
+    def name(path: str) -> str:
+        root, _, member = path.partition("/")
+        domain = library_types.get(root, "other")
+        if domain in {"movie", "other"}:
+            prefix = f"{root}/{member.partition('/')[0]}" if "/" in member else root
+            labels = sibling_names(prefix, domain)
+            if path in labels:
+                return labels[path]
+        return media_file_name(path, domain)
+
+    return name
 
 
 def logical_library_rel_path(root: str, root_path: Path, item_path: Path) -> PurePosixPath:
@@ -130,7 +196,7 @@ def media_scope_from_prefix(
 
     if match == "exact_item":
         item_name = parts[-1] if parts else normalized
-        title = PurePosixPath(item_name).stem or item_name
+        title = (PurePosixPath(item_name).stem or item_name) if domain == "tv" else media_file_name(normalized, domain)
         subtitle = root_title if root else "Library"
         scope_label = "Title" if domain == "movie" and len(parts) == 2 else "File"
         kind = "movie_file" if domain == "movie" and len(parts) == 2 else "media_file"

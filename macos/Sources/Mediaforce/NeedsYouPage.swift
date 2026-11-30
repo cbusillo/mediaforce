@@ -230,7 +230,7 @@ extension NeedsYouItem {
             let open = NeedsYouAnswer(title: Words.showFile, action: .open(file.place))
             return NeedsYouItem(id: notice.id, title: file.show, bytes: details?.files.first?.bytes,
                                 picture: .posters([file.showPrefix]),
-                                asks: asks.isEmpty ? [NeedsYouAsk(line: "Review this file.", answers: [open])] : asks,
+                                asks: asks.isEmpty ? [NeedsYouAsk(line: notice.body, answers: [open])] : asks,
                                 opens: notice.opens)
         }
         if let title = facts.work.titlesNeedingYou.first(where: { notice.id == $0.noticeID }) {

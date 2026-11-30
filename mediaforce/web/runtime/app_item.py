@@ -22,14 +22,13 @@ from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
 from mediaforce.library.picture_damage import current_picture_check
-from mediaforce.library.media_scopes import MediaScope, resolve_media_scope
+from mediaforce.library.media_scopes import EPISODE_NUMBER, MediaScope, catalog_file_names, resolve_media_scope
 from mediaforce.library.replacement_state import replacement_requests, replacement_state
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.library.motion_holds import compressible_motion_files, queue_motion_holds
 from mediaforce.library.motion_keep_state import library_item_source_sql, title_is_kept
 from mediaforce.library.staged_validation import staged_validation_outcome
 from mediaforce.library.workflow_state import build_folder_workflow_state
-from mediaforce.web.runtime.media_names import EPISODE_NUMBER, distinct_media_names
 from mediaforce.web.runtime.app_window import season_identity
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.core.db_tables import season_redos
@@ -114,6 +113,8 @@ def item_payload(
         motion_choices = motion_holds.as_is | compressible_motion_files(connection, list(kept)).keys()
         removed = confirmed_originals_removed_item_ids(connection)
         lifecycle = scope_lifecycle_payload_from_decisions(scope.prefix, decisions, motion_holds)
+        file_name = catalog_file_names(connection, config.library_type_map)
+        names = {item.rel_path: file_name(item.rel_path) for item in items}
         sound_facts = sound(scope.prefix) if scope.domain == "tv" else None
     movie_decisions = {decision.item_id: decision for decision in decisions} if scope.domain == "movie" else {}
     can_compress = scope.root in config.source_root_map
@@ -124,7 +125,6 @@ def item_payload(
             slot = _replacement_slot(sibling.rel_path, scope.domain)
             if slot and sibling.state != "missing" and (movie is None or movie.production_included):
                 arrivals[slot] = max(arrivals.get(slot, ""), sources[sibling.item_id].discovered_at)
-    names = distinct_media_names((item.rel_path for item in items), scope.domain)
     files = []
     for item in items:
         episode = episodes.get(item.rel_path) or {}

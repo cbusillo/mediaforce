@@ -113,7 +113,7 @@ struct Attention: Equatable, Sendable {
         }
         let files = facts.work.filesNeedingYou.map { file in
             AttentionNotice(id: "file:\(file.prefix)", title: "\(file.show) needs you",
-                            body: Words.showFile, opens: file.place)
+                            body: Words.reviewFileNotice, opens: file.place)
         }
         let titles = facts.work.titlesNeedingYou.map { title in
             AttentionNotice(id: title.noticeID, title: "\(title.title) needs you",

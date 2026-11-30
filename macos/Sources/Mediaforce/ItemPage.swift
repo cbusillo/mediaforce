@@ -182,7 +182,7 @@ struct ItemPage: View {
                                 }
                                 if let file {
                                     DisclosureGroup("Original filename") {
-                                        Text(file.name).textSelection(.enabled)
+                                        Text(file.relPath).textSelection(.enabled)
                                     }
                                 }
                                 if facts.leaveAsIs != nil || facts.sound != nil || facts.stillAiring != nil {

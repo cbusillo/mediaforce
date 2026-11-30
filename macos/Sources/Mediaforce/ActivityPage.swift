@@ -109,7 +109,7 @@ struct ActivityPage: View {
                     Text("\(index + 1)").foregroundStyle(.tertiary).monospacedDigit().frame(width: 28, alignment: .trailing)
                     Button { open(.item(file.prefix)) } label: {
                         HStack(spacing: 10) {
-                            MediaPoster(titlePrefix: file.showPrefix, name: file.show, kind: file.mediaKind, posters: posters, width: 28)
+                            MediaPoster(titlePrefix: file.showPrefix, name: file.title, kind: file.mediaKind, posters: posters, width: 28)
                             Text(file.title).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
@@ -172,7 +172,7 @@ private struct ActivityTimeline: View {
                             let width = end.map { max(0, geometry.size.width * ($0 - start) - 2) } ?? 44
                             Button { open(.item(file.prefix)) } label: {
                                 HStack(spacing: 6) {
-                                    MediaPoster(titlePrefix: file.showPrefix, name: file.show, kind: file.mediaKind, posters: posters, width: 24)
+                                    MediaPoster(titlePrefix: file.showPrefix, name: file.title, kind: file.mediaKind, posters: posters, width: 24)
                                     Text(end == nil ? "?" : file.title).font(.caption).lineLimit(2)
                                     Spacer(minLength: 0)
                                 }

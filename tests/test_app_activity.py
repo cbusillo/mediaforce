@@ -13,6 +13,7 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import encode_jobs
 from mediaforce.encoding.duration_estimate import EncodeDurationSample
+from mediaforce.library.media_scopes import catalog_file_names
 from mediaforce.encoding.encode_queue import save_queue_state
 from mediaforce.web.runtime.app_activity import _running, _windows, activity_payload
 from mediaforce.web.runtime.encode_scheduler import encode_queue_schedule_profiles, schedule_policy_deps
@@ -60,16 +61,17 @@ def test_night_window_uses_real_hours_across_clock_change(tmp_path: Path) -> Non
     assert end.hour == 10
 
 
-def test_running_progress_keeps_unknown_finish_and_names_the_file() -> None:
+def test_running_progress_keeps_unknown_finish_and_names_the_file(connection: DBClient) -> None:
+    file_name = catalog_file_names(connection, {"tv": "tv"})
     job: dict[str, Any] = {"job_id": "a", "prefix": "tv/Show/Season 2", "progress": {
         "eta_seconds": None, "current_item_rel_path": "tv/Show/Season 2/Show.S02E03.mkv", "percent_complete": 4,
     }}
-    running = _running(job, NOW, {"tv": "tv"})
+    running = _running(job, NOW, file_name)
     assert running["finishes_at"] is None
     assert running["title"] == "Show, Season 2, Episode 3"
     assert running["progress"] == 0.04
     job["progress"]["eta_seconds"] = 600
-    assert datetime.fromisoformat(_running(job, NOW, {"tv": "tv"})["finishes_at"]) > NOW
+    assert datetime.fromisoformat(_running(job, NOW, file_name)["finishes_at"]) > NOW
 
 
 def test_forecast_preserves_jobs_without_changing_queue_and_honors_pause(connection: DBClient, tmp_path: Path) -> None:

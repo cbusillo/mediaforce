@@ -546,6 +546,7 @@ extension Words {
         if work.checksPaused { return checksPausedHeadline }
         return Attention.waitingOnYou(facts) > 0 ? waitingForYou : "Up to date"
     }
+    static let reviewFileNotice = "Review this file to choose what happens next."
     static let tryAgain = "Try Again"
     static let compareNoBackup = "No original backup is available to compare."
     static let compareUnanswered = "Mediaforce didn't answer, so the comparison can't play yet."
