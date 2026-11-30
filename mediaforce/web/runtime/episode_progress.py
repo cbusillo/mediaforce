@@ -47,6 +47,17 @@ _VALIDATION_DETAILS = {
 }
 
 
+_SHARED_WAIT_CODES = frozenset({
+    CONTROLLER_WORK_WINDOW_WAIT, CONTROLLER_WORK_WINDOW_DISABLED, "storage_reconnect", "storage_repair", "settings_block",
+})
+
+
+def needs_file_decision(progress: Mapping[str, Any]) -> bool:
+    if progress["stage"] == "needs_you" and (progress["wait_reason"] or {}).get("code") not in _SHARED_WAIT_CODES:
+        return True
+    return any(reason["code"] not in _SHARED_WAIT_CODES for reason in progress["additional_wait_reasons"])
+
+
 def load_season_episode_progress(
         connection: DBClient,
         item_states: Iterable[ItemWorkflowState],
@@ -241,7 +252,7 @@ def _episode(
         episode["stage"] = "needs_you"
         episode["detail"] = item.blocker
         # Its copy finished but is gone, or its library's settings leave it out of the work.
-        episode["wait_reason"] = {"code": "copy_missing" if item.status == "encoded" else "settings_block"}
+        episode["wait_reason"] = {"code": "copy_missing" if item.status == "encoded" else item.target_size_blocker or "settings_block"}
     return episode
 
 

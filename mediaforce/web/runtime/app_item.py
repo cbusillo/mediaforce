@@ -134,8 +134,6 @@ def item_payload(
         held_reason = "motion_pattern" if item.motion_held else None
         movie = movie_decisions.get(item.item_id)
         if movie is not None:
-            if wait_reason == {"code": "settings_block"} and movie.target_size_blocker is not None:
-                wait_reason = {"code": movie.target_size_blocker.code}
             if episode.get("stage") == "held" and not movie.production_included:
                 held_reason = f"movie_{movie.media_role}" if can_compress else "browse_only"
         request = requests.get(item.item_id)

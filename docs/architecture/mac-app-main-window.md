@@ -37,6 +37,9 @@ and keeps the last facts and their timestamp until a refresh succeeds.
   waiting movie or Other file by its exact path. The window uses the same file
   progress and motion choices as the item page. The Mac reads each title or folder once
   and selects the waiting file's answers and counts it once in Needs you and the Dock badge.
+  A shared wait for storage, the controller's schedule, or a library setting
+  stays on the item page without adding a question for every affected file.
+  A file with its own size blocker or unresolved hold still appears.
   A replacement already listed in `replacement_problems` keeps its own row.
 - `library`: per kind (`tv`, `movies`, `other`), counts of present files and
   `total_bytes`, plus `original_bytes`, the size still in original form.

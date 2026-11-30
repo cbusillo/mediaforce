@@ -5,11 +5,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from unittest.mock import patch
+
 import pytest
 from sqlalchemy import select, update
 from test_web_route_security import _json_request, _route_endpoint
 
-from mediaforce.core.config import load_config
+from mediaforce.core.config import MediaforceConfig, load_config
 from mediaforce.web.app import create_app
 from mediaforce.core.db import DBClient, open_db
 from mediaforce.core.db_tables import evidence_queue_state, encode_jobs, item_events, library_item_evidence_state, library_items, \
@@ -17,6 +19,7 @@ from mediaforce.core.db_tables import evidence_queue_state, encode_jobs, item_ev
 from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, save_queue_state
 from mediaforce.library.background_work import background_work_is_paused, set_background_work_paused
+from mediaforce.library.evidence_hosts import ControllerDigestWindow
 from mediaforce.library.evidence_queue import evidence_queue_summary
 from mediaforce.library.replacement_state import record_replacement
 from mediaforce.web.runtime import host_status
@@ -771,12 +774,19 @@ def test_storage_wait_preserves_a_separate_computer_recovery_action(connection: 
     assert computer["attention_reason"] == row["recovery"]["reason"]
 
 
-@pytest.mark.parametrize("root", ["movies", "other"])
-def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settled(tmp_path: Path, root: str) -> None:
+@pytest.fixture
+def window_config(tmp_path: Path) -> MediaforceConfig:
     config_path = tmp_path / "config" / "defaults.toml"
     config_path.parent.mkdir()
     config_path.write_bytes(Path(__file__).with_name("fixtures").joinpath("defaults.toml").read_bytes())
-    config = load_config(config_path)
+    return load_config(config_path)
+
+
+@pytest.mark.parametrize("root", ["movies", "other"])
+def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settled(
+        tmp_path: Path, window_config: MediaforceConfig, root: str,
+) -> None:
+    config = window_config
     path = f"{root}/Concert/feature.mkv"
     with open_db(config.paths.db_path) as db:
         file_id = _item(db, path)
@@ -788,7 +798,7 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
             "kind": "quality_floor_size_conflict", "retry_strategy": "needs_operator_approval",
             "target_size_bytes": 1200, "proposed_target_size_bytes": 1800, "item_rel_path": path,
         }})))
-    app = create_app(config_path)
+    app = create_app(config.paths.config_path)
     window = _route_endpoint(app, "/api/app/main-window", "GET")
     assert [file["prefix"] for file in json.loads(window().body)["work"].get("files_needing_you", [])] == [path]
 
@@ -803,7 +813,26 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
         db.execute(encode_jobs.update().values(status="needs_attention", progress_json=json.dumps({
             "failure_analysis": {"kind": "no_quality_safe_candidate", "item_rel_path": path},
         })))
+    assert [row["prefix"] for row in json.loads(window().body)["work"]["files_needing_you"]] == [path]
+    with open_db(config.paths.db_path) as db:
         record_replacement(db, file_id, {"fingerprint": f"fp-{path}"}, "prepared")
     work = json.loads(window().body)["work"]
     assert [problem["path"] for problem in work["replacement_problems"]] == [path]
     assert not work["files_needing_you"]
+
+
+def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_config: MediaforceConfig) -> None:
+    movie = "movies/Concert/feature.mkv"
+    with open_db(window_config.paths.db_path) as db:
+        file_id = _item(db, movie, status="encoded")
+        db.execute(staged_artifacts.insert().values(library_item_id=file_id, staging_path="/staging/feature.mkv",
+                                                     encode_origin="queue", updated_at=NOW))
+        _item(db, "other/Clips/clip.mkv")
+    app = create_app(window_config.paths.config_path)
+    with patch("mediaforce.web.runtime.episode_progress.controller_work_schedule", return_value=ControllerDigestWindow(admitted=False)), \
+            patch("mediaforce.web.runtime.episode_progress.controller_storage_admission_issue", return_value="storage offline"):
+        detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(movie)
+        file = json.loads(detail.body)["files"][0]
+        assert file["stage"] == "waiting" and file["additional_wait_reasons"]
+        window = _route_endpoint(app, "/api/app/main-window", "GET")()
+        assert not json.loads(window.body)["work"]["files_needing_you"]

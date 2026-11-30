@@ -32,7 +32,7 @@ from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, curre
 from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes, unfinished_file_states
 from mediaforce.library.other_profiles import other_group_scope_for_rel_path
 from mediaforce.library.motion_holds import queue_motion_holds
-from mediaforce.web.runtime.episode_progress import load_season_episode_progress
+from mediaforce.web.runtime.episode_progress import load_season_episode_progress, needs_file_decision
 from mediaforce.library.motion_keep_state import library_item_source_sql
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
@@ -710,7 +710,6 @@ def files_needing_you(
     if not files:
         return []
     by_path = {item.rel_path: item for item in files}
-    roots = {item.parts[0] for item in files}
     production_roots = config.source_root_map
     prefixes: set[str] = set()
     groups: dict[str, str] = {}
@@ -724,12 +723,12 @@ def files_needing_you(
     with calculations.request(connection):
         decisions = encode_candidate_decisions(connection, config, prefixes=sorted(prefixes)) if prefixes else []
         motion = queue_motion_holds(connection, decisions)
-    items = unfinished_file_states(connection, roots, workflow_eligibility(decisions, motion))
+    items = unfinished_file_states(connection, (item.item_id for item in files), workflow_eligibility(decisions, motion))
     motion_choices = {item.rel_path for item in items if item.motion_held and item.item_id in motion.as_is}
     waiting = []
     for file in load_season_episode_progress(connection, items, config=config):
         path = file["rel_path"]
-        if path in replacing or not (file["stage"] == "needs_you" or file["additional_wait_reasons"] or path in motion_choices):
+        if path in replacing or not (needs_file_decision(file) or path in motion_choices):
             continue
         item = by_path[path]
         row = file_identity(path, item.title, item.kind)
