@@ -180,7 +180,7 @@ struct ItemPage: View {
                                     }
                                     .id(SampleFacts.Action.reviewFiles)
                                 }
-                                if facts.sound != nil || facts.stillAiring != nil {
+                                if facts.leaveAsIs != nil || facts.sound != nil || facts.stillAiring != nil {
                                     ShowChoices(facts: facts, openShow: openItem) { change in Task { await save(change) } }
                                 }
                                 if let show {
@@ -335,6 +335,7 @@ struct ItemPage: View {
         do {
             let result = switch change {
             case .sound(let showPrefix, let preset): try await model.client.setSound(showPrefix, preset)
+            case .leaveAsIs(let keep): try await model.client.setLeaveAsIs(prefix, keep)
             case .stillAiring(let seriesPrefix, let mode): try await model.client.setStillAiring(seriesPrefix, mode)
             }
             if !result.ok { notice = .unanswered }
@@ -373,6 +374,7 @@ struct WorkActions: View {
 
 enum ShowChoice {
     case sound(String, String)
+    case leaveAsIs(Bool)
     case stillAiring(String, String)
 }
 
@@ -550,12 +552,21 @@ struct ShowChoices: View {
                 if facts.kind != "tv_series", let showPrefix = facts.showPrefix {
                     Button(Words.forEverySeason(facts.show ?? facts.title)) { openShow(showPrefix) }
                         .buttonStyle(QuietLinkStyle(primary: true))
-                } else {
+                } else if facts.domain == "tv" {
                     Text(Words.forEverySeason(facts.show ?? facts.title))
                 }
             }
             .font(.headline)
             Form {
+                if let keep = facts.leaveAsIs {
+                    Picker("Compression", selection: Binding(
+                        get: { keep },
+                        set: { save(.leaveAsIs($0)) }
+                    )) {
+                        Text("Compress as usual").tag(false)
+                        Text("Leave this as it is").tag(true)
+                    }
+                }
                 if let sound = facts.sound, let showPrefix = sound.showPrefix {
                     Picker(Words.soundLabel, selection: Binding(
                         get: { sound.current ?? "" },

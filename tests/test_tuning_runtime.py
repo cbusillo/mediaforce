@@ -1648,6 +1648,7 @@ class TuningRuntimeTests(unittest.TestCase):
             for minute, (job_id, status, lane) in enumerate((
                 ("old-failure", "failed", "sample"), ("made", "completed", "sample"),
                 ("stopped", "stopped", "sample"), ("full", "completed", "full"), ("failed", "failed", "sample"),
+                ("left-original", "cancelled", "sample"),
             )):
                 save_job(connection, {
                     "job_id": job_id, "prefix": "tv/Show", "status": status, "lane": lane,

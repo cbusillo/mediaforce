@@ -123,7 +123,7 @@ class ScopeJobStates:
 NO_SCOPE_JOBS = ScopeJobStates(overlapping=None, own=None)
 # Files no job from a wider scope can still be working on: held, kept original, finished, or gone from disk.
 OUT_OF_WIDER_JOB_STATES = frozenset({"held", "kept_original", "complete", "missing"})
-_SETTLED_ITEM_STATES = frozenset({"kept_original", "complete", "missing"})
+SETTLED_ITEM_STATES = frozenset({"kept_original", "complete", "missing"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,7 +351,7 @@ def derive_item_workflow_state(
         motion_held=held_for_motion,
         target_size_blocker=target_size_blocker,
         publish_stopped=(
-            has_staged_output and status in {"encoded", "validated"} and state not in _SETTLED_ITEM_STATES
+            has_staged_output and status in {"encoded", "validated"} and state not in SETTLED_ITEM_STATES
             and stopped_publish_state(row.get("validation_json")) is not None
         ),
     )
@@ -647,7 +647,7 @@ def _mixed_next_action(prefix: str, lane: WorkflowLane) -> WorkflowNextAction:
 
 def _settled_paths(items: Iterable[ItemWorkflowState]) -> frozenset[str]:
     """Files no run's problem can still be about: published, kept original, or gone from disk."""
-    return frozenset(item.rel_path for item in items if item.state in {"complete", "kept_original", "missing"})
+    return frozenset(item.rel_path for item in items if item.state in SETTLED_ITEM_STATES)
 
 
 def encode_job_attention_counts(

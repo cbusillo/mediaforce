@@ -16,6 +16,7 @@ from mediaforce.core.db_tables import library_items
 from mediaforce.core.evidence import build_evidence_envelope, stable_policy_hash, stable_source_id
 from mediaforce.core.type_defs import mapping_dict, object_dict, object_list
 from mediaforce.library.candidate_selection import SEASON_PATTERN, encode_candidate_decisions, season_identity
+from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.media_scopes import MediaScope, media_scope_from_prefix, resolve_media_scope, scope_rel_path_filter
 from mediaforce.library.movie_workflow import classify_movie_path, movie_item_included
 from mediaforce.library.planner import build_manifest_item
@@ -223,7 +224,7 @@ def _scope_candidate_rows(
     scope = resolve_media_scope(connection, prefix, library_types=config.library_type_map)
     rows = connection.execute(
         select(library_items)
-        .where(scope_rel_path_filter(library_items.c.rel_path, scope))
+        .where(scope_rel_path_filter(library_items.c.rel_path, scope), ~title_is_kept(library_items.c.rel_path))
         .order_by(library_items.c.rel_path.asc())
     ).mappings().fetchall()
     if not rows:

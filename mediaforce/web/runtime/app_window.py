@@ -14,7 +14,7 @@ from mediaforce.library.season_redo import redo_item_ids
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
 from mediaforce.core.db_tables import (
-    calibration_jobs, encode_jobs, item_events, library_items, motion_keep_decisions, source_admissions, source_versions, staged_artifacts,
+    calibration_jobs, encode_jobs, item_events, kept_titles, library_items, motion_keep_decisions, source_admissions, source_versions, staged_artifacts,
 )
 from mediaforce.encoding.duration_estimate import (
     estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples,
@@ -66,7 +66,7 @@ class _Item:
     rel_path: str
     kind: str
     size_bytes: int
-    promoted: bool
+    status: str
     # Read for every item several times per window, so each path is split once.
     parts: tuple[str, ...] = field(init=False)
     show_prefix: str | None = field(init=False)
@@ -76,6 +76,10 @@ class _Item:
         self.parts = PurePosixPath(self.rel_path).parts
         self.show_prefix = "/".join(self.parts[:2]) if self.kind == "tv" and len(self.parts) >= 3 else None
         self.season_prefix = "/".join(self.parts[:3]) if self.kind == "tv" and len(self.parts) >= 4 else None
+
+    @property
+    def promoted(self) -> bool:
+        return self.status == PROMOTED
 
     @property
     def title_prefix(self) -> str | None:
@@ -126,7 +130,7 @@ def app_window_payload(
 ) -> dict[str, Any]:
     items = _present_items(connection, library_types)
     promotions = _promotions(connection)
-    kept = _kept_original_rows(connection)
+    kept = _kept_original_rows(connection, items, promotions)
     seasons = _seasons(items)
     cards = [card for card in season_cards if card.get("prefix")]
     kinds = list(kinds)
@@ -223,7 +227,7 @@ def _present_items(
             rel_path=str(row["rel_path"]),
             kind=library_types.get(str(row["media_root"]), "other"),
             size_bytes=int(row["size_bytes"] or 0),
-            promoted=row["status"] == PROMOTED,
+            status=row["status"],
         )
         for row in rows
     ]
@@ -250,7 +254,7 @@ def _promotions(connection: DBClient) -> dict[int, _Promotion]:
     }
 
 
-def _kept_original_rows(connection: DBClient) -> dict[int, Mapping[str, Any]]:
+def _kept_original_rows(connection: DBClient, items: list[_Item], promotions: Mapping[int, _Promotion]) -> dict[int, Mapping[str, Any]]:
     rows = connection.execute(
         select(
             motion_keep_decisions.c.library_item_id,
@@ -261,7 +265,14 @@ def _kept_original_rows(connection: DBClient) -> dict[int, Mapping[str, Any]]:
         .select_from(motion_keep_decisions.join(library_items, motion_keep_decisions.c.library_item_id == library_items.c.id))
         .where(LIBRARY_ITEM_PRESENT, motion_keep_decisions.c.source_fingerprint == library_item_source_sql())
     ).mappings()
-    return {int(row["library_item_id"]): row for row in rows}
+    kept: dict[int, Mapping[str, Any]] = {int(row["library_item_id"]): row for row in rows}
+    titles = dict(connection.execute(select(kept_titles.c.prefix, kept_titles.c.kept_at)).all())
+    if titles:
+        for item in items:
+            prefix = item.title_prefix
+            if prefix in titles and item.status not in {PROMOTED, "encoding"} and item.item_id not in promotions:
+                kept[item.item_id] = {"prefix": item.season_prefix or prefix, "reason_code": "title", "kept_at": titles[prefix]}
+    return kept
 
 
 def _seasons(items: list[_Item]) -> dict[str, _Season]:

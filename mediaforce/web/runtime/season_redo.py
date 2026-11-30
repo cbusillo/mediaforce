@@ -3,12 +3,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, literal, select, update
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow, open_db
 from mediaforce.core.db_tables import (
-    encode_jobs,
     library_items,
     season_redos,
     staged_artifacts,
@@ -16,15 +15,12 @@ from mediaforce.core.db_tables import (
 from mediaforce.core.media_storage import probe_media_path
 from mediaforce.core.utils import timestamp
 from mediaforce.encoding.encode_queue import (
-    QUEUED_ENCODE_JOB_STATUSES,
+    stop_pending_scope_encodes,
     load_active_encode_jobs_for_prefix,
 )
 from mediaforce.library.content_kinds import current_animation_title
-from mediaforce.library.media_scopes import (
-    scope_descendant_filter,
-    scope_rel_path_filter,
-)
-from mediaforce.library.motion_keep_state import kept_original_clause
+from mediaforce.library.media_scopes import scope_descendant_filter
+from mediaforce.library.motion_keep_state import kept_original_clause, title_is_kept
 from mediaforce.library.planner import apply_manifest_policy
 from mediaforce.library.remake_intents import remake_intent
 from mediaforce.library.season_redo import finish_redo_file
@@ -86,6 +82,8 @@ def approved_redo_item(config: MediaforceConfig, prefix: str, stage: DBRow) -> d
 
 
 def redo_start_blocker(connection: DBClient, config: MediaforceConfig, prefix: str, state: str) -> str | None:
+    if connection.scalar(select(title_is_kept(literal(prefix)))):
+        return "You chose to leave this show as it is."
     if state in {"marked", "stopped"}:
         title = current_animation_title(connection, prefix, config.library_type_map)
         if title and title.look == "live_action":
@@ -111,17 +109,7 @@ def stop_redo_season(config: MediaforceConfig, prefix: str) -> dict[str, Any]:
         if state not in {"marked", "stopped"}:
             return {"ok": False, "message": "This season has no pending redo to stop for."}
         now = timestamp()
-        connection.execute(
-            update(encode_jobs)
-            .where(
-                scope_rel_path_filter(encode_jobs.c.prefix, prefix),
-                (
-                    encode_jobs.c.status.in_(QUEUED_ENCODE_JOB_STATUSES)
-                    | ((encode_jobs.c.job_kind == "folder") & (encode_jobs.c.status == "running"))
-                ),
-            )
-            .values(status="stopped", terminal_reason="season_stopped", finished_at=now, updated_at=now)
-        )
+        stop_pending_scope_encodes(connection, prefix, "season_stopped", now)
         connection.execute(update(season_redos).where(season_redos.c.prefix == prefix).values(state="stopped"))
     return {"ok": True}
 

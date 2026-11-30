@@ -907,6 +907,14 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     counted.extend(row["show_prefix"] for row in work["files_needing_you"])
     assert sorted(counted) == sorted(library_waits)
 
+    keep = _route_endpoint(app, "/api/folders/{prefix:path}/keep-title", "POST")
+    assert json.loads(asyncio.run(keep(choice, _json_request({"keep": True}))).body)["ok"]
+    kept_window = read("main-window")["work"]
+    assert choice not in {row["prefix"] for row in kept_window["titles_needing_you"]}
+    assert motion_title in {row["show_prefix"] for row in kept_window["files_needing_you"]}
+    assert json.loads(asyncio.run(keep(choice, _json_request({"keep": False}))).body)["ok"]
+    assert choice in {row["prefix"] for row in read("main-window")["work"]["titles_needing_you"]}
+
 
 def test_replacement_keeps_an_independent_title_destination_conflict_visible(window_config: MediaforceConfig) -> None:
     title = "movies/Two Cuts"

@@ -15,6 +15,8 @@ from mediaforce.core.type_defs import object_dict
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.calculation_reuse import reuse_library_calculation
 from mediaforce.library.library_settings import normalize_library_policy, normalize_library_type
+from mediaforce.core.db_tables import kept_titles
+from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.media_scopes import (
     MediaScope,
     normalize_scope_prefix,
@@ -110,6 +112,7 @@ class CandidateDecision:
     def eligible(self) -> bool:
         return (
             self.workflow_lane == "encode"
+            and not self.row.get("title_kept")
             and self.production_included
             and self.target_size_blocker is None
             and (not self.hold_reasons or self.override_applied)
@@ -221,7 +224,7 @@ def project_candidates(
 ) -> list[CandidateDecision]:
     current_time = (now or datetime.now(tz=UTC)).astimezone(UTC)
     plans = reuse_library_calculation(
-        connection, "candidate_plans", (library_items, staged_artifacts, plex_item_metadata, series_metadata),
+        connection, "candidate_plans", (library_items, staged_artifacts, plex_item_metadata, series_metadata, kept_titles),
         (config.raw, config.paths, prefixes, statuses, manual_override_prefix, manual_override_prefixes),
         lambda: _prepare_candidates(connection, config, prefixes=prefixes, statuses=statuses,
                                     manual_override_prefix=manual_override_prefix, manual_override_prefixes=manual_override_prefixes),
@@ -765,9 +768,10 @@ def workflow_eligibility(
                 eligible=False, blocker=MOTION_HELD_DETAIL, motion_held=True,
             )
         # A kept file is settled whatever else holds it, so it no longer counts as work.
-        elif decision.workflow_lane == "encode" and decision.item_id in motion_holds.kept:
+        elif decision.row.get("title_kept") or (decision.workflow_lane == "encode" and decision.item_id in motion_holds.kept):
             eligibility[decision.item_id] = EncodeEligibility(
-                eligible=False, blocker=MOTION_KEPT_DETAIL, kept_original=True,
+                eligible=False, blocker="You chose to leave this title as it is." if decision.row.get("title_kept") else MOTION_KEPT_DETAIL,
+                kept_original=True,
             )
     return eligibility
 
@@ -989,6 +993,7 @@ def _load_rows(
         select(
             library_items,
             library_items.c.id.label("item_id"),
+            title_is_kept(library_items.c.rel_path).label("title_kept"),
             staged_artifacts.c.staging_size_bytes,
             staged_artifacts.c.staging_path,
             staged_artifacts.c.library_item_id.label("staged_library_item_id"),

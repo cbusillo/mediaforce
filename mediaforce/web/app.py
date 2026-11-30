@@ -128,6 +128,7 @@ from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, SamplePrepar
     prepare_waiting_samples, samples_to_remake, start_compressing, with_first_sample_question
 from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, library_questions, movies_payload, other_media_payload, tv_shows_payload
 from mediaforce.web.runtime.release_work import ReleaseWorkSnapshot, release_work_payload
+from mediaforce.web.runtime.title_choice import set_title_choice
 from mediaforce.web.runtime.season_redo import cartoon_redo_approval, keep_unavailable_redo, stop_redo_season
 from mediaforce.web.runtime.archive_cleanup import BackupDeletion
 from mediaforce.web.runtime.decision_evidence import motion_hold_files_payload
@@ -2380,6 +2381,7 @@ def create_app(
         put_original_back_action=_put_original_back_action,
         queue_folder_encode_action=_queue_folder_encode_action,
         keep_redo_copy=lambda prefix, item_id: keep_unavailable_redo(config, prefix, item_id),
+        set_title_choice=lambda prefix, keep: set_title_choice(config, prefix, keep),
         stop_season=lambda prefix: stop_redo_season(config, prefix),
         redo_season=lambda prefix: _queue_encode_action(prefix, "", False, season_redo=True),
         validate_folder_outputs_action=_validate_folder_outputs_action,
