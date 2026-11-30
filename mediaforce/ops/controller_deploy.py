@@ -31,9 +31,9 @@ from mediaforce.ops.login_item import (
 )
 from mediaforce.ops.runtime_install import (
     SERVICE_LABEL, UNKNOWN_FINISH_ALLOWANCE_SECONDS, UPDATE_INTENT_NAME, bundle_build, bundle_service, read_update_intent, register_runtime_roots,
-    require_own_support, require_private_credentials, retain_deploy_stage, retained_deploy_stage, runtime_activity, saved_service_config,
+    require_own_support, require_private_credentials, retain_deploy_stage, retained_deploy_stage, runtime_activity, saved_file_arguments, saved_service_config,
 )
-from mediaforce.ops.service_settings import move_release_settings, relocate_launch_arguments, relocate_rollback_items
+from mediaforce.ops.service_settings import migrate_launch_item, relocate_rollback_items
 from mediaforce.web.runtime.controller_storage_recovery import READY_FRESHNESS_SECONDS
 from mediaforce.web.runtime.release_work import release_work_payload
 from mediaforce.web.runtime_lock import exclusive_mediaforce_runtime_lock, reserve_mediaforce_database_identity
@@ -201,7 +201,8 @@ class SavedService:
         bundled = Path(arguments[0]).name == "mediaforce-server"
         legacy_root = None if bundled else Path(item["WorkingDirectory"])
         config = saved_service_config(item)
-        credentials = Path(arguments[arguments.index("--credentials") + 1]) if "--credentials" in arguments else None
+        index = saved_file_arguments(item).get("--credentials")
+        credentials = Path(arguments[index]) if index is not None else None
         if credentials is None and legacy_root is not None and (legacy_root / ".env").is_file():
             credentials = legacy_root / ".env"
         if config is None or not config.is_absolute():
@@ -819,8 +820,7 @@ def _finish(update: AppUpdate, intent: dict) -> None:
     try:
         _verify_signed_bundle(update.app)
         started_at = _utc_now()
-        replacements = move_release_settings(update.support, saved)
-        saved = relocate_launch_arguments(saved, replacements)
+        saved, replacements = migrate_launch_item(update.support, saved)
         _atomic_write(update.paths.plist, plistlib.dumps({**saved, "MediaforceAppCodeHash": _bundle_code_hash(update.app),
                                                           "MediaforceAppBuild": bundle_build(update.app)}))
         if not restarting or _listener_is_closed(update.port):
@@ -828,13 +828,13 @@ def _finish(update: AppUpdate, intent: dict) -> None:
         wait_until_healthy(update.base_url, DEFAULT_STARTUP_TIMEOUT)
         _require_server(update.base_url, intent["to"], update.config, intent["pending_encode"])
         require_storage_admission(update.base_url, started_at)
-        relocate_rollback_items(update.support, stage, replacements)
     except Exception as exc:
         disable_login_item(update.paths)
         intent.update(phase="failed", failure=str(exc))
         _write_intent(update.support, intent)
         _record_failed_build(update.support, intent["to"])
         raise
+    relocate_rollback_items(update.support, replacements, stage)
     _end(update)
 
 

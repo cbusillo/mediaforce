@@ -191,22 +191,18 @@ file arguments in saved bundled launch items. Each rollback keeps its own
 app, signature, database and launch options. Explicit settings outside
 `runtime/releases/` stay at their configured paths.
 
-The old release checkout is a candidate for removal after that update.
-The ownership rule is that installed runtime state lives outside source
-checkouts. The release check must follow the launch item's settings,
-credentials and config includes as well as its executable. The same rule
-applies to every retained rollback.
+If a settings conflict prevents the move, the update uses the original files
+and retries on the next update. A damaged older rollback is left alone.
+If the old service's keys changed after a failed update, keep its active
+files. Set aside a conflicting destination only after confirming that no
+active or saved launch item uses it.
 
-Before retiring a checkout, verify the installed build has finished its
-update. Inspect the active launch item and every retained
-`launch-item.before.plist` (including stages kept elsewhere) with `plutil -p`.
-Check the program, working directory and file arguments, and verify that
-the config, includes and resolved state paths exist outside the checkout.
-Verify the loaded job with `launchctl print gui/$(id -u)/com.mediaforce.web`
-and check for open files with `lsof +D "$checkout"`. Keep the checkout if
-any reference remains or any check is incomplete. The cumulative protection
-registry records history and the hourly cleanup continues to protect
-`runtime/`.
+The old checkout is a candidate for removal. Installed state belongs outside
+source checkouts. Verify the **loaded job and all saved launch items**,
+including rollback stages retained elsewhere. Check the executable, working
+directory, config and its includes, resolved data paths and credentials.
+Keep the checkout if any reference remains, a record cannot be verified, or
+`lsof +D "$checkout"` shows open files.
 
 ## Notarized releases
 

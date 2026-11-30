@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import logging
 import plistlib
 import shutil
-import tempfile
 import tomllib
 from dataclasses import replace
 from pathlib import Path
 
 from mediaforce.core.config import MediaforceConfig, load_config
 from mediaforce.ops.login_item import _atomic_write
-from mediaforce.ops.runtime_install import RuntimeProtectionError, require_private_credentials
+from mediaforce.ops.runtime_install import RuntimeProtectionError, require_private_credentials, saved_file_arguments
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _copy_settings(source: Path, target: Path) -> None:
@@ -35,10 +38,10 @@ def move_release_settings(support: Path, item: dict) -> dict[str, str]:
     home = support / "runtime/service-settings"
     replacements: dict[str, str] = {}
     files: dict[Path, Path] = {}
-    for flag, relative in (("--config", Path("config/defaults.toml")), ("--credentials", Path(".env"))):
-        if flag not in arguments:
-            continue
-        source = Path(arguments[arguments.index(flag) + 1])
+    config = Path("config/defaults.toml")
+    for flag, index in saved_file_arguments(item).items():
+        relative = config if flag == "--config" else Path(".env")
+        source = Path(arguments[index])
         if not source.is_relative_to(releases):
             continue
         if source != source.resolve():
@@ -57,51 +60,63 @@ def move_release_settings(support: Path, item: dict) -> dict[str, str]:
                 files[relative.parent / include] = source.parent / include
     if not files:
         return {}
-    config = Path("config/defaults.toml")
-    with tempfile.TemporaryDirectory(dir=home.parent) as temporary:
-        staged = Path(temporary) / "service-settings"
-        staged.mkdir(mode=0o700)
+    if home.exists() or home.is_symlink():
+        for relative, source in files.items():
+            destination = home / relative
+            if destination != destination.resolve() or not destination.is_file():
+                raise RuntimeProtectionError(f"Cannot reuse the existing service settings at {destination}")
+            if relative == Path(".env"):
+                require_private_credentials(destination)
+            if destination.read_bytes() != source.read_bytes():
+                raise RuntimeProtectionError(f"Existing service settings differ at {destination}")
+        if config in files:
+            _check_config(load_config(files[config]), home / config)
+        return replacements
+
+    staged = home.with_name(".service-settings.incoming")
+    if staged.exists():
+        shutil.rmtree(staged)
+    staged.mkdir(mode=0o700)
+    try:
         for relative, source in files.items():
             _copy_settings(source, staged / relative)
         if config in files:
             _check_config(load_config(files[config]), staged / config)
-        if home.exists() or home.is_symlink():
-            for relative in files:
-                destination = home / relative
-                if destination != destination.resolve() or not destination.is_file():
-                    raise RuntimeProtectionError(f"Cannot reuse the existing service settings at {destination}")
-                if relative == Path(".env"):
-                    require_private_credentials(destination)
-                if destination.read_bytes() != (staged / relative).read_bytes():
-                    raise RuntimeProtectionError(f"Existing service settings differ at {destination}")
-            if config in files:
-                _check_config(load_config(files[config]), home / config)
-        else:
-            staged.rename(home)
+        staged.rename(home)
+    finally:
+        if staged.exists():
+            shutil.rmtree(staged)
     return replacements
 
 
 def relocate_launch_arguments(item: dict, replacements: dict[str, str]) -> dict:
     arguments = list(item["ProgramArguments"])
     if Path(arguments[0]).name == "mediaforce-server":
-        for flag in ("--config", "--credentials"):
-            if flag in arguments:
-                index = arguments.index(flag) + 1
-                arguments[index] = replacements.get(arguments[index], arguments[index])
+        for index in saved_file_arguments(item).values():
+            arguments[index] = replacements.get(arguments[index], arguments[index])
     return {**item, "ProgramArguments": arguments}
 
 
-def relocate_rollback_items(support: Path, stage: Path, replacements: dict[str, str]) -> None:
+def migrate_launch_item(support: Path, saved: dict) -> tuple[dict, dict[str, str]]:
+    try:
+        replacements = move_release_settings(support, saved)
+    except (OSError, RuntimeProtectionError, ValueError) as exc:
+        LOGGER.warning("Keeping the service's existing settings for this update: %s", exc)
+        return saved, {}
+    return relocate_launch_arguments(saved, replacements), replacements
+
+
+def relocate_rollback_items(support: Path, replacements: dict[str, str], current: Path) -> None:
     if not replacements:
         return
-    if stage.parent != support / "deployments":
-        raise RuntimeProtectionError(f"The rollback copy is outside the deployments folder: {stage}")
-    current = stage / "launch-item.before.plist"
-    others = (support / "deployments").glob("*/launch-item.before.plist")
-    for plist in [*(path for path in others if path != current), current]:
-        if plist.resolve() != plist:
-            raise RuntimeProtectionError(f"Cannot update an indirect rollback copy at {plist}")
-        saved = plistlib.loads(plist.read_bytes())
-        moved = relocate_launch_arguments(saved, replacements)
-        if saved != moved:
-            _atomic_write(plist, plistlib.dumps(moved))
+    items = (support / "deployments").glob("*/launch-item.before.plist")
+    for plist in sorted(items, key=lambda path: path.parent == current):
+        try:
+            if plist.resolve() != plist:
+                raise RuntimeProtectionError(f"Indirect rollback copy: {plist}")
+            saved = plistlib.loads(plist.read_bytes())
+            moved = relocate_launch_arguments(saved, replacements)
+            if saved != moved:
+                _atomic_write(plist, plistlib.dumps(moved))
+        except Exception as exc:
+            LOGGER.warning("Keep the old checkout for the rollback copy at %s: %s", plist, exc)

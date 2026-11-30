@@ -542,10 +542,10 @@ def test_update_and_pre_move_rollback_work_with_release_checkout_removed(update:
 
 
 @pytest.mark.parametrize("problem", ["relative state", "public credentials", "different destination"])
-def test_settings_move_refusal_returns_to_the_previous_service(update: Update, problem: str) -> None:
+def test_conflicting_settings_keep_their_paths_without_excluding_the_build(update: Update, problem: str) -> None:
     initial, _ = update
     old = _release_settings(initial)
-    saved = old.paths.plist.read_bytes()
+    saved = deploy.SavedService.read(old.paths.plist)
     credentials = old.config_path.parents[1] / ".env"
     if problem == "relative state":
         content = old.config_path.read_text(encoding="utf-8")
@@ -559,6 +559,25 @@ def test_settings_move_refusal_returns_to_the_previous_service(update: Update, p
         destination.chmod(0o600)
     deploy.prepare_update(old, "2")
     _install(old, build="2")
-    assert deploy.reconcile_update(old) == "rolled back"
-    assert old.paths.plist.read_bytes() == saved and old.config_path.exists()
-    assert _phase(old) is None
+    assert deploy.reconcile_update(old) == "updated"
+    installed = deploy.SavedService.read(old.paths.plist)
+    assert installed.config_path == saved.config_path and installed.credentials_path == saved.credentials_path
+    if problem == "different destination":
+        assert (old.support / "runtime/service-settings/.env").read_text(encoding="utf-8") == "existing private settings"
+    assert installed.build == "2" and _phase(old) is None
+
+
+def test_damaged_older_rollback_does_not_disqualify_a_healthy_candidate(update: Update) -> None:
+    initial, _ = update
+    old = _release_settings(initial)
+    deploy.prepare_update(old, "2")
+    stage = Path(_intent(old)["stage"])
+    unreadable = stage.with_name("damaged-stage") / "launch-item.before.plist"
+    unreadable.parent.mkdir()
+    unreadable.write_bytes(b"damaged plist")
+    _install(old, build="2")
+    assert deploy.reconcile_update(old) == "updated"
+    current = deploy.SavedService.read(old.paths.plist)
+    assert current.config_path != old.config_path
+    assert deploy.SavedService.read(stage / "launch-item.before.plist").config_path == current.config_path
+    assert unreadable.read_bytes() == b"damaged plist"
