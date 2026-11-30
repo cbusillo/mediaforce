@@ -27,12 +27,12 @@ from mediaforce.library.candidate_selection import SEASON_PATTERN, encode_candid
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import original_check_wait_reasons, paused_check_folders
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
-from mediaforce.library.media_scopes import media_scope_from_prefix
+from mediaforce.library.media_scopes import MediaScopeConflict, media_scope_from_prefix, resolve_media_scopes
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
 from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes, unfinished_file_states
 from mediaforce.library.other_profiles import other_group_scope_for_rel_path
 from mediaforce.library.motion_holds import queue_motion_holds
-from mediaforce.web.runtime.episode_progress import load_season_episode_progress, needs_file_decision
+from mediaforce.web.runtime.episode_progress import load_season_episode_progress
 from mediaforce.library.motion_keep_state import library_item_source_sql
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
@@ -709,7 +709,6 @@ def files_needing_you(
 ) -> list[dict[str, Any]]:
     if not files:
         return []
-    by_path = {item.rel_path: item for item in files}
     production_roots = config.source_root_map
     prefixes: set[str] = set()
     groups: dict[str, str] = {}
@@ -721,17 +720,26 @@ def files_needing_you(
         if root in production_roots:
             prefixes.add(group.prefix if group else root)
     with calculations.request(connection):
-        decisions = encode_candidate_decisions(connection, config, prefixes=sorted(prefixes)) if prefixes else []
+        try:
+            decisions = encode_candidate_decisions(connection, config, prefixes=sorted(prefixes)) if prefixes else []
+        except MediaScopeConflict:
+            scopes = resolve_media_scopes(connection, sorted(prefixes), library_types=config.library_type_map, omit_ambiguous=True)
+            valid = [scope.prefix for scope in scopes]
+            ambiguous = prefixes.difference(valid)
+            files = [item for item in files if groups.get(item.rel_path, item.parts[0]) not in ambiguous]
+            decisions = encode_candidate_decisions(connection, config, prefixes=valid) if valid else []
         motion = queue_motion_holds(connection, decisions)
     items = unfinished_file_states(connection, (item.item_id for item in files), workflow_eligibility(decisions, motion))
+    by_path = {item.rel_path: item for item in files}
     motion_choices = {item.rel_path for item in items if item.motion_held and item.item_id in motion.as_is}
     waiting = []
     for file in load_season_episode_progress(connection, items, config=config):
         path = file["rel_path"]
-        if path in replacing or not (needs_file_decision(file) or path in motion_choices):
+        if path in replacing or not (file["owner_action"] or path in motion_choices):
             continue
         item = by_path[path]
         row = file_identity(path, item.title, item.kind)
+        row["library_item_id"] = item.item_id
         if path in groups:
             row["show_prefix"] = groups[path]
         waiting.append(row)

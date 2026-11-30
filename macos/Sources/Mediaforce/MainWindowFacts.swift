@@ -33,7 +33,7 @@ struct MainWindowFacts: Decodable, Sendable {
         var animationFailures: [AnimationFailure] = []
         var kindsNeedingYou: [PendingKind] = []
         var needsGenreSoundDecision: Bool
-        var filesNeedingYou: [Season] = []
+        var filesNeedingYou: [WaitingFile] = []
         var seasonsNeedingYou: [TVShowsFacts.Season] = []
 
         private enum CodingKeys: String, CodingKey {
@@ -55,9 +55,17 @@ struct MainWindowFacts: Decodable, Sendable {
             animationFailures = try container.decodeIfPresent([AnimationFailure].self, forKey: .animationFailures) ?? []
             kindsNeedingYou = try container.decodeIfPresent([PendingKind].self, forKey: .kindsNeedingYou) ?? []
             needsGenreSoundDecision = try container.decodeIfPresent(Bool.self, forKey: .needsGenreSoundDecision) ?? false
-            filesNeedingYou = try container.decodeIfPresent([Season].self, forKey: .filesNeedingYou) ?? []
+            filesNeedingYou = try container.decodeIfPresent([WaitingFile].self, forKey: .filesNeedingYou) ?? []
             seasonsNeedingYou = try container.decodeIfPresent([TVShowsFacts.Season].self, forKey: .seasonsNeedingYou) ?? []
         }
+    }
+
+    struct WaitingFile: Decodable, Sendable {
+        let prefix: String
+        let showPrefix: String
+        let show: String
+        let libraryItemId: Int
+        var place: Place { .item(showPrefix, file: libraryItemId) }
     }
 
     struct ReplacementProblem: Decodable, Sendable {

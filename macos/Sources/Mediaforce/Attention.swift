@@ -113,7 +113,7 @@ struct Attention: Equatable, Sendable {
         }
         let files = facts.work.filesNeedingYou.map { file in
             AttentionNotice(id: "file:\(file.prefix)", title: "\(file.show) needs you",
-                            body: Words.fileName(file.prefix), opens: .item(file.prefix))
+                            body: Words.fileName(file.prefix), opens: file.place)
         }
         let originals = (facts.originalPreviews ?? []).map { preview in
             let waitingOnly = preview.waiting != nil && preview.problem == nil

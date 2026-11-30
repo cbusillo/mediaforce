@@ -159,6 +159,7 @@ def item_payload(
             "validation": episode.get("validation"),
             "wait_reason": wait_reason,
             "additional_wait_reasons": episode.get("additional_wait_reasons", []),
+            "needs_file_decision": replacement != "searched" if replacement else bool(episode.get("owner_action")),
             "kept_reason": kept.get(item.item_id),
             "can_compress_as_is": item.item_id in motion_choices,
             "held_reason": held_reason,

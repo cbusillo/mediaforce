@@ -224,10 +224,10 @@ extension NeedsYouItem {
         if let season = facts.work.seasonsNeedingYou.first(where: { notice.opens == .item($0.prefix) }) {
             return seasonItem(notice, season, files: files[season.prefix])
         }
-        if let file = facts.work.filesNeedingYou.first(where: { notice.opens == .item($0.prefix) }) {
+        if let file = facts.work.filesNeedingYou.first(where: { notice.opens == $0.place }) {
             let details = files[file.showPrefix]?.selectingFile(at: file.prefix)
             let asks = fileAsks(details)
-            let open = NeedsYouAnswer(title: Words.showFile, action: .open(.item(file.prefix)))
+            let open = NeedsYouAnswer(title: Words.showFile, action: .open(file.place))
             return NeedsYouItem(id: notice.id, title: file.show, bytes: details?.files.first?.bytes,
                                 picture: .posters([file.showPrefix]),
                                 asks: asks.isEmpty ? [NeedsYouAsk(line: Words.fileName(file.prefix), answers: [open])] : asks,
@@ -349,7 +349,7 @@ extension NeedsYouItem {
 
     private static func fileAsks(_ files: ItemFacts?) -> [NeedsYouAsk] {
         guard let files else { return [] }
-        var asks = files.waiting.map { fileAsk($0, season: files.prefix) }
+        var asks = files.waiting.filter { $0.needsFileDecision != false }.map { fileAsk($0, season: files.prefix) }
         if files.motionFiles.contains(where: \.needsMotionChoice) {
             asks.insert(NeedsYouAsk(line: files.motionQuestion, answers: [
                 NeedsYouAnswer(title: Words.compressAsIs, action: .motion(files, compress: true)),

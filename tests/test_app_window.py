@@ -790,6 +790,8 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
     path = f"{root}/Concert/feature.mkv"
     with open_db(config.paths.db_path) as db:
         file_id = _item(db, path)
+        _item(db, "other/Ambiguous.mkv")
+        _item(db, "other/Ambiguous.mkv/part.mkv")
         _replaced(db, f"{root}/Concert/bonus.mkv", saved=500, at=NOW)
         _encode_job(db, path, status="needs_attention")
         manifest = tmp_path / "run.json"
@@ -833,6 +835,9 @@ def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_c
             patch("mediaforce.web.runtime.episode_progress.controller_storage_admission_issue", return_value="storage offline"):
         detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(movie)
         file = json.loads(detail.body)["files"][0]
-        assert file["stage"] == "waiting" and file["additional_wait_reasons"]
+        assert file["stage"] == "waiting" and file["additional_wait_reasons"] and not file["needs_file_decision"]
+        other = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")("other/Clips")
+        [clip] = json.loads(other.body)["files"]
+        assert clip["wait_reason"] == {"code": "settings_block"} and not clip["needs_file_decision"]
         window = _route_endpoint(app, "/api/app/main-window", "GET")()
         assert not json.loads(window.body)["work"]["files_needing_you"]

@@ -47,17 +47,6 @@ _VALIDATION_DETAILS = {
 }
 
 
-_SHARED_WAIT_CODES = frozenset({
-    CONTROLLER_WORK_WINDOW_WAIT, CONTROLLER_WORK_WINDOW_DISABLED, "storage_reconnect", "storage_repair", "settings_block",
-})
-
-
-def needs_file_decision(progress: Mapping[str, Any]) -> bool:
-    if progress["stage"] == "needs_you" and (progress["wait_reason"] or {}).get("code") not in _SHARED_WAIT_CODES:
-        return True
-    return any(reason["code"] not in _SHARED_WAIT_CODES for reason in progress["additional_wait_reasons"])
-
-
 def load_season_episode_progress(
         connection: DBClient,
         item_states: Iterable[ItemWorkflowState],
@@ -124,6 +113,8 @@ def load_season_episode_progress(
             reason, _label, needs_owner = unfinished_child_reason(job)
             if not needs_owner:
                 continue
+            if job["status"] in _OWNER_RUN_STATUSES:
+                episode["owner_action"] = episode["owner_action"] or "review_file"
             wait_reason = _run_wait_reason(reason, job)
             if wait_reason != episode["wait_reason"] and wait_reason not in reasons:
                 reasons.append(wait_reason)
@@ -206,6 +197,7 @@ def _episode(
         return episode
     if publish_stopped is not None:
         episode["stage"] = "needs_you"
+        episode["owner_action"] = "review_file"
         episode["wait_reason"] = {"code": f"publish_{publish_stopped}"}
         return episode
     if (run is not None and run_status in _OWNER_RUN_STATUSES | {"queued", "retry_backoff"}
@@ -218,6 +210,8 @@ def _episode(
                 episode["stage"] = "kept_original"
             elif owner_run:
                 episode["stage"] = "needs_you"
+                if run_status in _OWNER_RUN_STATUSES and needs_owner:
+                    episode["owner_action"] = "review_file"
                 episode["size_question"] = size_exception_question(run)
                 episode["wait_reason"] = _run_wait_reason(reason, run)
             else:
@@ -233,7 +227,7 @@ def _episode(
         episode["stage"] = "needs_you"
         episode["detail"] = _VALIDATION_DETAILS[validation]
         episode["validation"] = validation
-        episode["owner_action"] = "keep_or_remake" if validation == "size_held" else None
+        episode["owner_action"] = "keep_or_remake" if validation == "size_held" else "review_file"
         episode["wait_reason"] = (
             {"code": "size_held"} if validation == "size_held"
             else {"code": "check_failed"} if not_remade is None
@@ -252,7 +246,9 @@ def _episode(
         episode["stage"] = "needs_you"
         episode["detail"] = item.blocker
         # Its copy finished but is gone, or its library's settings leave it out of the work.
-        episode["wait_reason"] = {"code": "copy_missing" if item.status == "encoded" else item.target_size_blocker or "settings_block"}
+        file_blocker = "copy_missing" if item.status == "encoded" else item.target_size_blocker
+        episode["owner_action"] = "review_file" if file_blocker else None
+        episode["wait_reason"] = {"code": file_blocker or "settings_block"}
     return episode
 
 

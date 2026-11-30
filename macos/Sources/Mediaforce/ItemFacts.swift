@@ -44,6 +44,7 @@ struct ItemFacts: Decodable, Sendable {
         let validation: String?
         let waitReason: WaitReason?
         let additionalWaitReasons: [WaitReason]?
+        var needsFileDecision: Bool?
         let keptReason: String?
         let heldReason: String?
         var canCompressAsIs: Bool?
@@ -63,7 +64,7 @@ struct ItemFacts: Decodable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case libraryItemId, relPath, name, season, episode, stage, validation, waitReason, additionalWaitReasons, keptReason, heldReason
-            case canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement, pictureCheck
+            case needsFileDecision, canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement, pictureCheck
         }
 
         /// What the player shows: a held copy against the file as it is, a compressed file against its backup, or the

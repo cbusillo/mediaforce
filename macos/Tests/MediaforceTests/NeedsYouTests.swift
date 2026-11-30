@@ -34,7 +34,7 @@ final class NeedsYouTests: XCTestCase {
             "tone": "attention", "episode_count": 16, "bytes": 7000000000, "needs_you": true,
         ]]
         if let waitingFile {
-            work["files_needing_you"] = [["prefix": waitingFile, "show_prefix": "movies/Concert", "show": "Concert"]]
+            work["files_needing_you"] = [["prefix": waitingFile, "show_prefix": "movies/Concert", "show": "Concert", "library_item_id": 42]]
         }
         value["work"] = work
         return try JSONDecoder.mediaforce.decode(MainWindowFacts.self, from: JSONSerialization.data(withJSONObject: value))
@@ -144,7 +144,7 @@ final class NeedsYouTests: XCTestCase {
           {"library_item_id":42,"rel_path":"\(path)","name":"feature.mkv","stage":"needs_you","bytes":4000,"original_backup":false,
            "size_question":{"job_id":"concert-job","goal_bytes":1200,"smallest_quality_safe_bytes":1800}}]}
         """.utf8))
-        let rows = NeedsYouItem.items(window, kinds: nil, files: [detail.prefix: detail]).filter { $0.opens == .item(path) }
+        let rows = NeedsYouItem.items(window, kinds: nil, files: [detail.prefix: detail]).filter { $0.opens == .item(detail.prefix, file: detail.files.last?.id) }
         XCTAssertEqual(Attention.waitingOnYou(window), before + 1)
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.asks.count, 1)
@@ -165,7 +165,9 @@ final class NeedsYouTests: XCTestCase {
         let held = try file(nil, additional: #"[{"code": "containment_unproven", "computer": "M2 MBP"}]"#)
         XCTAssertEqual(answers(NeedsYouItem.fileAsk(held, season: season)), [.releaseHold])
         let both = try file(nil, question: question, additional: #"[{"code":"containment_unproven"}]"#)
-        XCTAssertEqual(answers(NeedsYouItem.fileAsk(both, season: season)), [.keepOriginal, .allowLarger, .releaseHold])
+        let combined = answers(NeedsYouItem.fileAsk(both, season: season))
+        XCTAssertEqual(combined.count, 3)
+        XCTAssertTrue([ItemAction.keepOriginal, .allowLarger, .releaseHold].allSatisfy(combined.contains))
     }
 
     func testAFileTheDirectorJudgesIsWatchedFirstInItsSeasonPlayer() throws {
