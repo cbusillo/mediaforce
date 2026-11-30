@@ -62,7 +62,7 @@ _TITLE_YEAR_SUFFIX = re.compile(r"\s*[([{](?:18|19|20)\d{2}[)\]}]\s*$")
 
 _RELEASE_TAG = re.compile(
     r"(?<!\w)(?:\d{3,4}[pi]|[468]k|uhd|blu[- ]?ray|bdrip|web[- ]?(?:rip|dl)|remux|(?:lr|sbs|tb)[ -](?:180|360)|"
-    r"[hx] ?26[45]|hevc|avc|av1|truehd|e?ac3|dts|aac\d*|ddp?\d+|\d+bit)(?![a-z0-9])", re.IGNORECASE,
+    r"[hx] ?26[45]|hevc|avc|av1|truehd|e?ac3|dts|aac\d{0,2}|ddp?\d{1,2}|\d{1,2}bit)(?![a-z0-9])", re.IGNORECASE,
 )
 
 
