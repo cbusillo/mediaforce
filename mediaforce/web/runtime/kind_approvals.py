@@ -695,16 +695,16 @@ def _kind_contents(connection: DBClient, config: MediaforceConfig, load_calibrat
     load_calibration_state = cached_calibration_loader(load_calibration_state)
     library_types = offered_library_types(config)
     episodes = _tv_episodes(connection, config)
-    samples = _samples_in_hand(connection, {season for files in episodes.values() for path, _ in files
-                                          if (season := look_group(library_types, path)) is not None})
+    seasons = {season for files in episodes.values() for path, _ in files if (season := look_group(library_types, path)) is not None}
+    samples = _samples_in_hand(connection, seasons)
     failed = {job["prefix"] for job in samples if job.get("status") in SAMPLE_FAILED_STATUSES}
     approvals_by_show = {show: found for show, files in episodes.items()
                          if (found := _show_approvals(config, library_types, show, files, folders_only))}
-    report = _kind_report(
-        connection, config, folders_only,
-        sample_seasons={entry.sample_season for found in approvals_by_show.values() for entry in found}
-                       | {str(job["prefix"]) for job in samples},
-    )
+    lookup_seasons = {entry.sample_season for found in approvals_by_show.values() for entry in found} | {job["prefix"] for job in samples}
+    kind_approvals = {kind: load_kind_approval(config, kind) for kind in APPROVABLE_KINDS}
+    if any(holds_approval(saved) for saved in kind_approvals.values()):
+        lookup_seasons.update(season for season in seasons if library_types.get(season.partition("/")[0]) == "tv")
+    report = _kind_report(connection, config, folders_only, sample_seasons=lookup_seasons)
     kinds_by_season = object_dict(report.get("kinds_by_season"))
     newest: dict[str, dict[str, Any]] = {}
     fallback: dict[str, dict[str, Any]] = {}
@@ -729,7 +729,7 @@ def _kind_contents(connection: DBClient, config: MediaforceConfig, load_calibrat
     measured_kinds.update(kinds_by_season)
     return _KindContents(episodes, approvals_by_show, report, {**fallback, **newest}, measured_kinds,
                          {job["prefix"]: job for job in samples}, failed,
-                         {kind: load_kind_approval(config, kind) for kind in APPROVABLE_KINDS}, load_calibration_state)
+                         kind_approvals, load_calibration_state)
 
 
 def kinds_payload(

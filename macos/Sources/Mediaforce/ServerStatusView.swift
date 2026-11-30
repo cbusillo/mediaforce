@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Where Mediaforce on this Mac stands when the app can't use it, told apart by what the app can see itself.
 enum ServerSituation: Equatable {
+    case slow
     case checking
     // This Mac has no Mediaforce login item: a first launch on a new Mac.
     case notSetUp
@@ -13,6 +14,7 @@ enum ServerSituation: Equatable {
     init(_ state: ServerState, serviceInstalled: Bool) {
         switch state {
         case .checking, .reachable: self = .checking
+        case .slow: self = .slow
         case .unreachable: self = serviceInstalled ? .notRunning : .notSetUp
         case .failing: self = .inTrouble
         }
@@ -47,7 +49,7 @@ struct ServerStatusView: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 440)
             // Not set up has no button: there is no way yet to set Mediaforce up from here.
-            if situation == .notRunning || situation == .inTrouble {
+            if situation == .notRunning || situation == .inTrouble || situation == .slow {
                 actions(situation)
                     .controlSize(.large)
                     .padding(.top, 6)
@@ -89,7 +91,7 @@ struct ServerStatusView: View {
             case .inTrouble:
                 Button(Words.restartMediaforce) { confirmingRestart = true }
                     .buttonStyle(.borderedProminent)
-            case .checking, .notSetUp:
+            case .checking, .notSetUp, .slow:
                 EmptyView()
             }
             Button(Words.checkAgain, action: retry)

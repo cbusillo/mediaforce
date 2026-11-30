@@ -10,10 +10,14 @@ controller storage record and the saved sample state the library cards already
 read from the local review cache. It reads no shared media storage, so it
 still answers when that storage is gone, and it starts no work.
 
-Within one read, season approval checks reuse the kinds already measured for
-the window. Seasons outside that report use the normal evidence lookup. The
+The window reads season counts, holds and decisions together. It leaves projected
+savings and review badges to the detailed TV page. Season approval checks share
+one classification of the TV seasons, including seasons with only AV1 files. The
 next request builds a fresh report, so changed measurements and genres apply
 without waiting for a cache to expire.
+
+If a refresh times out, the Mac app says Mediaforce is taking longer to answer
+and keeps the last facts and their timestamp until a refresh succeeds.
 
 ## Sections
 
@@ -240,7 +244,10 @@ null). The page saves those through the folder routes `audio-preset` and
 `series-lifecycle`, and acts on a file through `size-held-decision` (keep this
 copy, or make it again) and `put-original-back`. A Needs you question about a
 file held for its size, or a size question, offers Watch it first, which opens
-this page with that file in the player and its answers beside it.
+this page with that file in the player and its answers beside it. For an original
+eligible for replacement, `picture_check` reports the background packet check. A damaged
+file opens on Replace, with the measured stopping point and expected length when known.
+The replacement action checks the original again before removal.
 
 `GET /api/app/player/{library_item_id}/{side}/index.m3u8` streams one file to
 the page's player as HLS, `side` `compressed` or `original` (the backup of a

@@ -70,6 +70,9 @@ final class MainWindowModel {
             problem = nil
             onFacts?(facts)
             if kindsAttempted.map({ Date.now.timeIntervalSince($0) >= Self.kindsInterval }) ?? true { await refreshKinds(unlessLoading: true) }
+        } catch let error as URLError where error.code == .timedOut {
+            connection = .slow
+            problem = nil
         } catch is DecodingError {
             connection = .failing
             problem = ServerProblem(kind: .unreadableReply, at: .now)

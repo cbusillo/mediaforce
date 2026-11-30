@@ -2,6 +2,7 @@ import Foundation
 
 enum ServerState: Equatable {
     case checking
+    case slow
     case reachable
     case unreachable
     case failing

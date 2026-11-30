@@ -4,7 +4,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import av
-from av.stream import Disposition
 from sqlalchemy import select, update
 
 from mediaforce.core.config import MediaforceConfig
@@ -15,7 +14,7 @@ from mediaforce.core.utils import content_version_fingerprint, file_fingerprint,
 from mediaforce.encoding.delivery_lock import delivery_lock
 from mediaforce.encoding.dispatch_coordination import locked_encode_dispatch
 from mediaforce.library.evidence_state import library_item_source_fingerprint
-from mediaforce.library.probe import stream_duration_seconds
+from mediaforce.library.picture_damage import check_picture
 from mediaforce.library.replacement_service import FileService, ReplacementRefused
 from mediaforce.library.replacement_state import record_replacement, replacement_requests, replacement_state
 from mediaforce.library.service_keys import KeyStore, service_key
@@ -29,29 +28,6 @@ def _check_original(item: dict[str, Any], path: Path) -> None:
     if (file_fingerprint(path, stat, item["duration_seconds"]) != item["fingerprint"]
             or (item["content_version_fingerprint"] and content_version_fingerprint(path, stat) != item["content_version_fingerprint"])):
         raise ReplacementRefused("This file has changed. Scan the library again before replacing it.")
-
-
-def _damaged_picture(path: Path, duration: float) -> bool:
-    try:
-        with av.open(str(path)) as container:
-            video = next((stream for stream in container.streams.video if not stream.disposition & Disposition.attached_pic), None)
-            if video is None:
-                return False
-            declared = stream_duration_seconds({
-                "duration": float(video.duration * video.time_base) if video.duration and video.time_base else None,
-                "tags": video.metadata,
-            }) or duration
-            last = 0.0
-            for packet in container.demux(video):
-                if packet.is_corrupt:
-                    return True
-                if packet.pts is not None and packet.time_base:
-                    last = max(last, float((packet.pts + (packet.duration or 0) - (packet.stream.start_time or 0)) * packet.time_base))
-            return 0 < last < declared - max(declared * 0.02, 2.0)
-    except av.InvalidDataError:
-        return True
-    except av.FFmpegError:
-        raise ReplacementRefused("Mediaforce couldn’t read the original to check it. Try again.") from None
 
 
 def replace_original(config: MediaforceConfig, prefix: str, item_id: int, fingerprint: str, keys: KeyStore,
@@ -114,7 +90,11 @@ def _replace(connection: DBClient, config: MediaforceConfig, prefix: str, item_i
     if confirmation != token:
         raise ReplacementRefused("The server’s file changed. Open Replace again to review it.")
     if "state" not in plan:
-        if not _damaged_picture(path, item["duration_seconds"] or 0):
+        try:
+            picture = check_picture(path, item["duration_seconds"] or 0)
+        except av.FFmpegError:
+            raise ReplacementRefused("Mediaforce couldn’t read the original to check it. Try again.") from None
+        if picture.state != "damaged":
             raise ReplacementRefused("Mediaforce couldn’t confirm damage to this original. Check it in the player.")
         record_replacement(connection, item_id, plan, "prepared")
     if state not in {"deleted", "searched"}:

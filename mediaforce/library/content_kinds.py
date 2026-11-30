@@ -19,7 +19,6 @@ from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import animation_sorts, library_item_evidence_state, library_items, plex_item_metadata, series_metadata, source_admissions, source_measurements, \
     source_transitions, source_versions, source_moves, staged_artifacts, target_production_outcomes, motion_keep_decisions
 from mediaforce.core.type_defs import int_value, object_dict, object_list
-from mediaforce.library.candidate_selection import season_identity
 from mediaforce.library.library_settings import normalize_library_type
 from mediaforce.library.movie_workflow import classify_movie_path
 from mediaforce.library.calculation_reuse import reuse_library_calculation
@@ -159,10 +158,9 @@ def _look_membership(library_type_items: tuple[tuple[str, str], ...], rel_path: 
     if library_type == "movie":
         membership = classify_movie_path(path.as_posix(), root=root)
         return (membership.title_prefix if membership is not None and membership.role == "feature" else None), None
-    if len(path.parts) < 3 or (len(path.parts) == 3 and path.suffix):
+    if library_type != "tv" or len(path.parts) < 3 or (len(path.parts) == 3 and path.suffix):
         return None, None
-    identity = season_identity({"rel_path": path.as_posix()}, library_types=library_types)
-    return (identity.season_prefix, identity.series_prefix) if identity else (None, None)
+    return "/".join(path.parts[:3]), "/".join(path.parts[:2])
 
 
 def _seasons(

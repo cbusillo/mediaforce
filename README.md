@@ -34,7 +34,7 @@ some shows need more, and your results will vary.
   file that came out much smaller than its sample, a computer that needs
   fixing. They appear in one list, with a notification and a Dock
   badge. When a size decision needs comparison clips, Mediaforce tries to make
-  them first. If a file’s picture cannot be verified, its row asks you to check the original.
+  them first. When an original is damaged, its row leads to **Replace**.
 - **Other computers.** Extra Macs and Linux computers can share the work
   over SSH. Mediaforce sets up a Mac for you, can wake a sleeping one when
   work is waiting, and sends files to a computer that cannot see your

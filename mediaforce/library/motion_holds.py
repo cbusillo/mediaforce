@@ -61,7 +61,8 @@ def cadence_safety_partition(
     if not normalized_ids:
         return CadenceSafetyPartition(frozenset(), frozenset(), frozenset())
     items = connection.execute(
-        select(library_items).where(library_items.c.id.in_(normalized_ids))
+        select(library_items.c.id, library_items.c.fingerprint, library_items.c.content_version_fingerprint,
+               library_items.c.missing_since, library_items.c.cadence_summary_json).where(library_items.c.id.in_(normalized_ids))
     ).mappings().fetchall()
     if synchronize:
         for item in items:
@@ -70,10 +71,10 @@ def cadence_safety_partition(
                 item,
                 CADENCE_EVIDENCE_KIND,
             )
-    # Whole stored rows: their summary, source and policy identity decide whether retained
-    # measurements still belong to the item's current source and policy.
     rows = connection.execute(
-        select(library_item_evidence_state).where(
+        select(library_item_evidence_state.c.library_item_id, library_item_evidence_state.c.state, library_item_evidence_state.c.decision_status,
+               library_item_evidence_state.c.summary_sha256, library_item_evidence_state.c.source_fingerprint,
+               library_item_evidence_state.c.policy_hash).where(
             library_item_evidence_state.c.library_item_id.in_(normalized_ids),
             library_item_evidence_state.c.evidence_kind == CADENCE_EVIDENCE_KIND,
         )

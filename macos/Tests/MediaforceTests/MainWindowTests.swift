@@ -345,6 +345,17 @@ final class MainWindowModelTests: XCTestCase {
         XCTAssertEqual(model.notice?.title, ActionNotice.unanswered.title)
     }
 
+    func testSlowRefreshKeepsTheLastFactsAndReportsTheWait() async {
+        let model = model { _ in (200, Data(MainWindowTests.facts.utf8)) }
+        await model.refresh()
+        let heard = model.lastHeard
+        StubServer.respond = { _ in throw URLError(.timedOut) }
+        await model.refresh()
+        XCTAssertEqual(model.connection, .slow)
+        XCTAssertEqual(model.lastHeard, heard)
+        XCTAssertNotNil(model.facts)
+    }
+
     func testARefusedConnectionIsUnreachable() async {
         let model = model { _ in throw URLError(.cannotConnectToHost) }
         await model.refresh()

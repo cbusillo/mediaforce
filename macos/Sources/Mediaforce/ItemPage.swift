@@ -82,15 +82,33 @@ struct ItemPage: View {
                     ScrollViewReader { scroll in
                         ScrollView {
                             VStack(alignment: .leading, spacing: 18) {
+                                let file = facts.selectedFile(selected)
+                                let waiting = facts.waiting.filter { $0.id != file?.id || !$0.leadsWithReplacement }
                                 HStack(alignment: .top) {
                                     ItemHeader(facts: facts, poster: facts.showPrefix.flatMap(model.posters.image(for:)), openShow: openItem)
                                     if let work {
                                         let actions = facts.workActions(work.actions).filter {
-                                            facts.seasonRedo == nil || ($0 != .startCompressing && $0 != .retryUnfinished)
+                                            ($0 != .reviewFiles || !waiting.isEmpty) &&
+                                                (facts.seasonRedo == nil || ($0 != .startCompressing && $0 != .retryUnfinished))
                                         }
-                                        WorkActions(actions: actions, working: working) { action in
+                                        let buttons = WorkActions(actions: actions, working: working) { action in
                                             perform(action, facts, scroll: scroll)
                                         }
+                                        if file?.leadsWithReplacement == true {
+                                            buttons.buttonStyle(.bordered)
+                                        } else {
+                                            buttons.buttonStyle(.borderedProminent)
+                                        }
+                                    }
+                                }
+                                if let file, file.leadsWithReplacement {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Label(Words.fileName(file), systemImage: "exclamationmark.triangle")
+                                            .font(.headline)
+                                        Text(Words.waitingReason(file))
+                                        Button(Words.replacementAction(file.replacement)) { Task { await act(.replaceDamaged(nil), file) } }
+                                            .buttonStyle(.borderedProminent)
+                                            .disabled(actingFiles.contains(file.id))
                                     }
                                 }
                                 if let redo = facts.seasonRedo {
@@ -136,7 +154,7 @@ struct ItemPage: View {
                                     Text(Words.movieQueueStatus(work, queue: facts.movieQueue))
                                         .foregroundStyle(.secondary)
                                 }
-                                if let file = facts.selectedFile(selected) {
+                                if let file {
                                     if file.canPlayOriginal && (file.opensPlayerAutomatically || requestedOriginal == file.id) {
                                         FilePlayer(file: file, model: model) {
                                             Task { await act(.putOriginalBack, file) }
@@ -145,17 +163,12 @@ struct ItemPage: View {
                                     } else if file.canPlayOriginal {
                                         Button("Play original") { requestedOriginal = file.id }
                                     }
-                                    if file.replacement == "searched" {
-                                        Text("Waiting for a new copy to arrive.").foregroundStyle(.secondary)
-                                        Button("Search again") { Task { await act(.replaceDamaged(nil), file) } }
-                                            .disabled(actingFiles.contains(file.id))
-                                    }
                                     if file.keptReason != nil && file.canCompressAsIs == true {
                                         Button(Words.compressAsIs) { Task { await act(.compressAsIs, file) } }
                                     }
                                 }
-                                if !facts.waiting.isEmpty {
-                                    WaitingFiles(files: facts.waiting, actingFiles: actingFiles) { file, action in
+                                if !waiting.isEmpty {
+                                    WaitingFiles(files: waiting, actingFiles: actingFiles) { file, action in
                                         Task { await act(action, file) }
                                     }
                                     .id(SampleFacts.Action.reviewFiles)
@@ -200,7 +213,7 @@ struct ItemPage: View {
         case .retryUnfinished: Task { await run(.retryUnfinished) }
         case .decideMotion: motionDecision = facts
         case .reviewFiles:
-            selected = facts.waiting.first?.id
+            selected = facts.waiting.first { !$0.leadsWithReplacement || $0.id != selected }?.id
             scroll.scrollTo(SampleFacts.Action.reviewFiles, anchor: .top)
         }
     }
@@ -257,7 +270,8 @@ struct ItemPage: View {
     private func watch() async {
         while !Task.isCancelled {
             await refresh()
-            try? await Task.sleep(for: MainWindowModel.refreshInterval)
+            let checking = facts?.files.contains(where: \.checkingPicture) == true
+            try? await Task.sleep(for: checking ? .seconds(5) : MainWindowModel.refreshInterval)
         }
     }
 
@@ -344,7 +358,6 @@ struct WorkActions: View {
         HStack(spacing: 8) {
             ForEach(actions.filter { $0 != .tryAnotherSize && $0 != .makeAgain }, id: \.self) { action in
                 Button(Words.workAction(action)) { perform(action) }
-                    .buttonStyle(.borderedProminent)
             }
         }
         .disabled(working)
@@ -426,8 +439,8 @@ struct WaitingFiles: View {
                 } buttons: {
                     if actingFiles.contains(file.id) {
                         ProgressView().controlSize(.small)
-                    } else if file.replaceFingerprint != nil {
-                        Button(file.replacement == "deleted" ? "Search again" : "Replace…") { act(file, .replaceDamaged(nil)) }
+                    } else if file.replaceFingerprint != nil && !file.checkingPicture {
+                        Button(Words.replacementAction(file.replacement)) { act(file, .replaceDamaged(nil)) }
                     }
                     if let question = file.sizeQuestion {
                         Button(Words.keepTheOriginal) { act(file, .keepOriginal) }

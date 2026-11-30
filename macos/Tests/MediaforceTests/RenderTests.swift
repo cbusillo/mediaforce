@@ -373,6 +373,10 @@ private final class BlockedFilesRenderServer: RenderFixtureServer, @unchecked Se
             ["library_item_id": 3, "name": "Lucifer.S02E03.mkv", "rel_path": "tv/Lucifer/Season 2/Lucifer.S02E03.mkv",
              "episode": 3, "stage": "needs_you", "wait_reason": ["code": "containment_unproven", "computer": "Attic Mini"],
              "bytes": 900000000, "original_backup": false],
+            ["library_item_id": 13, "name": "Lucifer.S02E13.mkv", "rel_path": "tv/Lucifer/Season 2/Lucifer.S02E13.mkv",
+             "episode": 13, "stage": "needs_you", "bytes": 900000000, "original_backup": false,
+             "wait_reason": ["code": "no_quality_safe_candidate"], "replace_fingerprint": "fixture",
+             "picture_check": ["state": "damaged", "stops_at": 3514, "duration": 5525]],
         ]
         return (try? JSONSerialization.data(withJSONObject: item)).map { String(decoding: $0, as: UTF8.self) }
     }

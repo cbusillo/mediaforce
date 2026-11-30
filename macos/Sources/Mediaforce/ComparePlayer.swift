@@ -34,7 +34,10 @@ struct ComparePlayer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if players.failed {
-                Text(couldNotPlay).foregroundStyle(.secondary)
+                HStack {
+                    Text(couldNotPlay).foregroundStyle(.secondary)
+                    Button("Try again") { players.retry() }
+                }
             } else {
                 ComparePicture(players: players, layout: layout, names: clipNames, gettingReady: gettingReady,
                                couldNotPlay: couldNotPlay, view: $view)
@@ -542,6 +545,7 @@ final class ComparePlayers {
     var hearOriginal = false {
         didSet { applySound() }
     }
+    private var source: (main: URL, original: URL?)?
     private var observer: Any?
     private var readiness: [NSKeyValueObservation] = []
     // An opening waiting for a side to load.
@@ -581,6 +585,7 @@ final class ComparePlayers {
     /// Loads the compressed picture and, when there is one to compare with, its original, straight onto the opening
     /// moment.
     func load(compressed: URL, original originalURL: URL?) {
+        source = (compressed, originalURL)
         pause()
         drag = nil
         comparing = originalURL != nil
@@ -590,17 +595,45 @@ final class ComparePlayers {
         duration = 0
         videoSize = .zero
         let move = beginMove(blank: true)
-        main.replaceCurrentItem(with: nil)
-        original.replaceCurrentItem(with: nil)
-        readiness = []
-        for waiting in loading.values { waiting.resume(returning: false) }
-        loading = [:]
+        clearItems()
         if observer == nil {
             observer = main.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
                 MainActor.assumeIsolated { self?.tick(time) }
             }
         }
-        Task { await open(AVURLAsset(url: compressed), originalURL.map { AVURLAsset(url: $0) }, move) }
+        let asset = AVURLAsset(url: compressed)
+        let other = originalURL.map { AVURLAsset(url: $0) }
+        let deadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            // Even when another file has opened, release this attempt's pending asset reads.
+            asset.cancelLoading()
+            other?.cancelLoading()
+            guard let self, move == lastMove, preparing else { return }
+            lastMove = nextRequest()
+            failed = true
+            preparing = false
+            clearItems()
+        }
+        Task {
+            await open(asset, other, move)
+            if move == lastMove && preparing {
+                failed = true
+                preparing = false
+            }
+            deadline.cancel()
+        }
+    }
+
+    func retry() {
+        if let source { load(compressed: source.main, original: source.original) }
+    }
+
+    private func clearItems() {
+        main.replaceCurrentItem(with: nil)
+        original.replaceCurrentItem(with: nil)
+        readiness = []
+        for waiting in loading.values { waiting.resume(returning: false) }
+        loading = [:]
     }
 
     /// The episode's length comes from its playlist alone, and each side is asked for the opening moment before it
@@ -819,6 +852,8 @@ final class ComparePlayers {
     private func itemChanged(_ player: AVPlayer, status: AVPlayerItem.Status, size: CGSize) {
         if status != .unknown { loading.removeValue(forKey: ObjectIdentifier(player))?.resume(returning: status == .readyToPlay) }
         if status == .failed {
+            lastMove = nextRequest()
+            clearItems()
             failed = true
             preparing = false
         } else if status == .readyToPlay, player === main {

@@ -477,7 +477,7 @@ def _classify_summary(summary: Mapping[str, Any], *, source_fingerprint: object)
 def cadence_decision_is_stale(summary: Mapping[str, Any]) -> bool:
     """Whether the stored decision differs from what the current classifier makes of the stored measurements."""
     stored = object_dict(object_dict(summary).get("decision"))
-    current = object_dict(reclassify_cadence_summary(summary).get("decision"))
+    current = _classify_summary(summary, source_fingerprint=_ANY_SOURCE)
     return any(stored.get(key) != current.get(key) for key in ("classification", "status", "transform"))
 
 

@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import tomllib
+from time import monotonic, sleep
 from collections.abc import Iterator
 from contextlib import contextmanager
 import base64
@@ -26,7 +28,9 @@ from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.library.service_keys import KeyStore
 from mediaforce.web.runtime.app_item import item_payload
 from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
-from mediaforce.web.runtime.replace_original import _damaged_picture, replace_original
+from mediaforce.library import picture_damage
+from mediaforce.library.picture_damage import PictureCheck, check_picture
+from mediaforce.web.runtime.replace_original import replace_original
 from mediaforce.library.replacement_state import replacements_needing_attention
 from test_app_item import NOW, SEASON, _episode, config  # noqa: F401
 import test_scanner_runtime
@@ -120,7 +124,13 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
             return offer
         return replace_original(config, rel, item_id, sent, key_store, confirmation=offer["confirmation"], search_only=search_only)
 
-    assert file_facts()["replace_fingerprint"] == fingerprint
+    first = file_facts()
+    assert first["replace_fingerprint"] == fingerprint
+    assert first["picture_check"]["state"] == "checking"
+    deadline = monotonic() + 5
+    while (check := file_facts()["picture_check"])["state"] == "checking" and monotonic() < deadline:
+        sleep(0.01)
+    assert check["state"] == "damaged"
     assert "Settings" in replace()["message"]
     key_store.write(service, "fixture")
     with file_server(service, path, record_missing=True) as (address, searches):
@@ -130,7 +140,7 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
     with file_server(service, path) as (address, searches):
         config.raw["metadata"] = {service: {"base_url": address}}
         assert not replace("stale")["ok"]
-        with patch("mediaforce.web.runtime.replace_original._damaged_picture", return_value=False):
+        with patch("mediaforce.web.runtime.replace_original.check_picture", return_value=PictureCheck("checked")):
             assert not replace()["ok"] and path.exists() and not searches
         preview = replace_original(config, rel, item_id, fingerprint, key_store, confirmation=None)
         assert path.name in preview["target"] and path.exists()
@@ -164,7 +174,7 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         assert not replacements_needing_attention(connection)
         assert not build_folder_workflow_state(connection, SEASON).needs_owner
     assert item_id not in outcomes
-    assert fresh["replace_fingerprint"] is None and fresh["replacement"] is None
+    assert fresh["replace_fingerprint"] is None and fresh["replacement"] is None and fresh["picture_check"] is None
 
 
 def test_replacement_needs_local_confirmation_before_contacting_the_service(library_app: tuple[FastAPI, Path]) -> None:
@@ -191,10 +201,25 @@ def test_short_matroska_video_is_detected_even_when_the_audio_reaches_the_end(tm
                 packet.pts = packet.dts = seconds
                 packet.duration = 1
                 output.mux(packet)
-    assert not _damaged_picture(path, 91)
+    assert check_picture(path, 91).state == "checked"
     with av.open(str(path)) as source:
         last_video_block = max(packet.pos for packet in source.demux(video=0) if packet.pos is not None)
     with path.open("r+b") as damaged:
         damaged.seek(last_video_block)
         damaged.write(bytes([0x82]))
-    assert _damaged_picture(path, 91)
+    result = check_picture(path, 91)
+    assert result.state == "damaged"
+    assert result.stops_at == pytest.approx(46, abs=1)
+    assert result.duration == pytest.approx(91, abs=1)
+
+
+def test_stalled_original_check_releases_its_slot_and_leaves_the_picture_unverified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "stalled.mkv"
+    os.mkfifo(source)
+    fingerprint = file_fingerprint(source, source.stat(), 91)
+    monkeypatch.setattr(picture_damage, "_CHECK_TIMEOUT_SECONDS", 1)
+    assert picture_damage.current_picture_check(source, 91, fingerprint, fingerprint).state == "checking"
+    deadline = monotonic() + 10
+    while (check := picture_damage.current_picture_check(source, 91, fingerprint, fingerprint)).state == "checking" and monotonic() < deadline:
+        sleep(0.05)
+    assert check.state == "unavailable"

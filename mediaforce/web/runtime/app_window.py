@@ -630,7 +630,8 @@ def _possible_original_ids(connection: DBClient) -> set[int]:
         func.coalesce(library_items.c.active_source_version_id, "").not_in(rejected),
     )
     return reuse_library_calculation(
-        connection, "possible_original_ids", (originals,), (), lambda: set(connection.scalars(originals)), copy_result=set.copy,
+        connection, "possible_original_ids", (library_items, source_versions, source_admissions),
+        tuple(HISTORICAL_OUTPUT_PROFILES["known_input_codecs"]), lambda: set(connection.scalars(originals)), copy_result=set.copy,
     )
 
 
@@ -657,7 +658,7 @@ def _compressed_title_prefixes(connection: DBClient) -> set[str]:
         library_items.c.active_source_version_id.in_(outputs.union_all(_rejected_source_versions("mediaforce_stamp", "known_output_match"))),
     ))
     return reuse_library_calculation(
-        connection, "compressed_title_prefixes", (paths,), (),
+        connection, "compressed_title_prefixes", (library_items, staged_artifacts, item_events, source_versions, source_admissions), (),
         lambda: {"/".join(PurePosixPath(path).parts[:2]) for path in connection.scalars(paths)}, copy_result=set.copy,
     )
 
