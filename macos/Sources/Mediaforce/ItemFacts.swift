@@ -12,6 +12,7 @@ struct ItemFacts: Decodable, Sendable {
     let parentPrefix: String?
     private(set) var files: [File]
     let sound: Sound?
+    let leaveAsIs: Bool?
     let stillAiring: StillAiring?
     let movieQueue: MovieQueue?
     var seasonRedo: SeasonRedo?
@@ -314,6 +315,10 @@ extension MediaforceClient {
 
     func setSound(_ showPrefix: String, _ preset: String) async throws -> ItemActionResult {
         try await folderAction(showPrefix, "audio-preset", body: ["preset": preset])
+    }
+
+    func setLeaveAsIs(_ prefix: String, _ keep: Bool) async throws -> ItemActionResult {
+        try await folderAction(prefix, "keep-title", body: ["keep": keep])
     }
 
     func setStillAiring(_ seriesPrefix: String, _ mode: String) async throws -> ItemActionResult {

@@ -28,6 +28,7 @@ from mediaforce.core.utils import timestamp
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_state import EVIDENCE_KINDS, sync_library_item_evidence_state
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
+from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.media_scopes import MediaScopeConflict
 from mediaforce.library.probe import probe_evidence_source
 from mediaforce.library.source_evidence import (
@@ -407,6 +408,7 @@ def queue_original_intake(connection: DBClient, config: MediaforceConfig, *, lim
             select(library_items)
             .where(
                 LIBRARY_ITEM_PRESENT,
+                ~title_is_kept(library_items.c.rel_path),
                 library_items.c.media_root.in_(tuple(config.source_root_map)),
                 or_(
                     (library_items.c.video_codec.in_(HISTORICAL_OUTPUT_PROFILES["known_input_codecs"])

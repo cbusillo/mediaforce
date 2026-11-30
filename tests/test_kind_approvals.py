@@ -2019,6 +2019,7 @@ def test_redo_waits_for_group_approval_then_plans_from_the_archived_episode(tmp_
     from mediaforce.core.utils import content_version_fingerprint
     from mediaforce.execution import resolve_item_quality_source_path, resolve_item_source_path
     from mediaforce.web.runtime.season_redo import stop_redo_season
+    from mediaforce.web.runtime.title_choice import set_title_choice
 
     config = _config(tmp_path)
     config.raw["media"].update(archive_root=str(tmp_path / "Cleanup"), staging_root=str(tmp_path / "staging"),
@@ -2043,6 +2044,11 @@ def test_redo_waits_for_group_approval_then_plans_from_the_archived_episode(tmp_
     waiting, _ = _queue(config, SEASON, load, only_library_item_ids=[item_id], season_redo=True)
     assert waiting.get("code") == "cartoon_approval_needed"
     assert approve_kind(config, "cartoon", SEASON, _approved_on(config, EPISODE, size_mb=150), approved_at="now")["ok"]
+    show = SEASON.rsplit("/", 1)[0]
+    assert set_title_choice(config, show, True)["ok"]
+    refused, _ = _queue(config, SEASON, load, only_library_item_ids=[item_id], season_redo=True)
+    assert not refused["ok"]
+    assert set_title_choice(config, show, False)["ok"]
     queued, manifests = _queue(config, SEASON, load, only_library_item_ids=[item_id], season_redo=True)
     assert queued["ok"], queued
     [item] = manifests[0]["items"]

@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from mediaforce.core.type_defs import object_dict
 from mediaforce.core.db import DBClient
-from mediaforce.core.db_tables import library_item_evidence_state, library_items, motion_keep_decisions
+from mediaforce.core.db_tables import kept_titles, library_item_evidence_state, library_items, motion_keep_decisions
 from mediaforce.encoding.cadence import CADENCE_EVIDENCE_KIND, cadence_awaits_as_is_decision, cadence_policy_snapshot
 from mediaforce.library.calculation_reuse import reuse_library_calculation
 from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds
@@ -131,7 +131,7 @@ def queue_motion_holds(connection: DBClient, decisions: Sequence[CandidateDecisi
         (select(library_items.c.id, library_items.c.status, library_items.c.missing_since, library_items.c.fingerprint,
                 library_items.c.content_version_fingerprint, library_items.c.cadence_summary_json),
          select(library_item_evidence_state).where(library_item_evidence_state.c.evidence_kind == CADENCE_EVIDENCE_KIND),
-         select(motion_keep_decisions)),
+         select(motion_keep_decisions), kept_titles),
         (tuple(decision.item_id for decision in decisions if decision.workflow_lane == "encode"), cadence_policy_snapshot()),
         lambda: _queue_motion_holds(connection, decisions),
     )
