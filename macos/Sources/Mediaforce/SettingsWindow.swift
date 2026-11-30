@@ -1295,7 +1295,7 @@ struct CompressionSettingsForm: View {
                 SettingsRow(Words.sizeGoal, help: Words.sizeGoalScaling(facts.sizeGoalMode)) {
                     HStack(spacing: 6) {
                         AmountField(title: Words.sizeGoal, value: values.sizeGoalMb, format: .number, unit: Words.megabytes)
-                        Text(Words.forAnEpisodeOf)
+                        Text(Words.forARuntimeOf)
                         AmountField(title: Words.minutes, value: values.sizeGoalMinutes, format: .number, unit: Words.minutes)
                     }
                 }

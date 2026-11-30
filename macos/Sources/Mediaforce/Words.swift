@@ -546,8 +546,8 @@ extension Words {
         return Attention.waitingOnYou(facts) > 0 ? waitingForYou : "Up to date"
     }
     static let tryAgain = "Try Again"
-    static let compareNoEpisode = "None of this show's episodes still has its original backup to compare."
-    static let compareUnanswered = "Mediaforce didn't answer, so this show can't play yet."
+    static let compareNoBackup = "No original backup is available to compare."
+    static let compareUnanswered = "Mediaforce didn't answer, so the comparison can't play yet."
     static let spaceSaved = "Space saved"
 
     static func showOnly(_ group: LibraryStateGroup) -> String {
@@ -575,8 +575,8 @@ extension Words {
         return file.episode == nil ? folders : "\(folders), \(fileName(file))"
     }
 
-    static func showBackups(_ seasons: Int, _ bytes: Int64) -> String {
-        "\(count(seasons, "season")), \(size(bytes)) of backups"
+    static func showBackups(_ backups: Int, _ bytes: Int64) -> String {
+        "\(count(backups, "original backup")), \(size(bytes))"
     }
 
     static func deleteBackupsLine(_ count: Int, _ bytes: Int64) -> String {
@@ -835,7 +835,7 @@ extension Words {
         case "needs_attention": "Needs attention"
         case "compressing": "Compressing"
         case "ready": "Ready to compress"
-        default: "No work needed"
+        default: seasonState(code, nil)
         }
     }
 
@@ -1207,7 +1207,7 @@ extension Words {
     static let sizeSection = "Size"
     static let sizeGoal = "Size goal"
     static let megabytes = "MB"
-    static let forAnEpisodeOf = "for an episode of"
+    static let forARuntimeOf = "for a runtime of"
     static let minutes = "minutes"
     static let largestSize = "Largest allowed size"
     static let percentOfOriginal = "% of the original"
@@ -1253,7 +1253,7 @@ extension Words {
 
     static func sizeGoalScaling(_ code: String) -> String {
         switch code {
-        case "normalized": "Scaled to each episode's length, so a longer episode gets more room."
+        case "normalized": "Scaled to each file’s runtime, so longer videos get more room."
         default: "Unknown"
         }
     }
@@ -1265,7 +1265,7 @@ extension Words {
     static func compressionSaveRefused(_ code: String?) -> String {
         switch code {
         case "size_goal_invalid": "The size goal must be between 1 and 100,000 MB."
-        case "size_goal_minutes_invalid": "The episode length for the size goal must be between 1 and 1,440 minutes."
+        case "size_goal_minutes_invalid": "The runtime for the size goal must be between 1 and 1,440 minutes."
         case "largest_size_invalid": "The largest allowed size must be between 1% and 100% of the original."
         case "tallest_picture_invalid": "The tallest picture must be a whole number of pixels from 0 to 4,320."
         case "grain_invalid": "Film grain must be a whole number from 0 to 50."

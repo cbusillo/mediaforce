@@ -107,6 +107,8 @@ struct SpaceSavedPage: View {
 enum SpaceSavedFacts {
     struct Folder: Decodable, Sendable {
         let prefix: String
+        let title: String
+        let scopeLabel: String
         let subtitle: String
         let archivedBackupCount: Int
         let archivedBackupSizeBytes: Int64
@@ -116,7 +118,8 @@ enum SpaceSavedFacts {
     struct Show: Identifiable, Sendable {
         let prefix: String
         let name: String
-        var seasonPrefixes: [String]
+        var prefixes: [String]
+        var backupCount: Int
         var backupBytes: Int64
         var id: String { prefix }
     }
@@ -128,12 +131,15 @@ enum SpaceSavedFacts {
     static func shows(_ folders: [Folder]) -> [Show] {
         var shows: [Show] = []
         for folder in folders where folder.archivedBackupCount > 0 {
-            let prefix = folder.prefix.split(separator: "/").prefix(2).joined(separator: "/")
+            let isSeason = folder.scopeLabel == "Season"
+            let prefix = isSeason ? folder.prefix.split(separator: "/").dropLast().joined(separator: "/") : folder.prefix
             if let index = shows.firstIndex(where: { $0.prefix == prefix }) {
-                shows[index].seasonPrefixes.append(folder.prefix)
+                shows[index].prefixes.append(folder.prefix)
+                shows[index].backupCount += folder.archivedBackupCount
                 shows[index].backupBytes += folder.archivedBackupSizeBytes
             } else {
-                shows.append(Show(prefix: prefix, name: folder.subtitle, seasonPrefixes: [folder.prefix], backupBytes: folder.archivedBackupSizeBytes))
+                shows.append(Show(prefix: prefix, name: isSeason ? folder.subtitle : folder.title, prefixes: [folder.prefix],
+                                  backupCount: folder.archivedBackupCount, backupBytes: folder.archivedBackupSizeBytes))
             }
         }
         return shows
@@ -180,7 +186,7 @@ struct CompareEpisodes: View {
                 ProgressView().frame(maxWidth: 760, minHeight: 200)
             case .noBackupEpisode, .failed:
                 VStack(spacing: 10) {
-                    Text(loaded.failedToLoad ? Words.compareUnanswered : Words.compareNoEpisode)
+                    Text(loaded.failedToLoad ? Words.compareUnanswered : Words.compareNoBackup)
                         .foregroundStyle(.secondary)
                     // Asking again only helps when Mediaforce didn't answer; otherwise another show can be chosen below.
                     if loaded.failedToLoad {
@@ -207,7 +213,7 @@ struct CompareEpisodes: View {
         if loaded.show != show.prefix { loaded = .loading }
         var result = Loaded.noBackupEpisode
         do {
-            for prefix in show.seasonPrefixes {
+            for prefix in show.prefixes {
                 if let found = try await model.client.item(prefix).files.first(where: \.originalBackup) {
                     result = .episode(show: show.prefix, season: prefix, file: found)
                     break
@@ -255,7 +261,7 @@ struct BackupShowTiles: View {
                                 }
                             }
                         Text(show.name).font(.callout.weight(.medium)).lineLimit(2)
-                        Text(Words.showBackups(show.seasonPrefixes.count, show.backupBytes))
+                        Text(Words.showBackups(show.backupCount, show.backupBytes))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -36,7 +36,7 @@ final class MoviesTests: XCTestCase {
 
     func testEachStateCodeLandsInTheWebLibrarysGroup() {
         for (code, group) in groups {
-            XCTAssertEqual(LibraryStateGroup(movieState: code), group, code)
+            XCTAssertEqual(LibraryStateGroup(state: code, needsYou: nil), group, code)
         }
         // Only VR & 3D has files Mediaforce can't compress yet.
         XCTAssertEqual(Set(groups.map { $0.1 }), Set(LibraryStateGroup.allCases).subtracting([.cannotCompressYet]))

@@ -1157,13 +1157,13 @@ def resolution_tier(width: JSONValue, height: JSONValue) -> str | None:
     return None
 
 
-def seed_collection_shape(prefix: str) -> str:
+def seed_collection_shape(prefix: str, library_type: str | None) -> str:
     parts = Path(prefix).parts
-    if len(parts) >= 3 and parts[0].lower() == "tv" and parts[2].lower().startswith("season"):
+    if len(parts) >= 3 and library_type == "tv" and parts[2].lower().startswith("season"):
         return "tv_season"
-    if len(parts) >= 2 and parts[0].lower() == "tv":
+    if len(parts) >= 2 and library_type == "tv":
         return "tv_series"
-    if parts and parts[0].lower() in {"movie", "movies", "films"}:
+    if library_type == "movie":
         return "movie_folder"
     return "library_prefix"
 
@@ -1203,9 +1203,9 @@ def seed_policy_fragment(raw: JSONValue) -> dict[str, Any]:
     )
 
 
-def seed_class_signals(prefix: str, sample_item: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+def seed_class_signals(prefix: str, library_type: str | None, sample_item: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
     suggested_override = object_dict(summary.get("suggested_override"))
-    collection_shape = seed_collection_shape(prefix)
+    collection_shape = seed_collection_shape(prefix, library_type)
     sample_resolution_tier = resolution_tier(sample_item.get("width"), sample_item.get("height"))
     dominant_video_codec = dominant_summary_key(summary.get("video_codecs"))
     video_codecs = object_dict(summary.get("video_codecs"))
@@ -1260,6 +1260,7 @@ def build_seed_policy_payload(
         sample_item: dict[str, Any],
         summary: dict[str, Any],
         metric_support_payload: dict[str, bool],
+        library_type: str | None,
         recent_sessions_payload: list[dict[str, Any]] | None = None,
         requested_experiment: dict[str, Any] | None = None,
         latest_failed_sample_job: dict[str, Any] | None = None,
@@ -1321,7 +1322,7 @@ def build_seed_policy_payload(
                 "policy_focus": seed_policy_fragment(suggested_override),
             },
         },
-        "class_signals": seed_class_signals(prefix, sample_item, summary),
+        "class_signals": seed_class_signals(prefix, library_type, sample_item, summary),
         "base_policy": tuning_policy_focus(base_policy),
         "audio_tradeoff_hint": audio_tradeoff_hint(
             sample_item,
@@ -1441,6 +1442,7 @@ def maybe_seed_baseline_policy(
     )
     learning_context = retrieve_learning_context(
         connection,
+        library_types=config.library_type_map,
         prefix=prefix,
         sample_item=sample_item,
         note=user_note,
@@ -1448,6 +1450,7 @@ def maybe_seed_baseline_policy(
     advisor_routing = advisor_routing_from_config(config)
     payload = build_seed_policy_payload(
         prefix=prefix,
+        library_type=config.library_type_map.get(prefix.partition('/')[0]),
         user_note=user_note,
         base_policy=base_policy,
         sample_item=sample_item,

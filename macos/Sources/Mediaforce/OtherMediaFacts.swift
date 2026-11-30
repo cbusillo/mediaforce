@@ -17,29 +17,15 @@ struct OtherMediaFacts: Decodable, Sendable {
         var needsYou: Bool? = nil
         var id: String { prefix }
 
-        var stateGroup: LibraryStateGroup { LibraryStateGroup(otherMediaState: state, needsYou: needsYou) }
+        var pageState: LibraryPageState? = nil
+        var stateGroup: LibraryStateGroup {
+            LibraryStateGroup(state: pageState?.key ?? state, tone: pageState?.tone, needsYou: pageState?.needsYou ?? needsYou, viewOnly: .cannotCompressYet)
+        }
         var stateRank: Int { stateGroup.rawValue }
         var estimatedSavedSortBytes: Int64 { estimatedSavedBytes ?? -1 }
 
         func matches(_ search: String) -> Bool {
             search.isEmpty || title.localizedStandardContains(search)
-        }
-    }
-}
-
-extension LibraryStateGroup {
-    // Groups the server's VR & 3D state codes into the same groups as TV shows and Movies. Mediaforce can't compress
-    // VR and 3D video yet (cbusillo/mediaforce#188), so a view-only item is not waiting work.
-    init(otherMediaState code: String, needsYou: Bool? = nil) {
-        if needsYou ?? ["cannot_start", "needs_attention"].contains(code) {
-            self = .needsYou
-            return
-        }
-        switch code {
-        case "compressing": self = .inProgress
-        case "ready": self = .readyToCompress
-        case "view_only": self = .cannotCompressYet
-        default: self = .noActiveWork
         }
     }
 }

@@ -24,6 +24,7 @@ from mediaforce.web.runtime.production_approval import EffectiveApproval, LoadCa
     season_prefix_of
 
 PageStateKey = Literal[
+    "view_only", "cannot_start", "needs_file_choice",
     "needs_test",
     "waiting_for_kind",
     "waiting_for_measurement",
@@ -194,9 +195,11 @@ def decide_page_state(facts: PageStateFacts) -> PageState:
 
 
 def _needs_you(state: PageState, facts: PageStateFacts) -> bool:
+    if state.key == "view_only":
+        return False
     workflow = object_dict(facts.workflow)
     return (
-        state.key in {"ready_to_compare", "needs_help"}
+        state.key in {"ready_to_compare", "needs_help", "cannot_start", "needs_file_choice"}
         or state.primary_action == "decide_motion"
         or (state.key == "making_season" and bool(workflow.get("needs_owner")))
         or int(object_dict(workflow.get("counts")).get("publish_stopped") or 0) > 0
@@ -215,6 +218,16 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
     if wait and sample_status not in SAMPLE_RUNNING_STATUSES | SAMPLE_WAITING_STATUSES:
         sample_job, sample_status, calibration = {}, "", None
 
+    if workflow.get("state") == "browse_only" or workflow.get("view_only"):
+        return PageState("view_only", "quiet")
+    if workflow.get("cannot_start"):
+        return PageState("cannot_start", "attention", recovery_kind="files", primary_action="review_files")
+    if workflow.get("state") == "explicit_selection_required":
+        return PageState("needs_file_choice", "attention", recovery_kind="files", primary_action="review_files")
+    if workflow.get("needs_motion_choice"):
+        return PageState("motion_held", "attention", primary_action="decide_motion")
+    if workflow.get("state") == "motion_held" or workflow.get("all_motion_held"):
+        return PageState("motion_held", "quiet")
     if lane == "processing":
         return PageState("making_season", "active", source_job=_source_job(encode_job, "encode"))
     file_states = object_dict(workflow.get("state_counts"))
@@ -283,6 +296,7 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
         if _staged_files_block_finish(facts.staged_integrity):
             return PageState("finish_blocked", "attention")
         return PageState("ready_to_finish", "ready", primary_action=_workflow_action(workflow, "promote_outputs"))
+
     if lane == "complete" or workflow.get("state") == "complete":
         return PageState("finished", "success")
 
@@ -359,6 +373,20 @@ def folder_page_state(
         lifecycle=lifecycle,
     )
     return decide_page_state(facts).to_payload()
+
+
+def title_workflow(title: Mapping[str, Any], workflow: Mapping[str, Any]) -> dict[str, Any]:
+    readiness = object_dict(title.get("profile_readiness")).get("state")
+    lane = workflow.get("primary_lane")
+    counts = object_dict(workflow.get("counts"))
+    return {
+        **workflow,
+        "view_only": readiness == "browse_only" or title.get("availability") == "browse_only",
+        "cannot_start": readiness == "blocked" or lane != "complete" and bool(title.get("promotion_conflicts"))
+                        or lane == "blocked" and workflow.get("state") != "explicit_selection_required",
+        "needs_motion_choice": title.get("needs_motion_choice"),
+        "all_motion_held": workflow.get("state") == "held" and 0 < int(counts.get("motion_held") or 0) == counts.get("held"),
+    }
 
 
 def card_page_states(

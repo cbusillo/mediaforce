@@ -85,18 +85,27 @@ enum LibraryStateGroup: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
 }
 
+struct LibraryPageState: Decodable, Sendable {
+    let key: String
+    let tone: String?
+    let needsYou: Bool
+}
+
 extension LibraryStateGroup {
-    init(_ seasons: [TVShowsFacts.Season]) {
-        let tones = Set(seasons.compactMap(\.tone))
-        let states = Set(seasons.compactMap(\.state))
-        if seasons.contains(where: \.needsYou) {
+    init(state: String?, tone: String? = nil, needsYou: Bool?, viewOnly: Self = .noActiveWork) {
+        if needsYou ?? ["cannot_start", "needs_file_choice", "needs_motion_choice", "needs_attention"].contains(state) {
             self = .needsYou
-        } else if tones.contains("active") || states.contains("sample_waiting") {
+        } else if tone == "active" || state == "sample_waiting" || state == "compressing" {
             self = .inProgress
-        } else if tones.contains("ready") || states.contains("needs_test") {
+        } else if tone == "ready" || state == "needs_test" || state == "ready" {
             self = .readyToCompress
         } else {
-            self = .noActiveWork
+            self = state == "view_only" ? viewOnly : .noActiveWork
         }
+    }
+
+    init(_ seasons: [TVShowsFacts.Season]) {
+        self = seasons.map { Self(state: $0.state, tone: $0.tone, needsYou: $0.needsYou) }
+            .min { $0.rawValue < $1.rawValue } ?? .noActiveWork
     }
 }

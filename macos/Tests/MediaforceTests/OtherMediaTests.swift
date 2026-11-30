@@ -36,7 +36,7 @@ final class OtherMediaTests: XCTestCase {
 
     func testEachStateCodeLandsInItsGroup() {
         for (code, group) in groups {
-            XCTAssertEqual(LibraryStateGroup(otherMediaState: code), group, code)
+            XCTAssertEqual(LibraryStateGroup(state: code, needsYou: nil, viewOnly: .cannotCompressYet), group, code)
         }
         XCTAssertEqual(Set(groups.map { $0.1 }), Set(LibraryStateGroup.allCases))
     }
