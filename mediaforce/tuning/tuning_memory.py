@@ -1,6 +1,7 @@
 import json
 import re
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -121,6 +122,7 @@ def promote_learning_artifact(
 def retrieve_learning_context(
         connection: DBClient,
         *,
+        library_types: Mapping[str, str],
         prefix: str,
         sample_item: dict[str, Any],
         note: str,
@@ -139,7 +141,7 @@ def retrieve_learning_context(
     ).mappings().fetchall()
     desired_tags = set(_artifact_tags(prefix=prefix, sample_item=sample_item, note=note, response={}))
     normalized_prefix = str(prefix).strip().strip("/")
-    requested_series_root = _season_root_prefix(normalized_prefix) or _series_root_prefix(normalized_prefix)
+    requested_series_root = _series_root(normalized_prefix, library_types)
     ranked: list[tuple[int, str, dict[str, Any]]] = []
     for row in candidate_rows:
         try:
@@ -150,7 +152,7 @@ def retrieve_learning_context(
         overlap = len(desired_tags.intersection(tags))
         artifact_prefix = str(row["prefix"] or "").strip().strip("/")
         same_prefix = int(artifact_prefix == normalized_prefix)
-        artifact_series_root = _season_root_prefix(artifact_prefix) or _series_root_prefix(artifact_prefix)
+        artifact_series_root = _series_root(artifact_prefix, library_types)
         same_series = int(bool(requested_series_root and artifact_series_root == requested_series_root))
         if not same_prefix and not same_series:
             continue
@@ -195,13 +197,12 @@ def _json_object(raw: Any) -> dict[str, Any]:
 def sibling_approved_season_memory(
         connection: DBClient,
         *,
+        library_types: Mapping[str, str],
         prefix: str,
 ) -> dict[str, Any] | None:
     normalized_prefix = str(prefix).strip().strip("/")
-    root_prefix = _season_root_prefix(normalized_prefix)
-    series_root_scope = root_prefix is None
-    if root_prefix is None:
-        root_prefix = _series_root_prefix(normalized_prefix)
+    root_prefix = _series_root(normalized_prefix, library_types)
+    series_root_scope = root_prefix == normalized_prefix
     if root_prefix is None:
         return None
 
@@ -220,9 +221,9 @@ def sibling_approved_season_memory(
         artifact_prefix = str(row["prefix"] or "").strip().strip("/")
         if not artifact_prefix or artifact_prefix == normalized_prefix:
             continue
-        if not _is_season_prefix(artifact_prefix):
+        if len(Path(artifact_prefix).parts) != 3:
             continue
-        if _season_root_prefix(artifact_prefix) != root_prefix:
+        if _series_root(artifact_prefix, library_types) != root_prefix:
             continue
         tags = {str(value).strip() for value in json.loads(str(row["tags_json"] or "[]"))}
         if "decision:accepted" not in tags:
@@ -364,29 +365,13 @@ def _artifact_tags(*, prefix: str, sample_item: dict[str, Any], note: str, respo
     return sorted(tags)
 
 
-def _season_root_prefix(prefix: str) -> str | None:
-    parts = Path(str(prefix).strip().strip("/")).parts
-    if len(parts) < 3:
+def _series_root(prefix: str, library_types: Mapping[str, str]) -> str | None:
+    parts = Path(prefix).parts
+    if len(parts) < 2 or library_types.get(parts[0]) != "tv":
         return None
-    if parts[0].lower() != "tv":
+    if len(parts) > 2 and not parts[2].lower().startswith("season"):
         return None
-    if not parts[2].lower().startswith("season"):
-        return None
-    return str(Path(parts[0]) / parts[1])
-
-
-def _series_root_prefix(prefix: str) -> str | None:
-    parts = Path(str(prefix).strip().strip("/")).parts
-    if len(parts) != 2:
-        return None
-    if parts[0].lower() != "tv":
-        return None
-    return str(Path(parts[0]) / parts[1])
-
-
-def _is_season_prefix(prefix: str) -> bool:
-    parts = Path(str(prefix).strip().strip("/")).parts
-    return len(parts) == 3 and parts[0].lower() == "tv" and parts[2].lower().startswith("season")
+    return "/".join(parts[:2])
 
 
 def _season_label(prefix: str) -> str:
