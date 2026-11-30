@@ -30,7 +30,7 @@ from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import media_scope_from_prefix
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
 from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes
-from mediaforce.library.motion_keep_state import library_item_source_sql, title_path_matches
+from mediaforce.library.motion_keep_state import library_item_source_sql
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
 from mediaforce.web.runtime.host_runtime import running_encode_counts_by_host
@@ -63,7 +63,7 @@ class _Item:
     rel_path: str
     kind: str
     size_bytes: int
-    promoted: bool
+    status: str
     # Read for every item several times per window, so each path is split once.
     parts: tuple[str, ...] = field(init=False)
     show_prefix: str | None = field(init=False)
@@ -73,6 +73,10 @@ class _Item:
         self.parts = PurePosixPath(self.rel_path).parts
         self.show_prefix = "/".join(self.parts[:2]) if self.kind == "tv" and len(self.parts) >= 3 else None
         self.season_prefix = "/".join(self.parts[:3]) if self.kind == "tv" and len(self.parts) >= 4 else None
+
+    @property
+    def promoted(self) -> bool:
+        return self.status == PROMOTED
 
     @property
     def title_prefix(self) -> str | None:
@@ -119,7 +123,7 @@ def app_window_payload(
 ) -> dict[str, Any]:
     items = _present_items(connection, library_types)
     promotions = _promotions(connection)
-    kept = _kept_original_rows(connection)
+    kept = _kept_original_rows(connection, items, promotions)
     seasons = _seasons(items)
     cards = [card for card in season_cards if card.get("prefix")]
     kinds = list(kinds)
@@ -211,7 +215,7 @@ def _present_items(
             rel_path=str(row["rel_path"]),
             kind=library_types.get(str(row["media_root"]), "other"),
             size_bytes=int(row["size_bytes"] or 0),
-            promoted=row["status"] == PROMOTED,
+            status=row["status"],
         )
         for row in rows
     ]
@@ -238,7 +242,7 @@ def _promotions(connection: DBClient) -> dict[int, _Promotion]:
     }
 
 
-def _kept_original_rows(connection: DBClient) -> dict[int, Mapping[str, Any]]:
+def _kept_original_rows(connection: DBClient, items: list[_Item], promotions: Mapping[int, _Promotion]) -> dict[int, Mapping[str, Any]]:
     rows = connection.execute(
         select(
             motion_keep_decisions.c.library_item_id,
@@ -249,16 +253,13 @@ def _kept_original_rows(connection: DBClient) -> dict[int, Mapping[str, Any]]:
         .select_from(motion_keep_decisions.join(library_items, motion_keep_decisions.c.library_item_id == library_items.c.id))
         .where(LIBRARY_ITEM_PRESENT, motion_keep_decisions.c.source_fingerprint == library_item_source_sql())
     ).mappings()
-    kept = {int(row["library_item_id"]): row for row in rows}
-    for item_id, path, kept_at in connection.execute(
-        select(library_items.c.id, library_items.c.rel_path, kept_titles.c.kept_at)
-        .join(kept_titles, title_path_matches(library_items.c.rel_path))
-        .outerjoin(staged_artifacts, staged_artifacts.c.library_item_id == library_items.c.id)
-        .where(LIBRARY_ITEM_PRESENT, library_items.c.status.not_in(("promoted", "encoding")), staged_artifacts.c.promoted_at.is_(None))
-    ):
-        parts = PurePosixPath(path).parts
-        prefix = "/".join(parts[:3] if len(parts) > 3 and SEASON_PATTERN.match(parts[2]) else parts[:2])
-        kept[item_id] = {"prefix": prefix, "reason_code": "title", "kept_at": kept_at}
+    kept: dict[int, Mapping[str, Any]] = {int(row["library_item_id"]): row for row in rows}
+    titles = dict(connection.execute(select(kept_titles.c.prefix, kept_titles.c.kept_at)).all())
+    if titles:
+        for item in items:
+            prefix = item.title_prefix
+            if prefix in titles and item.status not in {PROMOTED, "encoding"} and item.item_id not in promotions:
+                kept[item.item_id] = {"prefix": item.season_prefix or prefix, "reason_code": "title", "kept_at": titles[prefix]}
     return kept
 
 

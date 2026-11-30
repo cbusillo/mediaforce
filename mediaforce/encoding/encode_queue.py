@@ -16,9 +16,10 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from mediaforce.core.db import DBClient
 from mediaforce.core.db import DBRow
 from mediaforce.core.db_tables import encode_jobs
-from mediaforce.core.db_tables import encode_queue_state
+from mediaforce.core.db_tables import encode_queue_state, library_items
 from mediaforce.core.type_defs import int_value, object_dict, object_list
-from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, scope_prefix_overlap_filter
+from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, scope_prefix_overlap_filter, scope_rel_path_filter
+from mediaforce.library.motion_keep_state import kept_original_clause
 
 DEFAULT_QUEUE_NAME = "heavy"
 DEFAULT_SCHEDULER_POLICY = {
@@ -186,6 +187,36 @@ def save_encode_job(connection: DBClient, payload: dict[str, Any]) -> None:
             set_={column: getattr(statement.excluded, column) for column in values if column != "job_id"},
         )
     )
+
+
+def stop_pending_scope_encodes(connection: DBClient, prefix: str, reason: str, now: str) -> None:
+    connection.execute(update(encode_jobs).where(
+        scope_rel_path_filter(encode_jobs.c.prefix, prefix),
+        encode_jobs.c.status.in_(QUEUED_ENCODE_JOB_STATUSES)
+        | ((encode_jobs.c.job_kind == "folder") & (encode_jobs.c.status == "running")),
+    ).values(status="stopped", terminal_reason=reason, waiting_reason=None, finished_at=now, updated_at=now))
+
+
+def remove_kept_encode_files(connection: DBClient, job: dict[str, Any], now: str) -> bool:
+    files = _manifest_files(Path(job["manifest_path"]))
+    indexes = encode_run_manifest_indexes(job, len(files))
+    ids = {files[index].library_item_id for index in indexes}
+    paths = {files[index].rel_path for index in indexes if not files[index].library_item_id}
+    kept = connection.execute(select(library_items.c.id, library_items.c.rel_path).where(
+        library_items.c.id.in_(ids) | library_items.c.rel_path.in_(paths), kept_original_clause(library_items.c.id),
+    )).all()
+    if not kept:
+        return False
+    kept_ids = {row.id for row in kept}
+    kept_paths = {row.rel_path for row in kept}
+    remaining = [index for index in indexes if files[index].library_item_id not in kept_ids and files[index].rel_path not in kept_paths]
+    if remaining:
+        job.update(manifest_indexes=remaining, item_count=len(remaining), updated_at=now)
+    else:
+        job.update(status="stopped", terminal_reason="kept_original", error="You chose to keep this file original.",
+                   waiting_reason=None, finished_at=now, updated_at=now)
+    save_encode_job(connection, job)
+    return not remaining
 
 
 def persisted_encode_host_payload(payload: dict[str, Any] | None) -> dict[str, Any]:

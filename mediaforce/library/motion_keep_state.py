@@ -1,4 +1,4 @@
-"""Which files the owner kept original for their motion pattern, read the same way everywhere.
+"""Files kept by title and files kept for a particular source fingerprint.
 
 A choice in `motion_keep_decisions` holds only while the file's source fingerprint is the one it was
 made for. Every reader treats a different fingerprint as lapsed, and the scanner removes the choice in
@@ -29,12 +29,8 @@ def library_item_source_sql() -> ColumnElement[Any]:
     )
 
 
-def title_path_matches(path: ColumnElement[Any]) -> ColumnElement[bool]:
-    return (path == kept_titles.c.prefix) | scope_descendant_filter(path, kept_titles.c.prefix)
-
-
 def title_is_kept(path: ColumnElement[Any]) -> ColumnElement[bool]:
-    return exists().where(title_path_matches(path)).correlate_except(kept_titles)
+    return exists().where((path == kept_titles.c.prefix) | scope_descendant_filter(path, kept_titles.c.prefix)).correlate_except(kept_titles)
 
 
 def kept_original_clause(library_item_id: ColumnElement[Any]) -> ColumnElement[bool]:
@@ -80,7 +76,7 @@ def kept_original_item_ids(
 
 
 def any_keep_decision(connection: DBClient) -> bool:
-    """Whether any file has a keep-original choice stored, current or not; a cheap guard before reading jobs."""
+    """Whether there is a title or file choice to check before dispatch."""
     return bool(connection.scalar(select(exists().select_from(motion_keep_decisions) | exists().select_from(kept_titles))))
 
 

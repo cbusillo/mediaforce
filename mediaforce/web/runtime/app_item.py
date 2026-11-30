@@ -13,12 +13,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import literal, select
 
 from mediaforce.core.media_storage import probe_media_path
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_readonly_db
-from mediaforce.core.db_tables import kept_titles, library_items, motion_keep_decisions, staged_artifacts
+from mediaforce.core.db_tables import library_items, motion_keep_decisions, staged_artifacts
 from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
@@ -27,7 +27,7 @@ from mediaforce.library.media_scopes import MediaScope, resolve_media_scope
 from mediaforce.library.replacement_state import replacement_requests, replacement_state
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.library.motion_holds import compressible_motion_files, queue_motion_holds
-from mediaforce.library.motion_keep_state import library_item_source_sql
+from mediaforce.library.motion_keep_state import library_item_source_sql, title_is_kept
 from mediaforce.library.staged_validation import staged_validation_outcome
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.web.runtime.app_window import season_identity
@@ -63,9 +63,8 @@ def item_payload(
             candidate_eligibility=workflow_eligibility(decisions, motion_holds),
             library_types=config.library_type_map,
         )
-        title_prefix = "/".join(PurePosixPath(scope.prefix).parts[:2])
-        title_kept = bool(connection.scalar(select(kept_titles.c.prefix).where(kept_titles.c.prefix == title_prefix)))
-        requests = {} if title_kept else replacement_requests(connection, [item.item_id for item in workflow.items])
+        title_kept = bool(connection.scalar(select(title_is_kept(literal(scope.prefix)))))
+        requests = replacement_requests(connection, [item.item_id for item in workflow.items])
         items = [item for item in workflow.items if item.state != "missing" or item.item_id in requests]
         if not items:
             return None

@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import item_events, library_items
-from mediaforce.library.motion_keep_state import library_item_source_sql, title_is_kept
+from mediaforce.library.motion_keep_state import library_item_source_sql
 from mediaforce.core.utils import timestamp
 
 REPLACEMENT_EVENT = "original_replacement"
@@ -46,7 +46,7 @@ def replacements_needing_attention(connection: DBClient) -> list[dict[str, str]]
     if not requests:
         return []
     rows = connection.execute(select(library_items.c.id, library_items.c.rel_path, library_item_source_sql(),
-                                     library_items.c.missing_since).where(library_items.c.id.in_(requests), ~title_is_kept(library_items.c.rel_path)))
+                                     library_items.c.missing_since).where(library_items.c.id.in_(requests)))
     return [{"path": path, "state": state} for item_id, path, fingerprint, missing in rows
             if (state := replacement_state(requests[item_id], fingerprint, missing is not None))
             in {"deleted", "prepared", "returned_damaged"}]

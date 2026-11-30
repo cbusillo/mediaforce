@@ -11,7 +11,9 @@ from sqlalchemy import select
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
 from mediaforce.core.db_tables import calibration_jobs, encode_jobs, item_events, library_items, motion_keep_decisions, staged_artifacts
+from mediaforce.encoding.encode_queue import load_encode_job
 from mediaforce.library.representatives import load_representative_candidate_rows
+from mediaforce.tuning.calibration_jobs import sample_failures_in_a_row
 from mediaforce.web.runtime.title_choice import set_title_choice
 from mediaforce.encoding.staging import FAR_BELOW_PREDICTION_CHECK
 from mediaforce.web.runtime.app_item import item_payload, player_source
@@ -114,6 +116,22 @@ def test_leaving_a_title_keeps_future_episodes_and_restores_only_the_title_choic
     assert published["original_backup"]
 
 
+def test_a_library_job_keeps_its_other_title_when_one_show_is_left_alone(config: MediaforceConfig, tmp_path: Path) -> None:
+    manifest = tmp_path / "run.json"
+    with open_db(config.paths.db_path) as connection:
+        chosen = _episode(connection, tmp_path, 1, size=110)
+        other = _episode(connection, tmp_path, 2, size=120)
+        connection.execute(library_items.update().where(library_items.c.id == other).values(rel_path="tv/Showtime/Season 1/e.mkv"))
+        manifest.write_text(json.dumps({"items": [{"library_item_id": chosen}, {"library_item_id": other}]}), encoding="utf-8")
+        connection.execute(encode_jobs.insert().values(job_id="mixed", prefix="tv", status="retry_backoff", manifest_path=str(manifest),
+                                                       item_count=2, host_json="{}", created_at=NOW, updated_at=NOW))
+
+    assert set_title_choice(config, "tv/Show", True)["ok"]
+    with open_db(config.paths.db_path) as connection:
+        job = load_encode_job(connection, "mixed")
+        assert job and (job["status"], job["manifest_indexes"], job["item_count"]) == ("retry_backoff", [1], 1)
+
+
 @pytest.mark.parametrize(("title", "file"), [("movies/Concert", "movies/Concert/Feature.mkv"), ("movies/Concert.mkv", "movies/Concert.mkv")])
 def test_movie_choice_excludes_its_sample_even_from_a_library_wide_job(
     config: MediaforceConfig, tmp_path: Path, title: str, file: str,
@@ -124,16 +142,19 @@ def test_movie_choice_excludes_its_sample_even_from_a_library_wide_job(
             rel_path=file, media_root="movies", file_name=Path(file).name, parent_dir=str(Path(file).parent),
         ))
         connection.execute(calibration_jobs.insert().values(
-            job_id="sample", prefix="movies", status="queued", lane="sample", action="baseline", host_json="{}", policy_json="{}",
+            prefix="movies", lane="sample", action="baseline", host_json="{}", policy_json="{}",
             sample_item_json=json.dumps({"rel_path": file}), created_at=NOW, updated_at=NOW,
-        ))
+        ), [{"job_id": "sample", "status": "queued"}, {"job_id": "finished-sample", "status": "pending_review"}])
 
     assert not set_title_choice(config, "movies", True)["ok"]
     assert set_title_choice(config, title, True)["ok"]
     facts = item_payload(config, title, sound=lambda _: None)
     assert facts and facts["leave_as_is"] and facts["files"][0]["stage"] == "kept_original"
     with open_db(config.paths.db_path) as connection:
-        assert connection.scalar(select(calibration_jobs.c.status)) == "stopped"
+        assert dict(connection.execute(select(calibration_jobs.c.job_id, calibration_jobs.c.status)).all()) == {
+            "sample": "cancelled", "finished-sample": "pending_review",
+        }
+        assert sample_failures_in_a_row(connection, "movies", limit=3) == 0
         assert not load_representative_candidate_rows(connection, config, "movies")[1]
     assert set_title_choice(config, title, False)["ok"]
     with open_db(config.paths.db_path) as connection:

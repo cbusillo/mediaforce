@@ -42,7 +42,7 @@ def motion_hold_files_payload(
     rel_paths = {
         decision.item_id: str(decision.row["rel_path"] or "")
         for decision in decisions
-        if decision.workflow_lane == "encode"
+        if decision.workflow_lane == "encode" and not decision.row.get("title_kept")
     }
     held_ids = sorted((item_id for item_id in motion_holds.held if item_id in rel_paths), key=rel_paths.__getitem__)
     kept_ids = sorted((item_id for item_id in motion_holds.kept if item_id in rel_paths), key=rel_paths.__getitem__)

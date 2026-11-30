@@ -809,13 +809,13 @@ production_holds = Table(
 )
 Index("idx_production_holds_status", production_holds.c.status)
 
-# The owner's choice to keep a file held for its motion pattern original, bound to the source it was made for.
 kept_titles = Table(
     "kept_titles", metadata,
     Column("prefix", Text, primary_key=True),
     Column("kept_at", Text, nullable=False),
 )
 
+# The owner's choice to keep a file held for its motion pattern original, bound to the source it was made for.
 motion_keep_decisions = Table(
     "motion_keep_decisions",
     metadata,
