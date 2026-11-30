@@ -159,3 +159,28 @@ signed app that starts at login and updates itself, use the download above.
   comes first.
 
 Mediaforce is released under the [MIT License](LICENSE).
+
+## Security reporting
+
+Use the repository's [security policy](https://github.com/cbusillo/mediaforce/security/policy) to report a vulnerability.
+
+Omit media files, library paths, and host names.
+
+### Supported versions
+
+Only the latest release and current `main` are supported. Fixes ship from
+`main`.
+
+### Scope
+
+Relevant reports include:
+
+- the web app letting someone replace, delete, or publish files without the
+  approvals it requires;
+- requests or settings that read or write outside the configured library and
+  working folders;
+- encode host passwords or keys leaking, or unsafe handling of media files
+  and settings passed to encode hosts or FFmpeg; and
+- dependency or GitHub Actions supply-chain problems.
+
+Problems in FFmpeg or other encoders should go to those projects.
