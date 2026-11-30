@@ -15,7 +15,7 @@ from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import library_items, plex_item_metadata, staged_artifacts
 from mediaforce.core.type_defs import int_value, mapping_dict, object_dict
 from mediaforce.core.utils import filesystem_collision_key
-from mediaforce.library.candidate_selection import CandidateDecision, project_candidates, workflow_eligibility
+from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, project_candidates, workflow_eligibility
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import resolve_media_scope, resolve_media_scopes, scope_rel_path_filter
 from mediaforce.library.motion_holds import queue_motion_holds
@@ -244,6 +244,7 @@ def load_movie_library_payload(
         prefixes: list[str] | None = None,
         catalog_destinations: bool = False,
         include_estimates: bool = True,
+        motion_holds: MotionHolds | None = None,
         candidate_decisions: list[CandidateDecision] | None = None,
 ) -> dict[str, Any]:
     libraries = _movie_libraries(config)
@@ -308,7 +309,7 @@ def load_movie_library_payload(
     )
     decisions_by_item = {decision.item_id: decision for decision in decisions}
     # A movie the queue leaves out for its motion pattern is held here too, so the library never offers it.
-    motion = queue_motion_holds(connection, decisions)
+    motion = motion_holds if motion_holds is not None else queue_motion_holds(connection, decisions)
     eligibility = workflow_eligibility(decisions, motion)
     for grouped in grouped_rows.values():
         for row, membership in grouped:
@@ -583,6 +584,7 @@ def _title_payload(
             "label": metrics.get("review_badge_label"),
             "tone": metrics.get("review_badge_tone"),
             "detail": metrics.get("review_badge_detail"),
+            "source": metrics.get("review_badge_source"),
         } if include_details else None,
         "promotion_conflicts": conflicts if include_details else [],
         "members": members,

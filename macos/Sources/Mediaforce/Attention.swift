@@ -117,7 +117,7 @@ struct Attention: Equatable, Sendable {
         }
         let titles = facts.work.titlesNeedingYou.map { title in
             AttentionNotice(id: title.noticeID, title: "\(title.title) needs you",
-                            body: Words.movieState(title.state), opens: .item(title.prefix))
+                            body: title.question, opens: .item(title.prefix))
         }
         let originals = (facts.originalPreviews ?? []).map { preview in
             let waitingOnly = preview.waiting != nil && preview.problem == nil

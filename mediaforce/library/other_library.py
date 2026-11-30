@@ -12,7 +12,7 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import library_items, staged_artifacts
 from mediaforce.core.type_defs import mapping_dict, object_dict
-from mediaforce.library.candidate_selection import CandidateDecision, project_candidates, workflow_eligibility
+from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, project_candidates, workflow_eligibility
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, resolve_media_scopes, scope_rel_path_filter
 from mediaforce.library.motion_holds import queue_motion_holds
@@ -36,6 +36,7 @@ def load_other_library_payload(
         *,
         include_details: bool,
         metrics_by_prefix: OtherMetrics | None = None,
+        motion_holds: MotionHolds | None = None,
         candidate_decisions: list[CandidateDecision] | None = None,
 ) -> dict[str, Any]:
     libraries = _other_libraries(config)
@@ -104,7 +105,7 @@ def load_other_library_payload(
         build_folder_workflow_states_for_scopes(
             connection,
             [scopes[prefix] for prefix in visible_prefixes],
-            candidate_eligibility=workflow_eligibility(decisions, queue_motion_holds(connection, decisions)),
+            candidate_eligibility=workflow_eligibility(decisions, motion_holds or queue_motion_holds(connection, decisions)),
         )
         if include_details and visible_prefixes
         else {}

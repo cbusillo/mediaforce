@@ -68,7 +68,16 @@ struct MainWindowFacts: Decodable, Sendable {
         let state: String
         let bytes: Int64
         let fileChoices: [String]?
-        var noticeID: String { "title:\(prefix):\(state)" }
+        let reason: String?
+        var noticeID: String { "title:\(prefix):\(reason ?? state)" }
+        var question: String {
+            switch reason {
+            case "destination_conflict": "Check where the compressed file would be saved."
+            case "other_profile": "Check the files and compression settings for this title."
+            case "sample_review": "Review this title’s sample."
+            default: Words.movieState(state)
+            }
+        }
     }
 
     struct WaitingFile: Decodable, Sendable {

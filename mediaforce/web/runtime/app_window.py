@@ -23,13 +23,13 @@ from mediaforce.encoding.encode_queue import (
     RUNNABLE_ENCODE_JOB_KINDS, count_pending_encode_work, list_encode_jobs, load_queue_state,
 )
 from mediaforce.library.calculation_reuse import LibraryCalculations, reuse_library_calculation
-from mediaforce.library.candidate_selection import SEASON_PATTERN, encode_candidate_decisions, workflow_eligibility
+from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, SEASON_PATTERN, project_candidates, workflow_eligibility
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import original_check_wait_reasons, paused_check_folders
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import MediaScopeConflict, media_scope_from_prefix, resolve_media_scopes
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
-from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes, unfinished_file_states
+from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, build_folder_workflow_states_for_scopes, unfinished_file_states
 from mediaforce.library.other_profiles import other_group_scope_for_rel_path
 from mediaforce.library.motion_holds import queue_motion_holds
 from mediaforce.web.runtime.episode_progress import load_season_episode_progress
@@ -106,6 +106,9 @@ class _Season:
     item_ids: list[int] = field(default_factory=list)
 
 
+LibraryQuestionRows = tuple[list[dict[str, Any]], list[dict[str, Any]]]
+
+
 def app_window_payload(
         connection: DBClient,
         *,
@@ -118,7 +121,7 @@ def app_window_payload(
         production_roots: Collection[str] | None = None,
         kinds: Iterable[Mapping[str, Any]] = (),
         remaking_samples: Collection[str] = (),
-        file_questions: Callable[[list[_Item], set[str]], list[dict[str, Any]]] | None = None,
+        library_questions: Callable[[list[_Item], set[str]], LibraryQuestionRows] | None = None,
         file_sample_cards: Callable[[Iterable[str]], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     items = _present_items(connection, library_types)
@@ -140,6 +143,7 @@ def app_window_payload(
                     if kind["sample_season"] and (kind.get("sample_ready", True) or kind.get("sample_status") in {"failed", "stopped", "needs_attention", "missing_clips", "choose_size"})}
     unfinished = [item for item in items if item.kind != "tv" and not item.promoted]
     replacements = replacements_needing_attention(connection)
+    file_questions, title_rows = library_questions(unfinished, {row["path"] for row in replacements}) if library_questions else ([], [])
     sample_cards = list(cards)
     if file_sample_cards is not None:
         sample_cards.extend(file_sample_cards(item.rel_path for item in unfinished if item.item_id not in kept))
@@ -153,14 +157,14 @@ def app_window_payload(
     computers = list(computers)
     short_windows = _computers_whose_window_fits_no_waiting_file(connection, computers, now=observed_at)
     computer_states = [_computer(row, window_too_short=row.get("key") in short_windows) for row in computers]
-    return {
+    payload = {
         "schema_version": SCHEMA_VERSION,
         "observed_at": observed_at.isoformat(timespec="seconds"),
         "work": {
             **_work(connection, controller_storage, storage_admits_work, computer_states, library_types, {item.rel_path for item in items if item.kind != "tv"}),
             "kinds_needing_you": pending_kinds,
             "replacement_problems": replacements,
-            "files_needing_you": file_questions(unfinished, {row["path"] for row in replacements}) if file_questions else [],
+            "files_needing_you": file_questions,
             "animation_failures": [{"prefix": title["prefix"], "reason": title["error"]} for group in kinds
                                   for title in group.get("animation_titles", []) if title.get("error")],
             "seasons_needing_you": [decision for decision in season_decisions if decision is not None],
@@ -179,6 +183,8 @@ def app_window_payload(
         "original_backups": _original_backups(connection, promotions),
         "kept_original": _kept_original(kept, cards),
     }
+    payload["work"]["titles_needing_you"] = titles_needing_you(payload, title_rows)
+    return payload
 
 
 def _season_decision(card: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -391,14 +397,40 @@ def _estimated_saved_bytes(card: Mapping[str, Any]) -> int | None:
 TITLE_DECISIONS = {"cannot_start", "needs_file_choice", "needs_motion_choice", "needs_attention"}
 
 
+def _title_prefixes(paths: Iterable[str]) -> set[str]:
+    return {ancestor.as_posix() for path in map(PurePosixPath, paths) for ancestor in (path, *path.parents)}
+
+
 def titles_needing_you(window: Mapping[str, Any], rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    represented = {file["show_prefix"] for file in window["work"]["files_needing_you"]}
-    paths = [row["path"] for row in window["work"]["replacement_problems"]]
-    paths.extend(row["prefix"] for row in window["samples"]["waiting_on_you"])
-    paths.extend(kind["sample_season"] for kind in window["work"]["kinds_needing_you"] if kind.get("sample_season"))
-    represented.update(prefix.as_posix() for path in paths for prefix in (PurePosixPath(path), *PurePosixPath(path).parents))
-    return [{key: row[key] for key in ("prefix", "title", "bytes", "state", "file_choices") if key in row}
-            for row in rows if row["needs_you"] and (row["prefix"] not in represented or row["state"] == "needs_file_choice")]
+    work = window["work"]
+    file_titles = {row["show_prefix"] for row in work["files_needing_you"]}
+    file_titles.update(_title_prefixes(problem["path"] for problem in work["replacement_problems"]))
+    sample_titles = _title_prefixes(row["prefix"] for row in window["samples"]["waiting_on_you"])
+    sample_titles.update(_title_prefixes(kind["sample_season"] for kind in work["kinds_needing_you"] if kind.get("sample_season")))
+    waiting = []
+    for row in rows:
+        if not row["needs_you"]:
+            continue
+        reason = row.get("reason")
+        if reason == "sample_review" and row["prefix"] in sample_titles:
+            continue
+        if not reason and row["state"] != "needs_file_choice" and row["prefix"] in file_titles:
+            continue
+        waiting.append({key: row[key] for key in ("prefix", "title", "bytes", "state", "reason", "file_choices") if key in row})
+    return waiting
+
+
+def _movie_question(title: Mapping[str, Any], state: str) -> dict[str, Any]:
+    if state == "needs_file_choice":
+        choices = [member["prefix"] for member in title.get("members", []) if member["role"] in {"extra", "uncertain"}
+                   and (member.get("workflow_state") or {}).get("state") == "held"]
+        return {"file_choices": choices}
+    if state == "cannot_start" and title.get("promotion_conflicts"):
+        return {"reason": "destination_conflict"}
+    if (state == "needs_attention" and (title.get("review_badge") or {}).get("source") == "sample_review"
+            and _movie_review_pending(title, (title.get("workflow_state") or {}).get("primary_lane"))):
+        return {"reason": "sample_review"}
+    return {}
 
 
 def movies_payload(titles: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
@@ -411,9 +443,7 @@ def movies_payload(titles: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "bytes": int(title.get("total_size_bytes") or 0),
             "estimated_saved_bytes": _estimated_saved_bytes(title),
             "state": (state := movie_state(title)),
-            **({"file_choices": [member["prefix"] for member in title.get("members", [])
-                                 if member["role"] in {"extra", "uncertain"} and (member.get("workflow_state") or {}).get("state") == "held"]}
-               if state == "needs_file_choice" else {}),
+            **_movie_question(title, state),
             "needs_you": state in TITLE_DECISIONS,
         }
         for title in titles
@@ -450,7 +480,7 @@ def movie_state(title: Mapping[str, Any]) -> str:
 # moviePendingReviewBadge: a review badge counts unless it is fine or a lane already owns the movie's next step.
 def _movie_review_pending(title: Mapping[str, Any], lane: Any) -> bool:
     badge = title.get("review_badge") or {}
-    if not str(badge.get("label") or "").strip() or badge.get("tone") == "ok":
+    if not str(badge.get("label") or "").strip() or badge.get("tone") == "ok" or badge.get("source") == "automatic_sample":
         return False
     return lane not in {"processing", "validate", "promote", "blocked", "complete"}
 
@@ -465,6 +495,7 @@ def other_media_payload(library: Mapping[str, Any]) -> dict[str, Any]:
             "bytes": int(unit.get("total_size_bytes") or 0),
             "estimated_saved_bytes": _estimated_saved_bytes(unit),
             "state": (state := other_media_state(unit)),
+            **({"reason": "other_profile"} if state == "cannot_start" else {}),
             "needs_you": state in TITLE_DECISIONS,
         }
         for unit in library.get("work_units") or []
@@ -728,11 +759,10 @@ def _biggest_not_started(
     return sorted(rows, key=lambda entry: (-entry["bytes"], entry["show_prefix"]))[:BIGGEST_TITLE_LIMIT]
 
 
-def files_needing_you(
-        connection: DBClient, config: MediaforceConfig, calculations: LibraryCalculations, files: list[_Item], replacing: set[str],
-) -> list[dict[str, Any]]:
-    if not files:
-        return []
+def library_questions(
+        connection: DBClient, config: MediaforceConfig, calculations: LibraryCalculations,
+        title_rows: Callable[[list[CandidateDecision], MotionHolds], list[dict[str, Any]]], files: list[_Item], replacing: set[str],
+) -> LibraryQuestionRows:
     production_roots = config.source_root_map
     prefixes: set[str] = set()
     groups: dict[str, str] = {}
@@ -745,15 +775,16 @@ def files_needing_you(
             prefixes.add(group.prefix if group else root)
     with calculations.request(connection):
         try:
-            decisions = encode_candidate_decisions(connection, config, prefixes=sorted(prefixes)) if prefixes else []
+            decisions = project_candidates(connection, config, prefixes=sorted(prefixes)) if prefixes else []
         except MediaScopeConflict:
             scopes = resolve_media_scopes(connection, sorted(prefixes), library_types=config.library_type_map, omit_ambiguous=True)
             valid = [scope.prefix for scope in scopes]
             ambiguous = prefixes.difference(valid)
             files = [item for item in files if groups.get(item.rel_path, item.parts[0]) not in ambiguous]
-            decisions = encode_candidate_decisions(connection, config, prefixes=valid) if valid else []
+            decisions = project_candidates(connection, config, prefixes=valid) if valid else []
         motion = queue_motion_holds(connection, decisions)
-    items = unfinished_file_states(connection, (item.item_id for item in files), workflow_eligibility(decisions, motion))
+    file_decisions = [decision for decision in decisions if decision.row["status"] in ENCODE_CANDIDATE_STATUSES]
+    items = unfinished_file_states(connection, (item.item_id for item in files), workflow_eligibility(file_decisions, motion))
     by_path = {item.rel_path: item for item in files}
     motion_choices = {item.rel_path for item in items if item.motion_held and item.item_id in motion.as_is}
     waiting = []
@@ -767,7 +798,7 @@ def files_needing_you(
         if path in groups:
             row["show_prefix"] = groups[path]
         waiting.append(row)
-    return waiting
+    return waiting, title_rows(decisions, motion)
 
 
 def library_file_sample_cards(

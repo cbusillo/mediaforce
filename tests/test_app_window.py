@@ -865,7 +865,8 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     with open_db(window_config.paths.db_path) as db:
         _item(db, f"{tv}/Series.S01E01.mkv", status="encoded")
         _item(db, f"{choice}/Extras/Bonus.mkv")
-        _item(db, f"{other}/Set.mkv", status="encoded")
+        other_file = _item(db, f"{other}/Set.mkv", status="encoded")
+        db.execute(library_items.update().where(library_items.c.id == other_file).values(duration_seconds=240, width=1920, height=1080))
         budget_id = _item(db, f"{budget}/Feature.mkv", size=360_000_000)
         db.execute(library_items.update().where(library_items.c.id == budget_id).values(duration_seconds=5520))
         concert_file = f"{concert}/Feature.mkv"
@@ -905,3 +906,23 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     counted = [row["prefix"] for row in work["seasons_needing_you"] + work["titles_needing_you"]]
     counted.extend(row["show_prefix"] for row in work["files_needing_you"])
     assert sorted(counted) == sorted(library_waits)
+
+
+def test_replacement_keeps_an_independent_title_destination_conflict_visible(window_config: MediaforceConfig) -> None:
+    title = "movies/Two Cuts"
+    original = f"{title}/Film.mp4"
+    with open_db(window_config.paths.db_path) as db:
+        file_id = _item(db, original, status="encoded")
+        _item(db, f"{title}/Film.mkv", status="promoted")
+        db.execute(staged_artifacts.insert().values(library_item_id=file_id, staging_path="/staging/Film.mkv", updated_at=NOW))
+        record_replacement(db, file_id, {"fingerprint": f"fp-{original}"}, "prepared")
+    app = create_app(window_config.paths.config_path)
+    with patch("mediaforce.library.movie_library.probe_media_path", side_effect=AssertionError("probed shared media")):
+        window = _route_endpoint(app, "/api/app/main-window", "GET")()
+        movies = _route_endpoint(app, "/api/app/movies", "GET")()
+    work = json.loads(window.body)["work"]
+    assert [row["path"] for row in work["replacement_problems"]] == [original]
+    [waiting] = work["titles_needing_you"]
+    [movie] = json.loads(movies.body)["movies"]
+    assert waiting["prefix"] == movie["prefix"] == title and movie["needs_you"]
+    assert waiting["reason"] == "destination_conflict"

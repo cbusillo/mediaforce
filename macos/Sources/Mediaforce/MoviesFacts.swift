@@ -27,7 +27,7 @@ struct MoviesFacts: Decodable, Sendable {
 extension LibraryStateGroup {
     // Groups the server's movie state codes the way the web library groups movies.
     init(movieState code: String, needsYou: Bool? = nil) {
-        if needsYou ?? ["cannot_start", "needs_file_choice", "needs_motion_choice", "needs_attention"].contains(code) {
+        if needsYou ?? ["cannot_start", "needs_file_choice", "needs_attention"].contains(code) {
             self = .needsYou
             return
         }
