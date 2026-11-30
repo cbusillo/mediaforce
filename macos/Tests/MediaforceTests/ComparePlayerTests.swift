@@ -27,6 +27,9 @@ final class ComparePlayerTests: XCTestCase {
         while players.preparing && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(players.preparing)
         XCTAssertTrue(players.failed)
+        players.retry()
+        XCTAssertTrue(players.preparing)
+        XCTAssertFalse(players.failed)
     }
 
     func testScrollingEitherPictureReachesThePageWithoutSeeking() async throws {

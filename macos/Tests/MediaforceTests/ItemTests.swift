@@ -54,8 +54,12 @@ final class ItemTests: XCTestCase {
     func testReturnedDamagedFileOpensReplacementFromNeedsYouWithoutPlayback() throws {
         let season = try facts([file(13, stage: "needs_you", bytes: 500)])
         var damaged = season.files[0]
-        damaged.replacement = "returned_damaged"
         damaged.replaceFingerprint = "original"
+        damaged.pictureCheck = .init(state: "checking", stopsAt: nil, duration: nil)
+        XCTAssertTrue(damaged.canPlayOriginal)
+        XCTAssertFalse(damaged.leadsWithReplacement)
+        damaged.pictureCheck = nil
+        damaged.replacement = "returned_damaged"
         XCTAssertFalse(damaged.canPlayOriginal)
         let ask = NeedsYouItem.fileAsk(damaged, season: season.prefix)
         XCTAssertNil(ask.look)

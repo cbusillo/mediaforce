@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import tomllib
 from time import monotonic, sleep
 from collections.abc import Iterator
@@ -27,6 +28,7 @@ from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.library.service_keys import KeyStore
 from mediaforce.web.runtime.app_item import item_payload
 from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
+from mediaforce.library import picture_damage
 from mediaforce.library.picture_damage import PictureCheck, check_picture
 from mediaforce.web.runtime.replace_original import replace_original
 from mediaforce.library.replacement_state import replacements_needing_attention
@@ -209,3 +211,15 @@ def test_short_matroska_video_is_detected_even_when_the_audio_reaches_the_end(tm
     assert result.state == "damaged"
     assert result.stops_at == pytest.approx(46, abs=1)
     assert result.duration == pytest.approx(91, abs=1)
+
+
+def test_stalled_original_check_releases_its_slot_and_leaves_the_picture_unverified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "stalled.mkv"
+    os.mkfifo(source)
+    fingerprint = file_fingerprint(source, source.stat(), 91)
+    monkeypatch.setattr(picture_damage, "_CHECK_TIMEOUT_SECONDS", 1)
+    assert picture_damage.current_picture_check(source, 91, fingerprint, fingerprint).state == "checking"
+    deadline = monotonic() + 10
+    while (check := picture_damage.current_picture_check(source, 91, fingerprint, fingerprint)).state == "checking" and monotonic() < deadline:
+        sleep(0.05)
+    assert check.state == "unavailable"

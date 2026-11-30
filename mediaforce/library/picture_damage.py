@@ -1,6 +1,9 @@
 from collections import OrderedDict
-from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+import json
+import signal
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -54,29 +57,45 @@ def _check_catalog_file(path: Path, duration: float, fingerprint: str) -> Pictur
         return PictureCheck("unavailable")
 
 
-_WORKERS = 2
+_MAX_CONCURRENT_CHECKS = 2
+_CHECK_TIMEOUT_SECONDS = 300
 _CACHE_LIMIT = 512
 _RETRY_SECONDS = 60
-_CHECKS = ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix="picture-check")
 _LOCK = Lock()
-_pending: dict[tuple[str, str], Future[PictureCheck]] = {}
+_pending: dict[tuple[str, str], subprocess.Popen[bytes]] = {}
 _results: OrderedDict[tuple[str, str], tuple[float, PictureCheck]] = OrderedDict()
 
 
 def current_picture_check(path: Path, duration: float, stat_fingerprint: str, fingerprint: str) -> PictureCheck:
     with _LOCK:
-        for key, check in list(_pending.items()):
-            if check.done():
-                del _pending[key]
-                _results[key] = monotonic(), check.result()
-                if len(_results) > _CACHE_LIMIT:
-                    _results.popitem(last=False)
+        for key, process in list(_pending.items()):
+            if process.poll() is None:
+                continue
+            del _pending[key]
+            output, _ = process.communicate()
+            result = PictureCheck(**json.loads(output)) if process.returncode == 0 else PictureCheck("unavailable")
+            _results[key] = monotonic(), result
+            if len(_results) > _CACHE_LIMIT:
+                _results.popitem(last=False)
         source = stat_fingerprint, fingerprint
         if cached := _results.get(source):
             when, result = cached
             if result.state != "unavailable" or monotonic() - when < _RETRY_SECONDS:
                 _results.move_to_end(source)
                 return result
-        if source not in _pending and len(_pending) < _WORKERS:
-            _pending[source] = _CHECKS.submit(_check_catalog_file, path, duration, stat_fingerprint)
-        return PictureCheck("checking")
+        if source not in _pending and len(_pending) < _MAX_CONCURRENT_CHECKS:
+            try:
+                _pending[source] = subprocess.Popen(
+                    [sys.executable, "-m", "mediaforce.library.picture_damage", str(path), str(duration),
+                     stat_fingerprint, str(_CHECK_TIMEOUT_SECONDS)],
+                    stdout=subprocess.PIPE,
+                )
+            except OSError:
+                return PictureCheck("unavailable")
+        return cached[1] if cached else PictureCheck("checking")
+
+
+if __name__ == "__main__":
+    source_path, declared_duration, catalog_fingerprint, timeout = sys.argv[1:]
+    signal.alarm(int(timeout))
+    print(json.dumps(asdict(_check_catalog_file(Path(source_path), float(declared_duration), catalog_fingerprint))))

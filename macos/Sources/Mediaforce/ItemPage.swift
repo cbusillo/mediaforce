@@ -88,11 +88,16 @@ struct ItemPage: View {
                                     ItemHeader(facts: facts, poster: facts.showPrefix.flatMap(model.posters.image(for:)), openShow: openItem)
                                     if let work {
                                         let actions = facts.workActions(work.actions).filter {
-                                            ($0 != .reviewFiles || file?.leadsWithReplacement != true) &&
+                                            ($0 != .reviewFiles || !waiting.isEmpty) &&
                                                 (facts.seasonRedo == nil || ($0 != .startCompressing && $0 != .retryUnfinished))
                                         }
-                                        WorkActions(actions: actions, working: working) { action in
+                                        let buttons = WorkActions(actions: actions, working: working) { action in
                                             perform(action, facts, scroll: scroll)
+                                        }
+                                        if file?.leadsWithReplacement == true {
+                                            buttons.buttonStyle(.bordered)
+                                        } else {
+                                            buttons.buttonStyle(.borderedProminent)
                                         }
                                     }
                                 }
@@ -208,7 +213,7 @@ struct ItemPage: View {
         case .retryUnfinished: Task { await run(.retryUnfinished) }
         case .decideMotion: motionDecision = facts
         case .reviewFiles:
-            selected = facts.waiting.first?.id
+            selected = facts.waiting.first { !$0.leadsWithReplacement || $0.id != selected }?.id
             scroll.scrollTo(SampleFacts.Action.reviewFiles, anchor: .top)
         }
     }
@@ -353,7 +358,6 @@ struct WorkActions: View {
         HStack(spacing: 8) {
             ForEach(actions.filter { $0 != .tryAnotherSize && $0 != .makeAgain }, id: \.self) { action in
                 Button(Words.workAction(action)) { perform(action) }
-                    .buttonStyle(.borderedProminent)
             }
         }
         .disabled(working)
@@ -435,7 +439,7 @@ struct WaitingFiles: View {
                 } buttons: {
                     if actingFiles.contains(file.id) {
                         ProgressView().controlSize(.small)
-                    } else if file.replaceFingerprint != nil {
+                    } else if file.replaceFingerprint != nil && !file.checkingPicture {
                         Button(Words.replacementAction(file.replacement)) { act(file, .replaceDamaged(nil)) }
                     }
                     if let question = file.sizeQuestion {

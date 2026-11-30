@@ -1371,9 +1371,7 @@ extension Words {
         if file.checkingPicture { return "Checking the original for damage." }
         if let check = file.pictureCheck, check.state == "damaged" {
             guard let end = check.stopsAt, let duration = check.duration else { return "The original file is damaged." }
-            let format = Duration.UnitsFormatStyle(allowedUnits: end < 60 ? [.minutes, .seconds] : [.hours, .minutes], width: .wide,
-                                                   fractionalPart: .hide(rounded: .down))
-            return "The original file is damaged. Its picture stops at \(Duration.seconds(end).formatted(format)) of \(Duration.seconds(duration).formatted(format))."
+            return "The original file is damaged. Its picture stops at \(pictureTime(end)) of \(pictureTime(duration))."
         }
         var reasons: [String] = []
         if let question = file.sizeQuestion {
@@ -1383,6 +1381,12 @@ extension Words {
         }
         reasons.append(contentsOf: (file.additionalWaitReasons ?? []).map { waitingReason($0) })
         return reasons.joined(separator: " ")
+    }
+
+    private static func pictureTime(_ seconds: Double) -> String {
+        let units: Set<Duration.UnitsFormatStyle.Unit> = seconds < 60 ? [.seconds] : [.hours, .minutes]
+        return Duration.seconds(seconds).formatted(Duration.UnitsFormatStyle(allowedUnits: units, width: .wide,
+                                                                            fractionalPart: .hide(rounded: .down)))
     }
 
     static func replacementAction(_ state: String?) -> String {

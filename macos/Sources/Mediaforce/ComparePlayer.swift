@@ -34,7 +34,10 @@ struct ComparePlayer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if players.failed {
-                Text(couldNotPlay).foregroundStyle(.secondary)
+                HStack {
+                    Text(couldNotPlay).foregroundStyle(.secondary)
+                    Button("Try again") { players.retry() }
+                }
             } else {
                 ComparePicture(players: players, layout: layout, names: clipNames, gettingReady: gettingReady,
                                couldNotPlay: couldNotPlay, view: $view)
@@ -542,6 +545,7 @@ final class ComparePlayers {
     var hearOriginal = false {
         didSet { applySound() }
     }
+    private var source: (main: URL, original: URL?)?
     private var observer: Any?
     private var readiness: [NSKeyValueObservation] = []
     // An opening waiting for a side to load.
@@ -581,6 +585,7 @@ final class ComparePlayers {
     /// Loads the compressed picture and, when there is one to compare with, its original, straight onto the opening
     /// moment.
     func load(compressed: URL, original originalURL: URL?) {
+        source = (compressed, originalURL)
         pause()
         drag = nil
         comparing = originalURL != nil
@@ -617,6 +622,10 @@ final class ComparePlayers {
             }
             deadline.cancel()
         }
+    }
+
+    func retry() {
+        if let source { load(compressed: source.main, original: source.original) }
     }
 
     private func clearItems() {

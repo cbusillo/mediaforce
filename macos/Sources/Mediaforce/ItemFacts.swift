@@ -75,7 +75,7 @@ struct ItemFacts: Decodable, Sendable {
         }
 
         var checkingPicture: Bool { pictureCheck?.state == "checking" }
-        var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" && !checkingPicture }
+        var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" }
         var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil }
 
         var opensPlayerAutomatically: Bool { waitReason?.code != "no_quality_safe_candidate" || playerSides.comparedWith != nil }
