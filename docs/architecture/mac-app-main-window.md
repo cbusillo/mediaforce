@@ -10,10 +10,14 @@ controller storage record and the saved sample state the library cards already
 read from the local review cache. It reads no shared media storage, so it
 still answers when that storage is gone, and it starts no work.
 
-Within one read, season approval checks reuse the kinds already measured for
-the window. Seasons outside that report use the normal evidence lookup. The
+The window reads season counts, holds and decisions together. It leaves projected
+savings and review badges to the detailed TV page. Season approval checks share
+one classification of the TV seasons, including seasons with only AV1 files. The
 next request builds a fresh report, so changed measurements and genres apply
 without waiting for a cache to expire.
+
+If a refresh times out, the Mac app says Mediaforce is taking longer to answer
+and keeps the last facts and their timestamp until a refresh succeeds.
 
 ## Sections
 

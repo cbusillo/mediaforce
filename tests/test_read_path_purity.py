@@ -191,6 +191,13 @@ class ReadPathPurityTests(unittest.TestCase):
         scan_thread_mock.assert_not_called()
         host_refresh_mock.assert_not_called()
 
+    def test_main_window_skips_folder_savings_estimates(self) -> None:
+        with patch("mediaforce.web.app.load_config", return_value=self.config):
+            app = web_app.create_app(self.config.paths.config_path)
+        endpoint = self._endpoint(app, "/api/app/main-window", "api_app_main_window")
+        with patch("mediaforce.web.runtime.folder_cards._load_savings_history", side_effect=AssertionError("unused estimate")):
+            self.assertEqual(endpoint().status_code, 200)
+
     def test_activity_reuses_the_season_measurements_the_main_window_made(self) -> None:
         with patch("mediaforce.web.app.load_config", return_value=self.config):
             app = web_app.create_app(self.config.paths.config_path)

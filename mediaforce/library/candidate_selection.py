@@ -222,11 +222,11 @@ def project_candidates(
 ) -> list[CandidateDecision]:
     current_time = (now or datetime.now(tz=UTC)).astimezone(UTC)
     plans = reuse_library_calculation(
-        connection, "candidate_plans", tuple(select(table) for table in (library_items, staged_artifacts, plex_item_metadata, series_metadata)),
+        connection, "candidate_plans", (library_items, staged_artifacts, plex_item_metadata, series_metadata),
         (config.raw, config.paths, prefixes, statuses, manual_override_prefix, manual_override_prefixes),
         lambda: _prepare_candidates(connection, config, prefixes=prefixes, statuses=statuses,
                                     manual_override_prefix=manual_override_prefix, manual_override_prefixes=manual_override_prefixes),
-        copy_result=_copy_candidate_plans,
+        copy_result=list.copy,
     )
     decisions = []
     current_by_season: dict[SeasonIdentity | str, tuple[ProviderState, str | None, datetime | None, tuple[HoldReason, ...]]] = {}
@@ -242,7 +242,7 @@ def project_candidates(
             )
             current_by_season[key] = provider, status, observed, reasons
         provider, status, observed, reasons = current_by_season[key]
-        decisions.append(replace(decision, provider_state=provider, provider_status=status, provider_observed_at=observed, hold_reasons=reasons))
+        decisions.append(replace(decision, row=dict(decision.row), provider_state=provider, provider_status=status, provider_observed_at=observed, hold_reasons=reasons))
     return decisions
 
 
@@ -255,10 +255,6 @@ class _CandidatePlan:
     inactive_days: int
     stale_days: int
     arrival_at: datetime | None
-
-
-def _copy_candidate_plans(plans: list[_CandidatePlan]) -> list[_CandidatePlan]:
-    return [replace(plan, decision=replace(plan.decision, row=dict(plan.decision.row))) for plan in plans]
 
 
 def _prepare_candidates(

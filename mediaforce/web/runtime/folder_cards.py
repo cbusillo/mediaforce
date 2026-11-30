@@ -220,6 +220,7 @@ def list_folder_cards(
         restrict_to_candidate_items: bool = False,
         include_lifecycle: bool = True,
         include_workflow_states: bool = True,
+        window_summary: bool = False,
         approved_output_bytes: ApprovedOutputBytes = lambda _rel_path, _runtime, _size: None,
 ) -> list[FolderCard]:
     decisions = (
@@ -232,7 +233,7 @@ def list_folder_cards(
     decisions_by_item = {decision.item_id: decision for decision in decisions}
     # Read once: the estimate, lifecycle and workflow state all leave out files held for their motion pattern.
     motion_holds = queue_motion_holds(connection, decisions)
-    folder_history, codec_history = _load_savings_history(
+    folder_history, codec_history = ({}, {}) if window_summary else _load_savings_history(
         connection,
         folder_group=folder_group,
         decisions_by_item=decisions_by_item,
@@ -258,6 +259,9 @@ def list_folder_cards(
         )
         .where(LIBRARY_ITEM_PRESENT)
     )
+    if window_summary:
+        query = select(library_items.c.id.label("item_id"), library_items.c.rel_path, library_items.c.size_bytes,
+                       library_items.c.status).where(LIBRARY_ITEM_PRESENT)
     if rel_path_root:
         query = query.where(library_items.c.rel_path.startswith(rel_path_root, autoescape=True))
     if media_roots is not None:
@@ -300,6 +304,10 @@ def list_folder_cards(
         size_bytes = int(row["size_bytes"])
         card.total_size_bytes += size_bytes
         decision = decisions_by_item.get(int(row["item_id"]))
+        if window_summary:
+            if row["status"] != "promoted" and (decision is None or decision.production_included):
+                card.pending_count += 1
+            continue
         path_age_days = _decision_age_days(decision)
         if path_age_days is None:
             path_age_days = _age_days_from_mtime_ns(row["mtime_ns"])
@@ -360,7 +368,8 @@ def list_folder_cards(
         _apply_lifecycle(cards, decisions, motion_holds)
     if include_workflow_states:
         _apply_folder_workflow_states(connection, cards, decisions, motion_holds, config=config)
-    _apply_folder_review_badges(cards, review_badge_for_prefix)
+    if not window_summary:
+        _apply_folder_review_badges(cards, review_badge_for_prefix)
     return sorted(
         cards,
         key=lambda item: (
