@@ -47,9 +47,8 @@ struct MediaforceClient: Sendable {
     var session: URLSession = .shared
     var renderLoads: RenderLoads?
 
-    func facts(readID: UUID = UUID()) async throws -> MainWindowFacts {
-        let url = baseURL.appending(path: "api/app/main-window").appending(queryItems: [URLQueryItem(name: "read_id", value: readID.uuidString)])
-        var request = URLRequest(url: url)
+    func facts() async throws -> MainWindowFacts {
+        var request = URLRequest(url: baseURL.appending(path: "api/app/main-window"))
         request.timeoutInterval = Self.factsTimeout
         return try await decode(MainWindowFacts.self, from: request)
     }

@@ -1,9 +1,9 @@
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
+from time import monotonic
 from typing import Any
-from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -14,6 +14,48 @@ from mediaforce.web.runtime import player_stream
 
 
 MAIN_WINDOW_WAIT_SECONDS = 20
+COMPLETED_WINDOW_RETENTION_SECONDS = 60
+
+
+class MainWindowRead:
+    def __init__(self, payload: Callable[[], dict[str, Any]]) -> None:
+        self._payload = payload
+        self._generation = 0
+        self._started_generation = 0
+        self._pending: asyncio.Task[tuple[float, JSONResponse]] | None = None
+
+    def invalidate(self) -> None:
+        self._generation += 1
+
+    async def finish(self) -> None:
+        if self._pending is not None:
+            await self._pending
+
+    def _read(self) -> tuple[float, JSONResponse]:
+        try:
+            response = JSONResponse(self._payload())
+        except Exception:
+            logging.getLogger(__name__).exception("Main-window library read failed")
+            response = JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
+        return monotonic(), response
+
+    async def response(self) -> JSONResponse:
+        generation = self._generation
+        task = self._pending
+        if task is not None and task.done():
+            completed_at, _ = task.result()
+            if self._started_generation != generation or monotonic() - completed_at > COMPLETED_WINDOW_RETENTION_SECONDS:
+                task = None
+        if task is None:
+            self._started_generation = generation
+            self._pending = task = asyncio.create_task(run_in_threadpool(self._read))
+        if self._started_generation == generation:
+            done, _ = await asyncio.wait((task,), timeout=MAIN_WINDOW_WAIT_SECONDS)
+            if done and self._generation == generation:
+                if self._pending is task:
+                    self._pending = None
+                return task.result()[1]
+        return JSONResponse({"detail": "Mediaforce is still reading your library."}, status_code=503)
 
 
 def register_app_window_routes(
@@ -38,33 +80,12 @@ def register_app_window_routes(
         kind_size_action: Callable[[str, float], bool] | None = None,
         kind_sample_action: Callable[[str, str], dict[str, Any]] | None = None,
         kind_picture_action: Callable[[str, bool], dict[str, Any]] | None = None,
-) -> Callable[[], Awaitable[None]]:
-
-    pending_window: asyncio.Task[JSONResponse] | None = None
-    pending_id: UUID | None = None
-
-    def read_window() -> JSONResponse:
-        try:
-            return JSONResponse(main_window_payload())
-        except Exception:
-            logging.getLogger(__name__).exception("Main-window library read failed")
-            return JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
+) -> MainWindowRead:
+    window = MainWindowRead(main_window_payload)
 
     @app.get("/api/app/main-window")
-    async def api_app_main_window(read_id: UUID | None = None) -> JSONResponse:
-        nonlocal pending_window, pending_id
-        if pending_window is None or read_id is None or read_id != pending_id:
-            if pending_window is not None and not pending_window.done():
-                return JSONResponse({"detail": "Another library refresh is still running."}, status_code=503)
-            pending_window = asyncio.create_task(run_in_threadpool(read_window))
-            pending_id = read_id or uuid4()
-        window, requested_id = pending_window, pending_id
-        done, _ = await asyncio.wait((window,), timeout=MAIN_WINDOW_WAIT_SECONDS)
-        if not done:
-            return JSONResponse({"detail": "Mediaforce is still reading the library.", "read_id": str(requested_id)}, status_code=503)
-        if pending_window is window:
-            pending_window = None
-        return window.result()
+    async def api_app_main_window() -> JSONResponse:
+        return await window.response()
 
     if computers_payload is not None:
         read_computers = computers_payload
@@ -204,8 +225,4 @@ def register_app_window_routes(
         )
         return JSONResponse(result, status_code=200 if result.get("ok") else 409)
 
-    async def finish_window_read() -> None:
-        if pending_window is not None:
-            await pending_window
-
-    return finish_window_read
+    return window

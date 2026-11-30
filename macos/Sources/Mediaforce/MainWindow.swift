@@ -15,7 +15,7 @@ final class MainWindowModel {
     private(set) var kinds: KindsFacts?
     private var kindsAttempted: Date?
     private var kindsRequest = 0
-    private var libraryRead: UUID?
+    private var windowRequest = 0
     private(set) var loadingKinds = false
     private(set) var kindsReadFailed = false
     // The player the full-screen window shows, while it is open.
@@ -62,13 +62,12 @@ final class MainWindowModel {
         return nil
     }
 
-    func refresh(continuingRead: Bool = false) async {
-        let read = continuingRead ? libraryRead ?? UUID() : UUID()
-        libraryRead = read
+    func refresh() async {
+        windowRequest += 1
+        let request = windowRequest
         do {
-            let facts = try await client.facts(readID: read)
-            guard libraryRead == read else { return }
-            libraryRead = nil
+            let facts = try await client.facts()
+            guard windowRequest == request else { return }
             self.facts = facts
             connection = .reachable
             lastHeard = ActivityFacts.date(facts.observedAt) ?? .now
@@ -76,7 +75,7 @@ final class MainWindowModel {
             onFacts?(facts)
             if kindsAttempted.map({ Date.now.timeIntervalSince($0) >= Self.kindsInterval }) ?? true { await refreshKinds(unlessLoading: true) }
         } catch {
-            guard libraryRead == read else { return }
+            guard windowRequest == request else { return }
             switch error {
             case is LibraryReadInProgress:
                 connection = .slow
@@ -114,7 +113,7 @@ final class MainWindowModel {
     func startWatching() {
         Task {
             while !Task.isCancelled {
-                await refresh(continuingRead: true)
+                await refresh()
                 try? await Task.sleep(for: Self.refreshInterval)
             }
         }
@@ -294,7 +293,7 @@ struct MainWindow: View {
             } else {
                 ServerStatusView(state: model.connection, lastHeard: model.lastHeard, problem: model.problem,
                                  headlineInTitleBar: true) {
-                    Task { await model.refresh(continuingRead: true) }
+                    Task { await model.refresh() }
                 }
                 .navigationTitle(Words.serverHeadline(ServerSituation(model.connection, serviceInstalled: BackgroundService.isInstalled)))
             }

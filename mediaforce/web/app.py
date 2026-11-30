@@ -663,7 +663,6 @@ def create_app(
                 yield
             finally:
                 shutdown_event.set()
-                await finish_window_read()
                 for controller in _active_calibration_process_controllers():
                     controller.cancel()
                 _cancel_encode_processes_for_shutdown()
@@ -684,6 +683,7 @@ def create_app(
                     thread.join()
                 if background_runtime is not None:
                     background_runtime.release()
+                await window_read.finish()
 
     app = FastAPI(title="Mediaforce Calibration Bench", lifespan=_app_lifespan)
     app.mount(
@@ -713,7 +713,8 @@ def create_app(
     async def periodic_cleanup(
             request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        changes_state = request.method not in {"GET", "HEAD", "OPTIONS"}
+        if changes_state:
             if reason := update_hold_reason(config.paths.db_path.parent, allow_during_drain=True):
                 return JSONResponse({"ok": False, "message": reason}, status_code=409)
         if _request_triggers_periodic_cleanup(request.method, request.url.path):
@@ -722,7 +723,11 @@ def create_app(
                 cleanup_lock,
                 shutdown_event=shutdown_event,
             )
-        return await call_next(request)
+        try:
+            return await call_next(request)
+        finally:
+            if changes_state:
+                window_read.invalidate()
 
     def _dashboard_summary_payload(preview_limit: int | None = None) -> dict[str, Any]:
         return dashboard_summary_payload(
@@ -2432,7 +2437,7 @@ def create_app(
             return {"ok": False, "code": "refused", "message": "Mediaforce could not find a file to sample in this folder."}
         return _prepare_sample(*payloads, size, balance, keep_full_height)
 
-    finish_window_read = register_app_window_routes(
+    window_read = register_app_window_routes(
         app,
         main_window_payload=_main_window_payload,
         activity_payload=_activity_payload,

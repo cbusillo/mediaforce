@@ -165,14 +165,12 @@ If a window stops refreshing, look in `web.err.log` for the current server’s
 startup message confirming that Python thread stacks are available. Compare
 the PID to the one reported by `mediaforce service status`. Send
 `kill -USR1 <pid>` to that confirmed server PID to write all Python thread
-stacks to the same log while the server keeps running. Older servers without
-that message do not handle this signal.
+stacks to the same log while the server keeps running. Sending the signal to an older server without
+this handler terminates that process.
 
 The main-window GET returns HTTP 503 if the library read is still running.
-When the reply includes a `read_id`, repeat the GET with `?read_id=<id>` to
-collect that read. A new request without that ID asks for fresh facts. The
-Mac app resumes a slow read on its next poll and asks for fresh facts after
-an action.
+The next check can collect the completed read. A change made through the
+server invalidates earlier reads so the window can show the updated facts.
 
 ## Development Handoff
 
