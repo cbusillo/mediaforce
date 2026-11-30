@@ -136,12 +136,15 @@ def update_worker(
     if result.returncode:
         logging.getLogger(__name__).warning("Worker tool update failed (%s): %s", result.returncode, result.stderr)
         reason = "The computer could not finish its media tool update."
+        detail = None
         if result.returncode == 65:
             for line in result.stdout.splitlines():
+                if line.startswith(tool_versions.ToolUpdateError.detail_prefix):
+                    detail = line.removeprefix(tool_versions.ToolUpdateError.detail_prefix)
                 if line.startswith(tool_versions.ToolUpdateError.prefix):
                     reason = line.removeprefix(tool_versions.ToolUpdateError.prefix)
                     break
-        return HostSetupResult(False, reason, failure_kind="update_failed")
+        return HostSetupResult(False, reason, detail=detail, failure_kind="update_failed")
     return HostSetupResult(True, "Media tools updated and checked.")
 
 

@@ -958,6 +958,7 @@ extension Words {
     static let wakeAddressPrompt = "Optional, such as 00:11:22:33:44:55"
     static let wakeAddressHelp = "This computer's network hardware address. With it, Mediaforce wakes the computer when work is waiting."
     static let connectionDetails = "Connection details"
+    static let toolUpdateDetails = "Tool update details"
     static let mediaAccess = "Gets files by"
     static let mediaforceFolder = "Mediaforce folder on that computer"
     static let computerWorkingFolder = "Working folder"
