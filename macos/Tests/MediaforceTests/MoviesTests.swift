@@ -13,6 +13,7 @@ final class MoviesTests: XCTestCase {
         ("view_only", .noActiveWork),
         ("finished", .noActiveWork),
         ("motion_held", .noActiveWork),
+        ("needs_motion_choice", .needsYou),
         ("no_work", .noActiveWork),
     ]
 

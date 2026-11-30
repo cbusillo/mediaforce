@@ -221,6 +221,7 @@ def list_folder_cards(
         include_lifecycle: bool = True,
         include_workflow_states: bool = True,
         window_summary: bool = False,
+        summary_review_badges: bool = False,
         approved_output_bytes: ApprovedOutputBytes = lambda _rel_path, _runtime, _size: None,
 ) -> list[FolderCard]:
     decisions = (
@@ -368,7 +369,7 @@ def list_folder_cards(
         _apply_lifecycle(cards, decisions, motion_holds)
     if include_workflow_states:
         _apply_folder_workflow_states(connection, cards, decisions, motion_holds, config=config)
-    if not window_summary:
+    if not window_summary or summary_review_badges:
         _apply_folder_review_badges(cards, review_badge_for_prefix)
     return sorted(
         cards,

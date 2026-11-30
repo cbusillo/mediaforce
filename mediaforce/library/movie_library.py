@@ -21,7 +21,7 @@ from mediaforce.library.media_scopes import resolve_media_scope, resolve_media_s
 from mediaforce.library.motion_holds import queue_motion_holds
 from mediaforce.library.movie_workflow import MovieMembership, classify_movie_path, movie_item_included
 from mediaforce.library.planner import build_manifest_item
-from mediaforce.library.workflow_state import EncodeEligibility, build_folder_workflow_states, derive_item_workflow_state
+from mediaforce.library.workflow_state import EncodeEligibility, build_folder_workflow_states_for_scopes, derive_item_workflow_state
 from mediaforce.tuning.calibration_jobs import load_completed_sample_jobs_for_prefixes
 
 MovieMetrics = Mapping[str, Mapping[str, Any]]
@@ -242,6 +242,8 @@ def load_movie_library_payload(
         include_details: bool,
         metrics_by_prefix: MovieMetrics | None = None,
         prefixes: list[str] | None = None,
+        catalog_destinations: bool = False,
+        include_estimates: bool = True,
         candidate_decisions: list[CandidateDecision] | None = None,
 ) -> dict[str, Any]:
     libraries = _movie_libraries(config)
@@ -306,7 +308,8 @@ def load_movie_library_payload(
     )
     decisions_by_item = {decision.item_id: decision for decision in decisions}
     # A movie the queue leaves out for its motion pattern is held here too, so the library never offers it.
-    eligibility = workflow_eligibility(decisions, queue_motion_holds(connection, decisions))
+    motion = queue_motion_holds(connection, decisions)
+    eligibility = workflow_eligibility(decisions, motion)
     for grouped in grouped_rows.values():
         for row, membership in grouped:
             item_id = int(row["item_id"])
@@ -314,23 +317,23 @@ def load_movie_library_payload(
             included, blocker = _production_inclusion(library, membership)
             eligibility.setdefault(item_id, EncodeEligibility(eligible=included, blocker=blocker))
 
-    workflows = (
-        build_folder_workflow_states(
-            connection,
-            list(grouped_rows),
-            candidate_eligibility=eligibility,
-            library_types=config.library_type_map,
-        )
-        if include_details and grouped_rows
-        else {}
-    )
+    if include_details:
+        scopes = resolve_media_scopes(connection, list(grouped_rows), library_types=config.library_type_map,
+                                     omit_ambiguous=catalog_destinations)
+        workflows = build_folder_workflow_states_for_scopes(connection, scopes, candidate_eligibility=eligibility)
+        grouped_rows = {scope.prefix: grouped_rows[scope.prefix] for scope in scopes}
+    else:
+        workflows = {}
     metrics = metrics_by_prefix or {}
-    sampled_estimates = _sampled_calibration_estimates(connection, config, grouped_rows) if include_details else {}
+    sampled_estimates = _sampled_calibration_estimates(connection, config, grouped_rows) if include_details and include_estimates else {}
+    catalog_paths = {filesystem_collision_key(Path(row["source_path"])) for row in rows} if catalog_destinations else None
     titles = [
         _title_payload(
             prefix,
             grouped,
             library_by_root=library_by_root,
+            catalog_paths=catalog_paths,
+            motion_choices=motion.as_is,
             decisions_by_item=decisions_by_item,
             eligibility=eligibility,
             workflow=workflows.get(prefix),
@@ -394,6 +397,7 @@ def load_movie_scope_payload(
 def movie_promotion_conflicts(
         config: MediaforceConfig,
         rows: list[dict[str, Any]],
+        *, catalog_paths: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     candidates = [row for row in rows if row.get("staging_path") and row.get("promoted_at") is None]
     destinations: dict[str, tuple[Path, list[dict[str, Any]]]] = {}
@@ -418,9 +422,14 @@ def movie_promotion_conflicts(
             source_path = Path(str(row["source_path"]))
             if destination == source_path:
                 continue
-            probe = probe_media_path(destination)
-            problem = probe.problem
-            if problem or probe.info is not None:
+            problem = None
+            if catalog_paths is None:
+                probe = probe_media_path(destination)
+                problem = probe.problem
+                exists = probe.info is not None
+            else:
+                exists = filesystem_collision_key(destination) in catalog_paths
+            if problem or exists:
                 conflicts.append({
                     "kind": problem.code if problem else "destination_exists",
                     "destination_path": str(destination),
@@ -456,6 +465,8 @@ def _title_payload(
         grouped: list[tuple[dict[str, Any], MovieMembership]],
         *,
         library_by_root: dict[str, dict[str, Any]],
+        catalog_paths: set[str] | None,
+        motion_choices: frozenset[int],
         decisions_by_item: dict[int, Any],
         eligibility: dict[int, EncodeEligibility],
         workflow: Any,
@@ -467,7 +478,7 @@ def _title_payload(
 ) -> dict[str, Any]:
     first_membership = grouped[0][1]
     library = library_by_root[first_membership.root]
-    conflicts = movie_promotion_conflicts(config, [row for row, _ in grouped]) if include_details else []
+    conflicts = movie_promotion_conflicts(config, [row for row, _ in grouped], catalog_paths=catalog_paths) if include_details else []
     workflow_items = {
         item.item_id: item.to_payload()
         for item in (workflow.items if workflow is not None else ())
@@ -539,6 +550,8 @@ def _title_payload(
         "edition_count": len(feature_members),
         "extra_count": role_counts["extra"],
         "uncertain_count": role_counts["uncertain"],
+        "needs_motion_choice": any(member["item_id"] in motion_choices and
+                                   (member["workflow_state"] or {}).get("motion_held") for member in members),
         "included_item_count": len(included_members),
         "total_size_bytes": total_size_bytes,
         "included_size_bytes": included_size_bytes,

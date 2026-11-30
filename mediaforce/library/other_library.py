@@ -14,7 +14,7 @@ from mediaforce.core.db_tables import library_items, staged_artifacts
 from mediaforce.core.type_defs import mapping_dict, object_dict
 from mediaforce.library.candidate_selection import CandidateDecision, project_candidates, workflow_eligibility
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
-from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, scope_rel_path_filter
+from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, resolve_media_scopes, scope_rel_path_filter
 from mediaforce.library.motion_holds import queue_motion_holds
 from mediaforce.library.other_profiles import (
     OTHER_FOLDER_SCOPE_MAX_ITEMS,
@@ -25,7 +25,7 @@ from mediaforce.library.other_profiles import (
     other_profile_readiness,
     other_scope_boundary_blocker,
 )
-from mediaforce.library.workflow_state import build_folder_workflow_states, derive_item_workflow_state
+from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes, derive_item_workflow_state
 
 OtherMetrics = Mapping[str, Mapping[str, Any]]
 
@@ -74,6 +74,10 @@ def load_other_library_payload(
     ordered_prefixes = sorted(grouped_rows)
     visible_prefixes = ordered_prefixes[:OTHER_LIBRARY_CATALOG_MAX_WORK_UNITS]
     work_unit_limit_reached = len(ordered_prefixes) > OTHER_LIBRARY_CATALOG_MAX_WORK_UNITS
+    if include_details:
+        visible_prefixes = [scope.prefix for scope in resolve_media_scopes(
+            connection, visible_prefixes, library_types=config.library_type_map, omit_ambiguous=True,
+        )]
     incomplete_prefix = ""
     if item_limit_reached and rows:
         last_scope = other_group_scope_for_rel_path(str(rows[-1]["rel_path"]), config)
@@ -97,11 +101,10 @@ def load_other_library_payload(
     )
     decisions_by_item = {decision.item_id: decision for decision in decisions}
     workflows = (
-        build_folder_workflow_states(
+        build_folder_workflow_states_for_scopes(
             connection,
-            visible_prefixes,
+            [scopes[prefix] for prefix in visible_prefixes],
             candidate_eligibility=workflow_eligibility(decisions, queue_motion_holds(connection, decisions)),
-            library_types=config.library_type_map,
         )
         if include_details and visible_prefixes
         else {}

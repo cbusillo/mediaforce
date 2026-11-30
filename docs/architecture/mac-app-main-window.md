@@ -41,6 +41,13 @@ and keeps the last facts and their timestamp until a refresh succeeds.
   stays on the item page without adding a question for every affected file.
   A file with its own size blocker or unresolved hold still appears.
   A replacement already listed in `replacement_problems` keeps its own row.
+  `titles_needing_you` adds Movies and Other decisions from the same catalog states
+  those library pages use. A title with only extras or uncertain files opens the
+  exact file the Director chooses. A motion hold asks only when a file can be
+  compressed as it is. File and sample decisions already listed count once.
+  TV samples Mediaforce will remake automatically appear as waiting for that remake.
+  The native catalogs check proposed destination names against catalogued files.
+  The item and publish preflight also check the destination on disk.
 - `library`: per kind (`tv`, `movies`, `other`), counts of present files and
   `total_bytes`, plus `original_bytes`, the size still in original form.
 - `space_saved`: bytes saved by replaced files, the replaced file and episode

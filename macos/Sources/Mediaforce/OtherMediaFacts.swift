@@ -14,9 +14,10 @@ struct OtherMediaFacts: Decodable, Sendable {
         let bytes: Int64
         let estimatedSavedBytes: Int64?
         let state: String
+        var needsYou: Bool? = nil
         var id: String { prefix }
 
-        var stateGroup: LibraryStateGroup { LibraryStateGroup(otherMediaState: state) }
+        var stateGroup: LibraryStateGroup { LibraryStateGroup(otherMediaState: state, needsYou: needsYou) }
         var stateRank: Int { stateGroup.rawValue }
         var estimatedSavedSortBytes: Int64 { estimatedSavedBytes ?? -1 }
 
@@ -29,9 +30,12 @@ struct OtherMediaFacts: Decodable, Sendable {
 extension LibraryStateGroup {
     // Groups the server's VR & 3D state codes into the same groups as TV shows and Movies. Mediaforce can't compress
     // VR and 3D video yet (cbusillo/mediaforce#188), so a view-only item is not waiting work.
-    init(otherMediaState code: String) {
+    init(otherMediaState code: String, needsYou: Bool? = nil) {
+        if needsYou ?? ["cannot_start", "needs_attention"].contains(code) {
+            self = .needsYou
+            return
+        }
         switch code {
-        case "cannot_start", "needs_attention": self = .needsYou
         case "compressing": self = .inProgress
         case "ready": self = .readyToCompress
         case "view_only": self = .cannotCompressYet

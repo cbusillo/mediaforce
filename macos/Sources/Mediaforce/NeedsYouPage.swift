@@ -233,6 +233,16 @@ extension NeedsYouItem {
                                 asks: asks.isEmpty ? [NeedsYouAsk(line: Words.fileName(file.prefix), answers: [open])] : asks,
                                 opens: notice.opens)
         }
+        if let title = facts.work.titlesNeedingYou.first(where: { notice.id == $0.noticeID }) {
+            let choices = (title.fileChoices ?? []).map { path in
+                NeedsYouAnswer(title: Words.folderName(path), action: .open(.item(path)))
+            }
+            let open = NeedsYouAnswer(title: Words.openItem, action: .open(.item(title.prefix)))
+            let ask = NeedsYouAsk(line: choices.isEmpty ? notice.body : "Choose a file to review.",
+                                  answers: choices.isEmpty ? [open] : choices)
+            return NeedsYouItem(id: notice.id, title: title.title, bytes: title.bytes,
+                                picture: .posters([title.prefix]), asks: [ask], opens: notice.opens)
+        }
         if let computer = facts.computers.first(where: { notice.id.hasPrefix("computer:\($0.key):") }) {
             return NeedsYouItem(id: notice.id, title: computer.name ?? computer.key, picture: .symbol(Words.computerSymbol(computer)),
                                 asks: [NeedsYouAsk(line: Words.computerAsk(computer),

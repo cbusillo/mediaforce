@@ -294,6 +294,7 @@ def tv_shows_payload(
         *,
         library_types: Mapping[str, str],
         season_cards: Iterable[Mapping[str, Any]],
+        remaking_samples: Collection[str] = (),
 ) -> dict[str, Any]:
     tv_roots = [root for root, library_type in library_types.items() if library_type == "tv"]
     items = _present_items(connection, library_types, media_roots=tv_roots)
@@ -308,6 +309,9 @@ def tv_shows_payload(
             uncarded[item.season_prefix].append(item)
     shows: dict[str, list[tuple[dict[str, Any], Mapping[str, Any]]]] = {prefix: [] for prefix in _tv_show_prefixes(items)}
     for card in cards + [_season_without_work(prefix, season_items) for prefix, season_items in uncarded.items()]:
+        if card["prefix"] in remaking_samples:
+            card = {**card, "page_state": {"key": "sample_waiting", "tone": "active", "needs_you": False,
+                                           "wait_detail": "Mediaforce will make its sample again."}}
         identity = season_identity(str(card["prefix"]))
         shows.setdefault(identity["show_prefix"], []).append((identity, card))
     listed = [_tv_show(show_prefix, seasons, loose.get(show_prefix, [])) for show_prefix, seasons in shows.items()]
@@ -384,6 +388,19 @@ def _estimated_saved_bytes(card: Mapping[str, Any]) -> int | None:
     return int(card["projected_reclaim_bytes"])
 
 
+TITLE_DECISIONS = {"cannot_start", "needs_file_choice", "needs_motion_choice", "needs_attention"}
+
+
+def titles_needing_you(window: Mapping[str, Any], rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    represented = {file["show_prefix"] for file in window["work"]["files_needing_you"]}
+    paths = [row["path"] for row in window["work"]["replacement_problems"]]
+    paths.extend(row["prefix"] for row in window["samples"]["waiting_on_you"])
+    paths.extend(kind["sample_season"] for kind in window["work"]["kinds_needing_you"] if kind.get("sample_season"))
+    represented.update(prefix.as_posix() for path in paths for prefix in (PurePosixPath(path), *PurePosixPath(path).parents))
+    return [{key: row[key] for key in ("prefix", "title", "bytes", "state", "file_choices") if key in row}
+            for row in rows if row["needs_you"] and (row["prefix"] not in represented or row["state"] == "needs_file_choice")]
+
+
 def movies_payload(titles: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     listed = [
         {
@@ -393,7 +410,11 @@ def movies_payload(titles: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             "file_count": int(title.get("item_count") or 0),
             "bytes": int(title.get("total_size_bytes") or 0),
             "estimated_saved_bytes": _estimated_saved_bytes(title),
-            "state": movie_state(title),
+            "state": (state := movie_state(title)),
+            **({"file_choices": [member["prefix"] for member in title.get("members", [])
+                                 if member["role"] in {"extra", "uncertain"} and (member.get("workflow_state") or {}).get("state") == "held"]}
+               if state == "needs_file_choice" else {}),
+            "needs_you": state in TITLE_DECISIONS,
         }
         for title in titles
         if title.get("prefix")
@@ -413,6 +434,8 @@ def movie_state(title: Mapping[str, Any]) -> str:
         return "cannot_start"
     if workflow.get("state") == "explicit_selection_required":
         return "needs_file_choice"
+    if title.get("needs_motion_choice"):
+        return "needs_motion_choice"
     if workflow.get("state") == "motion_held":
         return "motion_held"
     if _movie_review_pending(title, lane) or lane == "attention":
@@ -441,7 +464,8 @@ def other_media_payload(library: Mapping[str, Any]) -> dict[str, Any]:
             "file_count": int(unit.get("item_count") or 0),
             "bytes": int(unit.get("total_size_bytes") or 0),
             "estimated_saved_bytes": _estimated_saved_bytes(unit),
-            "state": other_media_state(unit),
+            "state": (state := other_media_state(unit)),
+            "needs_you": state in TITLE_DECISIONS,
         }
         for unit in library.get("work_units") or []
         if unit.get("prefix")

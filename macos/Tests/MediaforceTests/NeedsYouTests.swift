@@ -19,7 +19,7 @@ final class NeedsYouTests: XCTestCase {
 
     /// The shared main-window facts (a sample to make again, a computer needing its password, 46 backups), with two groups
     /// of shows and a season whose files need the Director added.
-    private func facts(askGenreSound: Bool = false, waitingFile: String? = nil) throws -> MainWindowFacts {
+    private func facts(askGenreSound: Bool = false, waitingFile: String? = nil, fileChoices: [String] = []) throws -> MainWindowFacts {
         var value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(MainWindowTests.facts.utf8)) as? [String: Any])
         var work = try XCTUnwrap(value["work"] as? [String: Any])
         work["needs_genre_sound_decision"] = askGenreSound
@@ -35,6 +35,10 @@ final class NeedsYouTests: XCTestCase {
         ]]
         if let waitingFile {
             work["files_needing_you"] = [["prefix": waitingFile, "show_prefix": "movies/Concert", "show": "Concert", "library_item_id": 42]]
+        }
+        if !fileChoices.isEmpty {
+            work["titles_needing_you"] = [["prefix": "movies/Concert", "title": "Concert", "state": "needs_file_choice",
+                                           "bytes": 4000, "file_choices": fileChoices]]
         }
         value["work"] = work
         return try JSONDecoder.mediaforce.decode(MainWindowFacts.self, from: JSONSerialization.data(withJSONObject: value))
@@ -132,6 +136,19 @@ final class NeedsYouTests: XCTestCase {
         XCTAssertEqual(answers.count, 1)
         guard case .open(let place) = try XCTUnwrap(answers.first).action else { return XCTFail("Not opened") }
         XCTAssertEqual(place, .sample("tv/Futurama/Season 3"))
+    }
+
+    func testMovieFileChoiceAddsOneBadgeAndOpensEachExactFile() throws {
+        let paths = ["movies/Concert/Extras/Part 1.mkv", "movies/Concert/Extras/Part 2.mkv"]
+        let window = try facts(fileChoices: paths)
+        XCTAssertEqual(Attention.waitingOnYou(window), Attention.waitingOnYou(try facts()) + 1)
+        let rows = NeedsYouItem.items(window, kinds: nil).filter { $0.opens == .item("movies/Concert") }
+        XCTAssertEqual(rows.count, 1)
+        let choices = try XCTUnwrap(rows.first?.asks.first).answers.compactMap { answer -> Place? in
+            if case .open(let place) = answer.action { return place }
+            return nil
+        }
+        XCTAssertEqual(Set(choices), Set(paths.map { Place.item($0) }))
     }
 
     func testMovieSizeQuestionCountsOnceAndAnswersForThatFile() throws {

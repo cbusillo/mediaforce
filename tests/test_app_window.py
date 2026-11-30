@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import select, update
+from test_movie_workflow import _mixed_cadence_summary
+from mediaforce.encoding.cadence import reclassify_cadence_summary
 from test_web_route_security import _json_request, _route_endpoint
 
 from mediaforce.core.config import MediaforceConfig, load_config
@@ -782,6 +784,15 @@ def window_config(tmp_path: Path) -> MediaforceConfig:
     return load_config(config_path)
 
 
+def _size_question_job(db: DBClient, path: str, file_id: int, manifest: Path) -> None:
+    _encode_job(db, path, status="needs_attention")
+    manifest.write_text(json.dumps({"items": [{"library_item_id": file_id, "rel_path": path}]}), encoding="utf-8")
+    db.execute(encode_jobs.update().values(manifest_path=str(manifest), progress_json=json.dumps({"failure_analysis": {
+        "kind": "quality_floor_size_conflict", "retry_strategy": "needs_operator_approval",
+        "target_size_bytes": 1200, "proposed_target_size_bytes": 1800, "item_rel_path": path,
+    }})))
+
+
 @pytest.mark.parametrize("root", ["movies", "other"])
 def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settled(
         tmp_path: Path, window_config: MediaforceConfig, root: str,
@@ -793,13 +804,7 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
         _item(db, "other/Ambiguous.mkv")
         _item(db, "other/Ambiguous.mkv/part.mkv")
         _replaced(db, f"{root}/Concert/bonus.mkv", saved=500, at=NOW)
-        _encode_job(db, path, status="needs_attention")
-        manifest = tmp_path / "run.json"
-        manifest.write_text(json.dumps({"items": [{"library_item_id": file_id, "rel_path": path}]}))
-        db.execute(encode_jobs.update().values(manifest_path=str(manifest), progress_json=json.dumps({"failure_analysis": {
-            "kind": "quality_floor_size_conflict", "retry_strategy": "needs_operator_approval",
-            "target_size_bytes": 1200, "proposed_target_size_bytes": 1800, "item_rel_path": path,
-        }})))
+        _size_question_job(db, path, file_id, tmp_path / "run.json")
     app = create_app(config.paths.config_path)
     window = _route_endpoint(app, "/api/app/main-window", "GET")
     assert [file["prefix"] for file in json.loads(window().body)["work"].get("files_needing_you", [])] == [path]
@@ -841,3 +846,62 @@ def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_c
         assert clip["wait_reason"] == {"code": "settings_block"} and not clip["needs_file_decision"]
         window = _route_endpoint(app, "/api/app/main-window", "GET")()
         assert not json.loads(window.body)["work"]["files_needing_you"]
+
+
+def test_real_window_includes_decisions_from_each_library(window_config: MediaforceConfig) -> None:
+    tv = "tv/Series/Season 1"
+    choice = "movies/Concert"
+    motion_title = "movies/Unclear Motion"
+    quiet_title = "movies/Mixed Motion"
+    other = "other/Festival"
+    budget = "movies/Small Budget"
+    concert = "movies/Long Feature"
+
+    window_config.paths.runtime_settings_path.parent.mkdir(parents=True, exist_ok=True)
+    window_config.paths.runtime_settings_path.write_text(json.dumps({"media": {"libraries": [
+        {"key": key, "type": kind, "path": str(window_config.paths.project_root / key), "availability": "production"}
+        for key, kind in LIBRARY_TYPES.items()
+    ]}}))
+    with open_db(window_config.paths.db_path) as db:
+        _item(db, f"{tv}/Series.S01E01.mkv", status="encoded")
+        _item(db, f"{choice}/Extras/Bonus.mkv")
+        _item(db, f"{other}/Set.mkv", status="encoded")
+        budget_id = _item(db, f"{budget}/Feature.mkv", size=360_000_000)
+        db.execute(library_items.update().where(library_items.c.id == budget_id).values(duration_seconds=5520))
+        concert_file = f"{concert}/Feature.mkv"
+        concert_id = _item(db, concert_file, size=4_000_000_000)
+        _size_question_job(db, concert_file, concert_id, window_config.paths.project_root / "concert.json")
+        for title in (motion_title, quiet_title):
+            file_id = _item(db, f"{title}/Feature.mkv", size=4_000_000_000)
+            summary = _mixed_cadence_summary()
+            if title == motion_title:
+                summary["analysis"].update(progressive_frames=450, undetermined_frames=153, tff_frames=0)
+            db.execute(library_items.update().where(library_items.c.id == file_id).values(
+                cadence_summary_json=json.dumps(reclassify_cadence_summary(summary)), duration_seconds=7200, width=1920, height=1080,
+            ))
+
+    app = create_app(window_config.paths.config_path)
+
+    def read(page: str) -> dict[str, Any]:
+        return json.loads(_route_endpoint(app, f"/api/app/{page}", "GET")().body)
+
+    work = read("main-window")["work"]
+    tv_rows = [season for show in read("tv-shows")["shows"] for season in show["seasons"] if season["needs_you"]]
+    movies = {row["prefix"]: row for row in read("movies")["movies"]}
+    others = read("other")["items"]
+    assert [row["prefix"] for row in tv_rows] == [tv]
+    assert movies[choice]["state"] == "needs_file_choice"
+    assert movies[choice]["file_choices"] == [f"{choice}/Extras/Bonus.mkv"]
+    assert movies[budget]["state"] == "cannot_start"
+    budget_file = json.loads(
+        _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(budget).body
+    )["files"][0]
+    assert budget_file["wait_reason"]["code"] == "target_lower_bound_exceeds_source_relative_cap"
+    assert movies[concert]["needs_you"]
+    assert movies[motion_title]["state"] == "needs_motion_choice"
+    assert movies[quiet_title]["state"] == "motion_held"
+    library_waits = {row["prefix"] for row in [*tv_rows, *movies.values(), *others] if row["needs_you"]}
+    assert library_waits == {tv, choice, motion_title, other, budget, concert}
+    counted = [row["prefix"] for row in work["seasons_needing_you"] + work["titles_needing_you"]]
+    counted.extend(row["show_prefix"] for row in work["files_needing_you"])
+    assert sorted(counted) == sorted(library_waits)

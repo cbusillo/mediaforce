@@ -115,6 +115,10 @@ struct Attention: Equatable, Sendable {
             AttentionNotice(id: "file:\(file.prefix)", title: "\(file.show) needs you",
                             body: Words.fileName(file.prefix), opens: file.place)
         }
+        let titles = facts.work.titlesNeedingYou.map { title in
+            AttentionNotice(id: title.noticeID, title: "\(title.title) needs you",
+                            body: Words.movieState(title.state), opens: .item(title.prefix))
+        }
         let originals = (facts.originalPreviews ?? []).map { preview in
             let waitingOnly = preview.waiting != nil && preview.problem == nil
             let title = waitingOnly ? "Original-file checks are waiting" : preview.problem == nil ? "Original files need your confirmation" : "Original-file checks need attention"
@@ -132,7 +136,7 @@ struct Attention: Equatable, Sendable {
             AttentionNotice(id: "replacement:\(problem.path):\(problem.state)", title: Words.folderName(problem.path),
                             body: Words.replacementProblem(problem.state), opens: .item(problem.path))
         }
-        var notices = kinds + samples + seasons + files + computers + originals + failures + replacements
+        var notices = kinds + samples + seasons + files + titles + computers + originals + failures + replacements
         if facts.work.needsGenreSoundDecision {
             notices.append(AttentionNotice(id: genreSoundID, title: Words.genreSoundQuestion,
                                            body: "Use stereo sound for these shows, including new ones. Shows where you chose the sound keep your choice.",

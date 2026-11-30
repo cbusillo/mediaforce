@@ -829,6 +829,7 @@ extension Words {
         case "finished": "Finished"
         case "cannot_start": "Can't start"
         case "needs_file_choice": "Needs a file choice"
+        case "needs_motion_choice": "Needs a motion decision"
         case "motion_held": "Stays original"
         case "needs_attention": "Needs attention"
         case "compressing": "Compressing"
