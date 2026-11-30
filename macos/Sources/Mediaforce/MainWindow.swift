@@ -225,7 +225,7 @@ enum Place: Hashable {
     case item(String, file: ItemFacts.File.ID? = nil)
     // A kind of content under "How it should look", and the seasons that fit no kind.
     case kind(String)
-    case seasonsWithoutKind
+    case notMeasured
 
     static let notificationKey = "opens"
 
@@ -503,13 +503,13 @@ struct MainPage: View {
                     .id(place)
             case .media: MediaPage(model: model) { open(.item($0)) }
             case .mediaKind(let kind, let state):
-                MediaPage(model: model, kind: kind, stateGroup: state) { open(.item($0)) }.id(place)
+                MediaPage(model: model, scope: .library(kind), stateGroup: state) { open(.item($0)) }.id(place)
             case .computer(nil):
                 ComputersPage(facts: facts, model: model, open: open)
             case .computer(let key?):
                 ComputerPage(key: key, facts: facts, model: model, open: open, namePage: { namePage(.computer(key), $0) }).id(key)
-            case .seasonsWithoutKind:
-                MediaPage(model: model, onlySeasons: model.kinds?.leftOut, showEverything: { open(.media) }, kind: .tv) { open(.item($0)) }
+            case .notMeasured:
+                MediaPage(model: model, scope: .unmeasured(model.kinds?.leftOut ?? []), showEverything: { open(.media) }) { open(.item($0)) }
             case .kind(let code):
                 KindDestination(code: code, model: model, open: open)
             default: LibraryPage(model: model, open: open)

@@ -125,6 +125,7 @@ struct SavingsRing: View {
 
     var body: some View {
         let selected = library.shows.first { $0.id == zoom }
+        let description = library.ringDescription(selected: selected)
         let sectors = RingSector.sectors(selected.map { [$0] } ?? library.groups, zoomed: selected != nil)
         let hovered = pointer.flatMap { hit($0.point, side: $0.side, sectors: sectors) }
         let group = selected ?? library.groups.first { $0.id == hovered?.group }
@@ -137,7 +138,7 @@ struct SavingsRing: View {
                 }
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
-            legend(group ?? library.shows.max { $0.saved < $1.saved })
+            legend(group ?? library.groups.max { $0.saved < $1.saved }, description: description)
                 .frame(width: 300, alignment: .leading)
         }
         .task(id: zoom) {
@@ -147,7 +148,7 @@ struct SavingsRing: View {
             if !Task.isCancelled { withAnimation(.easeOut(duration: 1.5)) { progress = 1 } }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Ring map of the library by show and season")
+        .accessibilityLabel(description)
         .accessibilityActions {
             if selected == nil {
                 ForEach(library.shows) { show in Button(show.name) { zoom = show.id } }
@@ -202,7 +203,7 @@ struct SavingsRing: View {
                 Text(group.name).fontWeight(.semibold)
                 Text("\(Words.size(group.before)) → \(Words.size(group.current))").font(.caption).foregroundStyle(.secondary)
                 if zoomed {
-                    Button("All shows") { pointer = nil; zoom = nil }.controlSize(.small)
+                    Button("Whole library") { pointer = nil; zoom = nil }.controlSize(.small)
                 }
             } else if loading {
                 Text("Reading the library…").font(.caption).foregroundStyle(.secondary)
@@ -215,11 +216,11 @@ struct SavingsRing: View {
         .allowsHitTesting(zoomed)
     }
 
-    private func legend(_ group: SavingsGroup?) -> some View {
+    private func legend(_ group: SavingsGroup?, description: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Library").fontWeight(.semibold)
-                Text("Shows by original size. Outer ring: seasons. Click a show to see its seasons.").foregroundStyle(.secondary)
+                Text(description).foregroundStyle(.secondary)
             }
             key("Compressed. Ring depth shows the new size.", .green)
             key("Original", .gray.opacity(0.38))

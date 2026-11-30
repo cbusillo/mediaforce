@@ -4,6 +4,47 @@ import XCTest
 
 final class LibraryTests: XCTestCase {
     @MainActor
+    func testUnmeasuredRowsKeepTheirTitlesKindsAndDestinations() async throws {
+        let (client, session) = Self.client()
+        defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
+        PartialLibraryServer.mode = .complete
+        let items = try JSONDecoder.mediaforce.decode(KindsFacts.self, from: Data("""
+        {"kinds": [], "left_out": [
+          {"season": "films/Example", "media_type": "movie", "waiting_bytes": 60},
+          {"season": "tv/Example/Season 1", "media_type": "tv", "waiting_bytes": 50}]}
+        """.utf8)).leftOut
+        let scope = MediaPage.Scope.unmeasured(items)
+        let library = try await MediaRow.load(client, kind: scope.kind).rows
+        let rows = scope.rows(in: library)
+        XCTAssertEqual(rows.map(\.id), items.map(\.prefix))
+        XCTAssertEqual(rows.map(\.kind), [.movies, .tv])
+        XCTAssertEqual(rows.map(\.name), ["A movie", "A show, Season 1"])
+        XCTAssertEqual(rows.map(\.posterPrefix), [nil, "tv/Example"])
+        XCTAssertEqual(MediaRow.unmeasured(items, library: []).map(\.kind), rows.map(\.kind))
+        XCTAssertFalse(rows.contains { $0.kind == .other })
+    }
+
+    @MainActor
+    func testRingDescribesOnlyTheLibrariesItDraws() async throws {
+        let (client, session) = Self.client()
+        defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
+        PartialLibraryServer.mode = .complete
+        let rows = try await MediaRow.load(client).rows
+        let library = SavingsLibrary(rows: rows, sizes: [:])
+        let movies = try XCTUnwrap(library.groups.first { $0.unit == .movie })
+        XCTAssertEqual(movies.slices.map(\.id), ["films/Example"])
+        XCTAssertEqual(library.shows.map(\.id), ["tv/Example"])
+        XCTAssertFalse(library.groups.flatMap(\.slices).contains { $0.id == "other/Example" })
+        let overview = library.ringDescription(selected: nil).lowercased()
+        XCTAssertTrue(overview.contains("season") && overview.contains("movie"))
+        let movieLibrary = SavingsLibrary(rows: MediaKind.movies.rows(in: rows), sizes: [:])
+        let movieLegend = movieLibrary.ringDescription(selected: nil).lowercased()
+        XCTAssertTrue(movieLegend.contains("movie"))
+        XCTAssertFalse(movieLegend.contains("show") || movieLegend.contains("season"))
+        XCTAssertTrue(library.ringDescription(selected: library.shows.first).contains("A show"))
+    }
+
+    @MainActor
     func testSavingsUseAllThreeServerEstimatesAndKeepMissingCoverageHonest() async {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PartialLibraryServer.self]
@@ -157,7 +198,7 @@ private final class PartialLibraryServer: URLProtocol, @unchecked Sendable {
         case "/api/app/tv-shows" where [.complete, .partial, .truncated, .viewOnlyOther].contains(Self.mode):
             body = """
             {"shows": [{"show_prefix": "tv/Example", "show": "A show", "season_count": 1, "episode_count": 1,
-                        "bytes": 150, "estimated_saved_bytes": 100, "seasons": []}]}
+                        "bytes": 150, "estimated_saved_bytes": 100, "seasons": [{"prefix": "tv/Example/Season 1", "season": 1, "episode_count": 1, "bytes": 150}]}]}
             """
         case "/api/app/movies":
             if Self.mode == .failing {

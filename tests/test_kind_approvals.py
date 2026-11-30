@@ -466,6 +466,7 @@ def test_a_library_not_set_to_compress_adds_nothing_to_a_looks_offers_counts_or_
     availability = "production" if compressing else "browse_only"
     config.raw["media"]["libraries"] += [
         {"key": "movies", "path": str(tmp_path / "movies"), "type": "movie", "availability": availability},
+        {"key": "immersive", "path": str(tmp_path / "immersive"), "type": "other", "availability": availability},
         {"key": "kids", "path": str(tmp_path / "kids"), "type": "tv", "availability": availability},
         {"key": "shows", "path": str(tmp_path / "shows"), "type": "tv", "availability": availability},
     ]
@@ -480,7 +481,8 @@ def test_a_library_not_set_to_compress_adds_nothing_to_a_looks_offers_counts_or_
         connection.execute(series_metadata.insert().values(series_prefix="kids/Toons", tmdb_genres_json='["Animation"]', updated_at="now"))
         _save_probe(connection, "kids/Toons/Season 1", 91)
         connection.execute(series_metadata.insert().values(series_prefix="shows/Drama", tmdb_genres_json='["Drama"]', updated_at="now"))
-        _content_item(connection, "movies/Unseen (2020)/Unseen.mkv", status="discovered", codec="h264", current_dark=0.0)
+        for path in ("movies/Unseen (2020)/Unseen.mkv", "shows/Unseen/Season 1/One.mkv", "immersive/Unseen/Film.mkv"):
+            _content_item(connection, path, status="discovered", codec="h264", current_dark=0.0)
         facts = kinds_payload(connection, config, load_calibration_state=_loader({}, {}))
     engine.dispose()
 
@@ -490,7 +492,8 @@ def test_a_library_not_set_to_compress_adds_nothing_to_a_looks_offers_counts_or_
                        else {LIVE_ACTION: [], "cartoon": []})
     assert all((kinds[kind]["seasons"] > 0) == compressing and (kinds[kind]["waiting_bytes"] > 0) == compressing
                and kinds[kind]["needs_you"] == compressing for kind in kinds)
-    assert [row["season"] for row in facts["left_out"]] == (["movies/Unseen (2020)"] if compressing else [])
+    unmeasured = {row["season"]: row["media_type"] for row in facts["left_out"]}
+    assert unmeasured == ({"movies/Unseen (2020)": "movie", "shows/Unseen/Season 1": "tv"} if compressing else {})
     # No show of a library that is not compressing can become a look's sample.
     cards = [{"prefix": prefix, "page_state": {"key": "needs_test"}}
              for prefix in ("movies/Heat (1995)", "kids/Toons/Season 1", "shows/Drama/Season 1")]
@@ -604,7 +607,7 @@ def test_the_kinds_facts_say_what_each_kind_covers_and_how_it_is_decided(tmp_pat
                                          "keep_full_height": False, "size_goal_mode": "normalized", "size_goal_mb": 300.0, "library_item_id": None, "sample_moments": []}
     assert kinds["cartoon"]["approval"] is None and not kinds["cartoon"]["one_time"]
     assert facts["unmeasured_seasons"] == 1
-    assert facts["left_out"] == [{"season": "tv/Fresh/Season 1", "kind": "unmeasured", "waiting_bytes": 1000}]
+    assert facts["left_out"] == [{"season": "tv/Fresh/Season 1", "media_type": "tv", "kind": "unmeasured", "waiting_bytes": 1000}]
 
 
 def test_a_kind_offers_each_shows_biggest_season_to_sample_and_names_the_one_being_made(tmp_path: Path) -> None:

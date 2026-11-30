@@ -148,7 +148,7 @@ struct KindDestination: View {
             if let facts = model.kinds, let kind = facts.kinds.first(where: { $0.kind == code }) {
                 KindPage(kind: kind, leftOut: facts.leftOut.count, model: model,
                          openItem: { open(.item($0)) }, openSample: { open(.sample($0)) },
-                         openLeftOut: { open(.seasonsWithoutKind) })
+                         openLeftOut: { open(.notMeasured) })
             } else if model.kindsReadFailed && !model.loadingKinds {
                 ContentUnavailableView {
                     Text("Couldn’t load this look.")
@@ -294,7 +294,7 @@ struct KindShows: View {
                 Text(Words.titlesOfThisKind).font(.headline)
                 Spacer()
                 if leftOut > 0 {
-                    Button(Words.seasonsWithoutKind(leftOut), action: openLeftOut).buttonStyle(QuietLinkStyle())
+                    Button(Words.notMeasured(leftOut), action: openLeftOut).buttonStyle(QuietLinkStyle())
                 }
             }
             ScrollView(.horizontal) {

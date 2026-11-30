@@ -7,7 +7,7 @@ final class PageNavigationTests: XCTestCase {
         let season = Place.item("tv/Example/Season 2")
         let sample = Place.sample("tv/Example/Season 2")
         for origin in [Place.library, .mediaKind(.movies), .mediaKind(.other), .media, .spaceSaved, .computer(nil), .computer("mini"),
-                       .kind("cartoon"), .seasonsWithoutKind] {
+                       .kind("cartoon"), .notMeasured] {
             var navigation = PageNavigation()
             navigation.select(origin)
             navigation.open(show)

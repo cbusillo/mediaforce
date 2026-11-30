@@ -138,6 +138,26 @@ final class NeedsYouTests: XCTestCase {
         XCTAssertEqual(place, .sample("tv/Futurama/Season 3"))
     }
 
+    func testLibraryStatusCountsTheSameDecisionsAsNeedsYou() throws {
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(MainWindowTests.facts.utf8)) as? [String: Any])
+        payload["samples"] = ["waiting_on_you": [], "approved_not_started": []]
+        payload["computers"] = []
+        payload["original_backups"] = ["count": 0, "bytes": 0]
+        var work = ["state": "idle", "paused_by_owner": false, "stop_reasons": [], "running_count": 0, "waiting_count": 0] as [String: Any]
+        work["titles_needing_you"] = [["prefix": "films/Concert", "title": "Concert", "state": "needs_file_choice", "bytes": 4000]]
+        for mixed in [false, true] {
+            if mixed {
+                work["seasons_needing_you"] = [["prefix": "series/Example/Season 1", "episode_count": 1, "bytes": 100]]
+                work["files_needing_you"] = [["prefix": "other/Trip/Clip.mkv", "show_prefix": "other/Trip", "show": "Trip", "library_item_id": 42]]
+            }
+            payload["work"] = work
+            let facts = try JSONDecoder.mediaforce.decode(MainWindowFacts.self, from: JSONSerialization.data(withJSONObject: payload))
+            let rows = NeedsYouItem.items(facts, kinds: nil)
+            XCTAssertEqual(rows.count, mixed ? 3 : 1)
+            XCTAssertTrue(try XCTUnwrap(Words.workExplanation(facts)).contains(Words.needsYouCount(rows.count)))
+        }
+    }
+
     func testMovieFileChoiceAddsOneBadgeAndOpensEachExactFile() throws {
         let paths = ["movies/Concert/Extras/Part 1.mkv", "movies/Concert/Extras/Part 2.mkv"]
         let window = try facts(fileChoices: paths)
