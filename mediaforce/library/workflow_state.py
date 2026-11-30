@@ -139,6 +139,9 @@ class ItemWorkflowState:
     publish_stopped: bool = False
     target_size_blocker: str | None = None
 
+    def needs_motion_choice(self, as_is: frozenset[int]) -> bool:
+        return self.motion_held and self.item_id in as_is
+
     def to_payload(self) -> WorkflowPayload:
         return {
             "item_id": self.item_id,
@@ -169,6 +172,9 @@ class FolderWorkflowState:
     # The encode run whose state set the lane, when a job did.
     source_job_id: str | None = None
     needs_owner: bool = False
+
+    def needs_motion_choice(self, as_is: frozenset[int]) -> bool:
+        return any(item.needs_motion_choice(as_is) for item in self.items)
 
     def to_payload(self) -> WorkflowPayload:
         return {

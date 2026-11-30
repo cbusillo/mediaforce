@@ -12,7 +12,7 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import library_items, staged_artifacts
 from mediaforce.core.type_defs import mapping_dict, object_dict
-from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, project_candidates, workflow_eligibility
+from mediaforce.library.candidate_selection import NO_MOTION_HOLDS, CandidateDecision, MotionHolds, project_candidates, workflow_eligibility
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, resolve_media_scopes, scope_rel_path_filter
 from mediaforce.library.motion_holds import queue_motion_holds
@@ -25,7 +25,7 @@ from mediaforce.library.other_profiles import (
     other_profile_readiness,
     other_scope_boundary_blocker,
 )
-from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes, derive_item_workflow_state
+from mediaforce.library.workflow_state import FolderWorkflowState, build_folder_workflow_states_for_scopes, derive_item_workflow_state
 
 OtherMetrics = Mapping[str, Mapping[str, Any]]
 
@@ -101,11 +101,13 @@ def load_other_library_payload(
         else []
     )
     decisions_by_item = {decision.item_id: decision for decision in decisions}
+    if motion_holds is None:
+        motion_holds = queue_motion_holds(connection, decisions) if decisions else NO_MOTION_HOLDS
     workflows = (
         build_folder_workflow_states_for_scopes(
             connection,
             [scopes[prefix] for prefix in visible_prefixes],
-            candidate_eligibility=workflow_eligibility(decisions, motion_holds or queue_motion_holds(connection, decisions)),
+            candidate_eligibility=workflow_eligibility(decisions, motion_holds),
         )
         if include_details and visible_prefixes
         else {}
@@ -130,6 +132,7 @@ def load_other_library_payload(
             library=library_by_root[scopes[prefix].root],
             decisions_by_item=decisions_by_item,
             workflow=workflows.get(prefix),
+            motion_choices=motion_holds.as_is,
             metrics=object_dict(metrics.get(prefix)),
             metrics_available=prefix in metrics,
             include_details=include_details,
@@ -309,7 +312,8 @@ def _work_unit_payload(
         rows: list[dict[str, Any]],
         library: Mapping[str, Any],
         decisions_by_item: Mapping[int, CandidateDecision],
-        workflow: Any,
+        workflow: FolderWorkflowState | None,
+        motion_choices: frozenset[int],
         metrics: dict[str, Any],
         metrics_available: bool,
         include_details: bool,
@@ -362,6 +366,7 @@ def _work_unit_payload(
         ),
         "profile_readiness": readiness,
         "workflow_state": workflow.to_payload() if workflow is not None else None,
+        "needs_motion_choice": workflow is not None and workflow.needs_motion_choice(motion_choices),
         "membership_requires_confirmation": scope.match == "descendants" and member_count > 0,
         "details_loading": not include_details,
     }

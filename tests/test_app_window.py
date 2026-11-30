@@ -853,6 +853,7 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     choice = "movies/Concert"
     motion_title = "movies/Unclear Motion"
     quiet_title = "movies/Mixed Motion"
+    other_motion = "other/Unclear Motion"
     other = "other/Festival"
     budget = "movies/Small Budget"
     concert = "movies/Long Feature"
@@ -872,10 +873,10 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
         concert_file = f"{concert}/Feature.mkv"
         concert_id = _item(db, concert_file, size=4_000_000_000)
         _size_question_job(db, concert_file, concert_id, window_config.paths.project_root / "concert.json")
-        for title in (motion_title, quiet_title):
+        for title in (motion_title, quiet_title, other_motion):
             file_id = _item(db, f"{title}/Feature.mkv", size=4_000_000_000)
             summary = _mixed_cadence_summary()
-            if title == motion_title:
+            if title != quiet_title:
                 summary["analysis"].update(progressive_frames=450, undetermined_frames=153, tff_frames=0)
             db.execute(library_items.update().where(library_items.c.id == file_id).values(
                 cadence_summary_json=json.dumps(reclassify_cadence_summary(summary)), duration_seconds=7200, width=1920, height=1080,
@@ -901,8 +902,9 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     assert movies[concert]["needs_you"]
     assert movies[motion_title]["state"] == "needs_motion_choice"
     assert movies[quiet_title]["state"] == "motion_held"
+    assert next(row["state"] for row in others if row["prefix"] == other_motion) == "needs_motion_choice"
     library_waits = {row["prefix"] for row in [*tv_rows, *movies.values(), *others] if row["needs_you"]}
-    assert library_waits == {tv, choice, motion_title, other, budget, concert}
+    assert library_waits == {tv, choice, motion_title, other_motion, other, budget, concert}
     counted = [row["prefix"] for row in work["seasons_needing_you"] + work["titles_needing_you"]]
     counted.extend(row["show_prefix"] for row in work["files_needing_you"])
     assert sorted(counted) == sorted(library_waits)

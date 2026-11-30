@@ -21,7 +21,7 @@ from mediaforce.library.media_scopes import resolve_media_scope, resolve_media_s
 from mediaforce.library.motion_holds import queue_motion_holds
 from mediaforce.library.movie_workflow import MovieMembership, classify_movie_path, movie_item_included
 from mediaforce.library.planner import build_manifest_item
-from mediaforce.library.workflow_state import EncodeEligibility, build_folder_workflow_states_for_scopes, derive_item_workflow_state
+from mediaforce.library.workflow_state import EncodeEligibility, FolderWorkflowState, build_folder_workflow_states_for_scopes, derive_item_workflow_state
 from mediaforce.tuning.calibration_jobs import load_completed_sample_jobs_for_prefixes
 
 MovieMetrics = Mapping[str, Mapping[str, Any]]
@@ -470,7 +470,7 @@ def _title_payload(
         motion_choices: frozenset[int],
         decisions_by_item: dict[int, Any],
         eligibility: dict[int, EncodeEligibility],
-        workflow: Any,
+        workflow: FolderWorkflowState | None,
         metrics: dict[str, Any],
         metrics_available: bool,
         sampled_estimate: dict[str, Any] | None,
@@ -551,8 +551,7 @@ def _title_payload(
         "edition_count": len(feature_members),
         "extra_count": role_counts["extra"],
         "uncertain_count": role_counts["uncertain"],
-        "needs_motion_choice": any(member["item_id"] in motion_choices and
-                                   (member["workflow_state"] or {}).get("motion_held") for member in members),
+        "needs_motion_choice": workflow is not None and workflow.needs_motion_choice(motion_choices),
         "included_item_count": len(included_members),
         "total_size_bytes": total_size_bytes,
         "included_size_bytes": included_size_bytes,

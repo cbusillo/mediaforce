@@ -528,6 +528,8 @@ def other_media_state(unit: Mapping[str, Any]) -> str:
         return "view_only"
     if lane in {"attention", "blocked"}:
         return "needs_attention"
+    if unit.get("needs_motion_choice"):
+        return "needs_motion_choice"
     if lane == "processing":
         return "compressing"
     if lane in {"encode", "validate", "promote", "mixed"}:
@@ -797,7 +799,7 @@ def library_questions(
     file_decisions = [decision for decision in decisions if decision.row["status"] in ENCODE_CANDIDATE_STATUSES]
     items = unfinished_file_states(connection, (item.item_id for item in files), workflow_eligibility(file_decisions, motion))
     by_path = {item.rel_path: item for item in files}
-    motion_choices = {item.rel_path for item in items if item.motion_held and item.item_id in motion.as_is}
+    motion_choices = {item.rel_path for item in items if item.needs_motion_choice(motion.as_is)}
     waiting = []
     for file in load_season_episode_progress(connection, items, config=config):
         path = file["rel_path"]
