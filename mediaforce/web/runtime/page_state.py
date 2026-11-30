@@ -18,12 +18,13 @@ from mediaforce.web.runtime.folder_actions import quality_risk_blocks_production
 from mediaforce.library.content_kinds import look_group
 from mediaforce.web.runtime.folder_tuning_advice import review_gate
 from mediaforce.web.runtime.job_runtime import retryable_saved_sample_job, sample_target_size_failure
-from mediaforce.library.workflow_state import SETTLED_ITEM_STATES
+from mediaforce.library.workflow_state import SETTLED_ITEM_STATES, all_held_for_motion
 from mediaforce.web.runtime.production_approval import EffectiveApproval, LoadCalibrationState, \
     SampleWait, cached_calibration_loader, effective_production_approval, offered_library_types, sample_wait, \
     season_prefix_of
 
 PageStateKey = Literal[
+    "view_only", "cannot_start", "needs_file_choice", "no_work",
     "needs_test",
     "waiting_for_kind",
     "waiting_for_measurement",
@@ -194,9 +195,11 @@ def decide_page_state(facts: PageStateFacts) -> PageState:
 
 
 def _needs_you(state: PageState, facts: PageStateFacts) -> bool:
+    if state.key == "view_only":
+        return False
     workflow = object_dict(facts.workflow)
     return (
-        state.key in {"ready_to_compare", "needs_help"}
+        state.key in {"ready_to_compare", "needs_help", "cannot_start", "needs_file_choice"}
         or state.primary_action == "decide_motion"
         or (state.key == "making_season" and bool(workflow.get("needs_owner")))
         or int(object_dict(workflow.get("counts")).get("publish_stopped") or 0) > 0
@@ -215,11 +218,29 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
     if wait and sample_status not in SAMPLE_RUNNING_STATUSES | SAMPLE_WAITING_STATUSES:
         sample_job, sample_status, calibration = {}, "", None
 
+    if workflow.get("state") == "browse_only":
+        return PageState("view_only", "quiet")
+    if workflow.get("state") == "cannot_start":
+        return PageState("cannot_start", "attention", recovery_kind="files", primary_action="review_files")
+    if workflow.get("state") == "explicit_selection_required":
+        return PageState("needs_file_choice", "attention", recovery_kind="files", primary_action="review_files")
+    if workflow.get("needs_motion_choice"):
+        return PageState("motion_held", "attention", primary_action="decide_motion")
+    if workflow.get("state") == "no_work":
+        return PageState("no_work", "quiet")
+    if workflow.get("state") == "motion_held":
+        return PageState("motion_held", "quiet")
     if lane == "processing":
         return PageState("making_season", "active", source_job=_source_job(encode_job, "encode"))
     file_states = object_dict(workflow.get("state_counts"))
-    if file_states.get("kept_original") and file_states.keys() <= SETTLED_ITEM_STATES:
-        return PageState("finished", "success")
+    if file_states.keys() <= SETTLED_ITEM_STATES:
+        if file_states.get("kept_original"):
+            return PageState("finished", "success")
+        if file_states.get("complete"):
+            published = _timestamp(workflow.get("latest_promoted_at"))
+            requested = _timestamp(sample_job.get("created_at"))
+            if sample_status in SAMPLE_FAILED_STATUSES or (published and (requested is None or requested <= published)):
+                return PageState("finished", "success")
     if lane == "attention" and (_file_needs_its_own_review(facts.encode_children or [encode_job])
                                 or not _sample_answers_stop(sample_job, encode_job)):
         failure = _encode_failure(encode_job, facts.encode_children)
@@ -283,6 +304,7 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
         if _staged_files_block_finish(facts.staged_integrity):
             return PageState("finish_blocked", "attention")
         return PageState("ready_to_finish", "ready", primary_action=_workflow_action(workflow, "promote_outputs"))
+
     if lane == "complete" or workflow.get("state") == "complete":
         return PageState("finished", "success")
 
@@ -359,6 +381,22 @@ def folder_page_state(
         lifecycle=lifecycle,
     )
     return decide_page_state(facts).to_payload()
+
+
+def title_workflow(title: Mapping[str, Any], workflow: Mapping[str, Any]) -> dict[str, Any]:
+    readiness = object_dict(title.get("profile_readiness")).get("state")
+    lane = workflow.get("primary_lane")
+    state = workflow.get("state")
+    if readiness == "browse_only" or title.get("availability") == "browse_only":
+        state = "browse_only"
+    elif readiness == "blocked" or (lane != "complete" and title.get("promotion_conflicts")):
+        state = "cannot_start"
+    elif lane == "blocked" and state != "explicit_selection_required":
+        state = "cannot_start"
+    elif state == "held":
+        state = "motion_held" if all_held_for_motion(object_dict(workflow.get("counts"))) else "no_work"
+    return {**workflow, "state": state, "needs_motion_choice": title.get("needs_motion_choice")}
+
 
 
 def card_page_states(

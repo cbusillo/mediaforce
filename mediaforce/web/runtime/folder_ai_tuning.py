@@ -1347,6 +1347,7 @@ def _tuned_preview_action(
     with open_db(config.paths.db_path) as connection:
         learning_context = retrieve_learning_context(
             connection,
+            library_types=config.library_type_map,
             prefix=normalized_prefix,
             sample_item=sample_item,
             note=trimmed_note,

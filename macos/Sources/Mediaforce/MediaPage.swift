@@ -259,7 +259,7 @@ struct MediaRow: Identifiable, Sendable {
                      bytes: $0.bytes, saved: $0.estimatedSavedBytes, state: $0.stateGroup, isFinished: $0.state == "finished")
         } + (others?.items ?? []).map {
             MediaRow(id: $0.prefix, name: $0.title, kind: .other, detail: Words.count($0.fileCount, "file"),
-                     bytes: $0.bytes, saved: $0.estimatedSavedBytes, state: $0.stateGroup)
+                     bytes: $0.bytes, saved: $0.estimatedSavedBytes, state: $0.stateGroup, isFinished: $0.state == "finished")
         }
         // What needs the Director comes first, then the biggest.
         return Loaded(rows: rows.sorted { ($0.stateRank, -$0.bytes) < ($1.stateRank, -$1.bytes) }, truncated: others?.truncated ?? false)
