@@ -44,7 +44,6 @@ struct SavingsLibrary {
 
     func ringDescription(selected: SavingsGroup?) -> String {
         if let selected { return "\(selected.name) by original size. Each slice shows a season or files outside seasons." }
-        guard !groups.isEmpty else { return "No TV or movie sizes to show yet." }
         let units = Set(groups.map(\.unit))
         let descriptions = SavingsGroup.SliceUnit.allCases.filter(units.contains).map(\.ringDescription)
         return (["Wider slices mean larger originals."] + descriptions).joined(separator: " ")

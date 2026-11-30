@@ -106,10 +106,10 @@ enum MediaKind: String, CaseIterable, Identifiable, Sendable {
     case everything, tv, movies, other
     var id: String { rawValue }
 
-    init(libraryType: String?) {
+    init(libraryType: String) {
         switch libraryType {
         case "movie": self = .movies
-        case nil, "tv": self = .tv
+        case "tv": self = .tv
         default: self = .other
         }
     }
@@ -251,7 +251,7 @@ struct MediaRow: Identifiable, Sendable {
             let titlePrefix = MediaPoster.titlePrefix(prefix)
             let title = titles[prefix] ?? titles[titlePrefix]
             // Older servers returned only the look's scope: a title folder or a season inside one.
-            let kind = item.mediaType.map { MediaKind(libraryType: $0) } ?? title?.kind ?? (prefix == titlePrefix ? .movies : .tv)
+            let kind = item.mediaType.map(MediaKind.init(libraryType:)) ?? title?.kind ?? (prefix == titlePrefix ? .movies : .tv)
             let isSeason = kind == .tv && prefix != titlePrefix
             let name = title?.name ?? Words.lastFolder(isSeason ? titlePrefix : prefix)
             return MediaRow(id: prefix, name: isSeason ? "\(name), \(Words.lastFolder(prefix))" : name,

@@ -211,7 +211,7 @@ struct BiggestTable: View {
             Table(titles) {
                 TableColumn("Title") { (title: MainWindowFacts.NotStartedTitle) in
                     HStack(spacing: 8) {
-                        MediaPoster(titlePrefix: title.showPrefix, name: title.show, kind: MediaKind(libraryType: title.mediaType), posters: posters, width: Self.posterWidth)
+                        MediaPoster(titlePrefix: title.showPrefix, name: title.show, kind: title.kind, posters: posters, width: Self.posterWidth)
                         VStack(alignment: .leading, spacing: 1) {
                             Button(title.show) { open(.item(title.showPrefix)) }
                                 .buttonStyle(QuietLinkStyle(primary: true))
@@ -239,10 +239,10 @@ struct BiggestTable: View {
                 }
                 .width(94)
                 TableColumn("Details") { (title: MainWindowFacts.NotStartedTitle) in
-                    if MediaKind(libraryType: title.mediaType) == .tv {
+                    if title.kind == .tv {
                         Text([Words.count(title.episodeCount, "episode"), Words.count(title.seasonCount, "season")].joined(separator: " · "))
                     } else {
-                        Text(title.mediaType == "movie" ? "Movie" : Words.mediaKind(.other))
+                        Text(title.kind == .movies ? "Movie" : Words.mediaKind(.other))
                     }
                 }
                 .width(160)

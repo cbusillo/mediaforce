@@ -4,7 +4,7 @@ import XCTest
 
 final class LibraryTests: XCTestCase {
     @MainActor
-    func testUnmeasuredRowsKeepTheirTitlesKindsAndDestinations() async throws {
+    func testUnmeasuredRowsKeepTheirTitlesKindsAndStates() async throws {
         let (client, session) = Self.client()
         defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
         PartialLibraryServer.mode = .complete
@@ -21,7 +21,11 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(rows.map(\.name), ["A movie", "A show, Season 1"])
         XCTAssertEqual(rows.map(\.posterPrefix), [nil, "tv/Example"])
         XCTAssertEqual(MediaRow.unmeasured(items, library: []).map(\.kind), rows.map(\.kind))
-        XCTAssertFalse(rows.contains { $0.kind == .other })
+        XCTAssertEqual(rows.map(\.state), [.readyToCompress, .needsYou])
+        let legacy = items.map { KindsFacts.UnmeasuredItem(prefix: $0.prefix, mediaType: nil, waitingBytes: $0.waitingBytes) }
+        for titles in [library, []] {
+            XCTAssertEqual(MediaRow.unmeasured(legacy, library: titles).map(\.kind), rows.map(\.kind))
+        }
     }
 
     @MainActor
@@ -35,12 +39,12 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(movies.slices.map(\.id), ["films/Example"])
         XCTAssertEqual(library.shows.map(\.id), ["tv/Example"])
         XCTAssertFalse(library.groups.flatMap(\.slices).contains { $0.id == "other/Example" })
-        let overview = library.ringDescription(selected: nil).lowercased()
-        XCTAssertTrue(overview.contains("season") && overview.contains("movie"))
+        let overview = library.ringDescription(selected: nil)
+        for group in library.groups { XCTAssertTrue(overview.contains(group.unit.ringDescription)) }
         let movieLibrary = SavingsLibrary(rows: MediaKind.movies.rows(in: rows), sizes: [:])
-        let movieLegend = movieLibrary.ringDescription(selected: nil).lowercased()
-        XCTAssertTrue(movieLegend.contains("movie"))
-        XCTAssertFalse(movieLegend.contains("show") || movieLegend.contains("season"))
+        let movieLegend = movieLibrary.ringDescription(selected: nil)
+        XCTAssertTrue(movieLegend.contains(movies.unit.ringDescription))
+        XCTAssertFalse(movieLegend.contains(SavingsGroup.SliceUnit.season.ringDescription))
         XCTAssertTrue(library.ringDescription(selected: library.shows.first).contains("A show"))
     }
 
@@ -198,7 +202,7 @@ private final class PartialLibraryServer: URLProtocol, @unchecked Sendable {
         case "/api/app/tv-shows" where [.complete, .partial, .truncated, .viewOnlyOther].contains(Self.mode):
             body = """
             {"shows": [{"show_prefix": "tv/Example", "show": "A show", "season_count": 1, "episode_count": 1,
-                        "bytes": 150, "estimated_saved_bytes": 100, "seasons": [{"prefix": "tv/Example/Season 1", "season": 1, "episode_count": 1, "bytes": 150}]}]}
+                        "bytes": 150, "estimated_saved_bytes": 100, "seasons": [{"prefix": "tv/Example/Season 1", "season": 1, "episode_count": 1, "bytes": 150, "needs_you": true}]}]}
             """
         case "/api/app/movies":
             if Self.mode == .failing {

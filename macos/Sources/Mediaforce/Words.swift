@@ -282,6 +282,9 @@ extension Words {
             sentences.append("Work is waiting and no computer can take it right now. See Computers for why.")
         }
         sentences.append(contentsOf: work.originalCheckWaitReasons)
+        if work.runningCount == 0, work.waitingCount == 0, !facts.samples.waitingOnYou.isEmpty {
+            sentences.append("Nothing is being compressed.")
+        }
         let waiting = Attention.waitingOnYou(facts)
         if waiting > 0 {
             sentences.append("\(needsYouCount(waiting)) in Needs you.")
@@ -431,7 +434,7 @@ extension Words {
     }
 
     static func finishedNotice(_ season: MainWindowFacts.FinishedSeason, keptReasons: [String]) -> String {
-        if MediaKind(libraryType: season.mediaType) != .tv {
+        if season.kind != .tv {
             return season.keptEntirelyOriginal ? "The file was kept original." : "\(size(season.bytesSaved)) saved."
         }
         if season.keptEntirelyOriginal {
@@ -452,7 +455,7 @@ extension Words {
 
     static func finishedSummary(_ season: MainWindowFacts.FinishedSeason) -> String {
         let name = Words.season(season.show, season.season)
-        if let mediaType = season.mediaType, mediaType != "tv" { return "\(name): \(finishedSaved(season))" }
+        if season.kind != .tv { return "\(name): \(finishedSaved(season))" }
         if season.keptEntirelyOriginal { return "\(name): every episode kept original" }
         let kept = season.keptOriginalCount > 0 ? ", \(season.keptOriginalCount) kept original" : ""
         return "\(name): \(count(season.episodeCount, "episode")) replaced\(kept), \(size(season.bytesSaved)) saved"
