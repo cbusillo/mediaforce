@@ -487,3 +487,78 @@ def test_unbound_legacy_preparation_finishes_against_its_unchanged_database(upda
     deploy._write_intent(change.support, intent)
     _install(change, build="2")
     assert deploy.reconcile_update(change) == "updated"
+
+
+def _release_settings(update: deploy.AppUpdate) -> deploy.AppUpdate:
+    config = update.support / "runtime/releases/old/config/defaults.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        f'[config]\ninclude_files = ["folder-defaults.toml"]\n[state]\nreview_dir = "{update.support}/review"\n'
+        + update.config_path.read_text(encoding="utf-8").split("[state]\n", 1)[1], encoding="utf-8")
+    config.with_name("folder-defaults.toml").write_text('[planning]\ndefault_limit = 31\n', encoding="utf-8")
+    credentials = config.parents[1] / ".env"
+    credentials.write_text("MEDIAFORCE_FIXTURE=example\n", encoding="utf-8")
+    credentials.chmod(0o600)
+    paths = LoginItemPaths(update.app, update.home, config, credentials)
+    paths.plist.write_bytes(render_login_item_plist(paths))
+    return deploy.AppUpdate(config, update.app, update.home)
+
+
+def test_update_and_pre_move_rollback_work_with_release_checkout_removed(update: Update) -> None:
+    initial, _ = update
+    old = _release_settings(initial)
+    deploy.prepare_update(old, "2")
+    intent = _intent(old)
+    stage = Path(intent["stage"])
+    earlier = stage.with_name("before-settings-move")
+    shutil.copytree(stage, earlier)
+    previous = deploy.SavedService.read(earlier / "launch-item.before.plist")
+    _install(old, build="2")
+    with patch.object(deploy, "require_storage_admission", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        deploy.reconcile_update(old)
+    interrupted = deploy.SavedService.read(old.paths.plist)
+    assert deploy.reconcile_update(deploy.AppUpdate(interrupted.config_path, old.app, old.home)) == "updated"
+    shutil.rmtree(old.support / "runtime/releases")
+
+    current = deploy.SavedService.read(old.paths.plist)
+    assert current.config_path.is_relative_to(old.support)
+    assert deploy.load_config(current.config_path).planning["default_limit"] == 31
+    assert current.credentials_path is not None and current.credentials_path.is_relative_to(old.support)
+    assert current.credentials_path.stat().st_mode & 0o777 == 0o600
+    assert current.credentials_path.read_text(encoding="utf-8") == "MEDIAFORCE_FIXTURE=example\n"
+    moved = deploy.AppUpdate(current.config_path, old.app, old.home)
+    deploy.prepare_update(moved, "3")
+    later = Path(_intent(moved)["stage"])
+    assert deploy.SavedService.read(later / "launch-item.before.plist").config_path == current.config_path
+    deploy.back_out_update(moved)
+
+    deploy._write_intent(moved.support, {**intent, "stage": str(earlier), "phase": "failed"})
+    deploy.rollback_update(moved)
+    restored = deploy.SavedService.read(old.paths.plist)
+    assert deploy.bundle_build(old.app) == previous.build
+    assert restored.config_path == current.config_path and restored.credentials_path == current.credentials_path
+    assert deploy.load_config(restored.config_path).paths.db_path == old.config.paths.db_path
+    assert _work(moved) == (True, False, False)
+
+
+@pytest.mark.parametrize("problem", ["relative state", "public credentials", "different destination"])
+def test_settings_move_refusal_returns_to_the_previous_service(update: Update, problem: str) -> None:
+    initial, _ = update
+    old = _release_settings(initial)
+    saved = old.paths.plist.read_bytes()
+    credentials = old.config_path.parents[1] / ".env"
+    if problem == "relative state":
+        content = old.config_path.read_text(encoding="utf-8")
+        old.config_path.write_text(content.replace(str(old.support / "runs"), "my-runs"), encoding="utf-8")
+    elif problem == "public credentials":
+        credentials.chmod(0o644)
+    else:
+        destination = old.support / "runtime/service-settings/.env"
+        destination.parent.mkdir(parents=True)
+        destination.write_text("existing private settings", encoding="utf-8")
+        destination.chmod(0o600)
+    deploy.prepare_update(old, "2")
+    _install(old, build="2")
+    assert deploy.reconcile_update(old) == "rolled back"
+    assert old.paths.plist.read_bytes() == saved and old.config_path.exists()
+    assert _phase(old) is None

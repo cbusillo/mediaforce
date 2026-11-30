@@ -33,6 +33,7 @@ from mediaforce.ops.runtime_install import (
     SERVICE_LABEL, UNKNOWN_FINISH_ALLOWANCE_SECONDS, UPDATE_INTENT_NAME, bundle_build, bundle_service, read_update_intent, register_runtime_roots,
     require_own_support, require_private_credentials, retain_deploy_stage, retained_deploy_stage, runtime_activity, saved_service_config,
 )
+from mediaforce.ops.service_settings import move_release_settings, relocate_launch_arguments, relocate_rollback_items
 from mediaforce.web.runtime.controller_storage_recovery import READY_FRESHNESS_SECONDS
 from mediaforce.web.runtime.release_work import release_work_payload
 from mediaforce.web.runtime_lock import exclusive_mediaforce_runtime_lock, reserve_mediaforce_database_identity
@@ -818,7 +819,8 @@ def _finish(update: AppUpdate, intent: dict) -> None:
     try:
         _verify_signed_bundle(update.app)
         started_at = _utc_now()
-        # The saved launch item stays exactly as it was, except for the build it trusts.
+        replacements = move_release_settings(update.support, saved)
+        saved = relocate_launch_arguments(saved, replacements)
         _atomic_write(update.paths.plist, plistlib.dumps({**saved, "MediaforceAppCodeHash": _bundle_code_hash(update.app),
                                                           "MediaforceAppBuild": bundle_build(update.app)}))
         if not restarting or _listener_is_closed(update.port):
@@ -826,6 +828,7 @@ def _finish(update: AppUpdate, intent: dict) -> None:
         wait_until_healthy(update.base_url, DEFAULT_STARTUP_TIMEOUT)
         _require_server(update.base_url, intent["to"], update.config, intent["pending_encode"])
         require_storage_admission(update.base_url, started_at)
+        relocate_rollback_items(update.support, stage, replacements)
     except Exception as exc:
         disable_login_item(update.paths)
         intent.update(phase="failed", failure=str(exc))

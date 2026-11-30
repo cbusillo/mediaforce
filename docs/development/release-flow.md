@@ -132,8 +132,8 @@ goes through this script:
   let Mediaforce use network volumes or the local network.
 
 Afterwards, quit and reopen Mediaforce so the new app checks for updates. The
-clone runtime stays: the service reads its config and `.env`, and its saved
-launch item is the rollback. Moving them beside the database is a later step.
+clone runtime stays while a saved launch item still runs its executable. The
+next normal app update moves settings from a release checkout as described below.
 
 ### A controller intentionally stopped for repair
 
@@ -177,15 +177,36 @@ filesystem deletion or another repository's cleanup program.
 The hourly cleanup keeps the newest `state.cleanup.kept_deploy_backups` stage
 folders (two by default), plus the rollback stage named in
 `runtime/rollback-stage.txt`. Retain a stage outside that cleanup tree when its
-backup is needed after a later release replaces that pointer. Clone runtimes
-under `runtime/releases/` stay until a verified retirement shows nothing uses
-them: no cleanup removes anything under `runtime/`, and the clone whose config
-and `.env` the service reads is registered as protected.
+backup is needed after a later release replaces that pointer. A clone that supplies the
+executable for a saved rollback must stay until that rollback expires.
 
-Moving that config and `.env` beside the database is a later step with its own
-procedure: the config's relative paths and `include_files` resolve from its own
-folder, so a moved copy can select other state unless each is made absolute
-first.
+### Retiring the old settings checkout
+
+During a normal app update the **new** build copies settings from
+`runtime/releases/` into `runtime/service-settings/` in the app's data folder.
+It copies the config and its included files and keeps the credentials private.
+It verifies the effective settings and paths before starting the candidate.
+After the server passes its existing checks, the update changes the matching
+file arguments in saved bundled launch items. Each rollback keeps its own
+app, signature, database and launch options. Explicit settings outside
+`runtime/releases/` stay at their configured paths.
+
+The old release checkout is a candidate for removal after that update.
+The ownership rule is that installed runtime state lives outside source
+checkouts. The release check must follow the launch item's settings,
+credentials and config includes as well as its executable. The same rule
+applies to every retained rollback.
+
+Before retiring a checkout, verify the installed build has finished its
+update. Inspect the active launch item and every retained
+`launch-item.before.plist` (including stages kept elsewhere) with `plutil -p`.
+Check the program, working directory and file arguments, and verify that
+the config, includes and resolved state paths exist outside the checkout.
+Verify the loaded job with `launchctl print gui/$(id -u)/com.mediaforce.web`
+and check for open files with `lsof +D "$checkout"`. Keep the checkout if
+any reference remains or any check is incomplete. The cumulative protection
+registry records history and the hourly cleanup continues to protect
+`runtime/`.
 
 ## Notarized releases
 
