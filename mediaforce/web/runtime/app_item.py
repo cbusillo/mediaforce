@@ -6,7 +6,6 @@ player streams each file a few seconds at a time; see player_stream.
 """
 
 import json
-import re
 from dataclasses import asdict
 from time import time
 from collections.abc import Callable, Mapping
@@ -30,6 +29,7 @@ from mediaforce.library.motion_holds import compressible_motion_files, queue_mot
 from mediaforce.library.motion_keep_state import library_item_source_sql, title_is_kept
 from mediaforce.library.staged_validation import staged_validation_outcome
 from mediaforce.library.workflow_state import build_folder_workflow_state
+from mediaforce.web.runtime.media_names import EPISODE_NUMBER, distinct_media_names
 from mediaforce.web.runtime.app_window import season_identity
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.core.db_tables import season_redos
@@ -41,7 +41,6 @@ from mediaforce.web.runtime.production_approval import LoadCalibrationState
 from mediaforce.web.runtime.episode_progress import load_season_episode_progress
 
 PLAYER_SIDES = ("compressed", "original")
-_EPISODE_NUMBER = re.compile(r"[sS](\d+)[eE](\d+)")
 
 
 def item_payload(
@@ -125,13 +124,14 @@ def item_payload(
             slot = _replacement_slot(sibling.rel_path, scope.domain)
             if slot and sibling.state != "missing" and (movie is None or movie.production_included):
                 arrivals[slot] = max(arrivals.get(slot, ""), sources[sibling.item_id].discovered_at)
+    names = distinct_media_names((item.rel_path for item in items), scope.domain)
     files = []
     for item in items:
         episode = episodes.get(item.rel_path) or {}
         stage = stages.get(item.item_id) or {}
         replaced = stage.get("promoted_at") is not None
         name = PurePosixPath(item.rel_path).name
-        number = _EPISODE_NUMBER.search(name)
+        number = EPISODE_NUMBER.search(name) if scope.domain == "tv" else None
         wait_reason = episode.get("wait_reason")
         held_reason = "motion_pattern" if item.motion_held else None
         movie = movie_decisions.get(item.item_id)
@@ -155,6 +155,7 @@ def item_payload(
             "library_item_id": item.item_id,
             "rel_path": item.rel_path,
             "name": name,
+            "display_name": names[item.rel_path],
             "season": int(number.group(1)) if number else None,
             "episode": int(number.group(2)) if number else None,
             "stage": ("waiting" if replacement == "searched" else "needs_you") if replacement else episode.get("stage") or "not_started",
@@ -183,7 +184,7 @@ def item_payload(
         "domain": scope.domain,
         "kind": scope.kind,
         **_identity(scope),
-        "title": scope.title,
+        "title": names[scope.prefix] if scope.match == "exact_item" else scope.title,
         "parent_prefix": scope.parent_prefix,
         "files": files,
         "sound": _sound(sound_facts),
@@ -197,7 +198,7 @@ def _replacement_slot(rel_path: str, domain: str) -> tuple[str, ...]:
     path = PurePosixPath(rel_path)
     if domain == "movie" and len(path.parts) > 2:
         return path.parent.parts
-    episode = _EPISODE_NUMBER.search(path.name)
+    episode = EPISODE_NUMBER.search(path.name)
     return (*path.parent.parts, *episode.groups()) if domain == "tv" and episode else ()
 
 

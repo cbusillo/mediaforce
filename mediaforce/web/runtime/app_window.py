@@ -38,6 +38,7 @@ from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
 from mediaforce.web.runtime.host_runtime import running_encode_counts_by_host
 from mediaforce.web.runtime.host_status import is_awaiting_first_check
+from mediaforce.web.runtime.media_names import distinct_media_names, media_file_name
 from mediaforce.web.runtime.page_state import PageStateSources, SAMPLE_RUNNING_STATUSES, SAMPLE_WAITING_STATUSES, card_page_states, title_workflow
 
 SCHEMA_VERSION = 1
@@ -93,7 +94,7 @@ class _Item:
     def title(self) -> str:
         if self.kind == "tv" or (self.kind == "movie" and len(self.parts) > 2):
             return self.parts[1]
-        return PurePosixPath(self.rel_path).stem
+        return media_file_name(self.rel_path, self.kind)
 
 
 @dataclass(slots=True)
@@ -136,6 +137,9 @@ def app_window_payload(
     kinds = list(kinds)
     unfinished = [item for item in items if item.kind != "tv" and not item.promoted]
     replacements = replacements_needing_attention(connection)
+    for replacement in replacements:
+        path = replacement["path"]
+        replacement["display_name"] = media_file_name(path, library_types.get(path.partition("/")[0], "other"))
     file_questions, title_rows = library_questions(unfinished, {row["path"] for row in replacements}) if library_questions else ([], [])
     title_cards = [{**file_identity(row["prefix"], row["title"], library_types[row["prefix"].partition("/")[0]]),
                     "page_state": row["page_state"]} for row in title_rows]
@@ -424,7 +428,10 @@ def catalog_title_cards(
 ) -> list[dict[str, Any]]:
     workflows = [(title["prefix"], title_workflow(title, title.get("workflow_state") or {}), None) for title in titles]
     states = card_page_states(connection, config, workflows, sources)
-    return [{**title, "page_state": states[title["prefix"]]} for title in titles]
+    library_types = config.library_type_map
+    return [{**title, "page_state": states[title["prefix"]],
+             "title": media_file_name(title["prefix"], library_types[title["root"]])
+             if title.get("scope_mode") in {"exact_file", "single_file"} else title["title"]} for title in titles]
 
 
 def _title_prefixes(paths: Iterable[str]) -> set[str]:
@@ -446,7 +453,7 @@ def titles_needing_you(window: Mapping[str, Any], rows: Iterable[dict[str, Any]]
             continue
         if not reason and row["state"] != "needs_file_choice" and row["prefix"] in file_titles:
             continue
-        waiting.append({key: row[key] for key in ("prefix", "title", "bytes", "state", "action", "reason", "file_choices") if key in row})
+        waiting.append({key: row[key] for key in ("prefix", "title", "bytes", "state", "action", "reason", "file_choices", "file_choice_names") if key in row})
     return waiting
 
 
@@ -460,8 +467,10 @@ def _title_row(title: Mapping[str, Any]) -> dict[str, Any]:
         **_page_state_fields(state),
     }
     if key == "needs_file_choice":
-        row["file_choices"] = [member["prefix"] for member in title.get("members", []) if member["role"] in {"extra", "uncertain"}
-                               and (member.get("workflow_state") or {}).get("state") == "held"]
+        choices = [member["prefix"] for member in title.get("members", []) if member["role"] in {"extra", "uncertain"}
+                   and (member.get("workflow_state") or {}).get("state") == "held"]
+        row["file_choices"] = choices
+        row["file_choice_names"] = distinct_media_names(choices, "movie")
     elif key == "cannot_start" and title.get("promotion_conflicts"):
         row["reason"] = "destination_conflict"
     elif key == "cannot_start" and (title.get("profile_readiness") or {}).get("state") == "blocked":
@@ -623,9 +632,8 @@ def _recently_finished(
         decision = kept.get(item.item_id)
         if not promotion and not decision:
             continue
-        file_title = PurePosixPath(item.rel_path).stem
         finished.append({
-            **file_identity(item.rel_path, item.title if item.title == file_title else f"{item.title} · {file_title}", item.kind),
+            **file_identity(item.rel_path, media_file_name(item.rel_path, item.kind), item.kind),
             "episode_count": 0,
             "kept_original_count": int(not promotion),
             "bytes_saved": promotion.bytes_saved if promotion else 0,
@@ -752,7 +760,7 @@ def library_questions(
         if path in replacing or not (file["owner_action"] or path in motion_choices):
             continue
         item = by_path[path]
-        row = file_identity(path, item.title, item.kind)
+        row = file_identity(path, media_file_name(path, item.kind), item.kind)
         row["library_item_id"] = item.item_id
         if path in groups:
             row["show_prefix"] = groups[path]
@@ -819,7 +827,7 @@ def _work_identity(prefix: str, library_types: Mapping[str, str], files: set[str
     if library_types.get(prefix.partition("/")[0]) == "tv":
         return season_identity(prefix)
     scope = media_scope_from_prefix(prefix, match="exact_item" if prefix in files else "descendants", library_types=library_types)
-    return file_identity(prefix, scope.title, scope.domain)
+    return file_identity(prefix, media_file_name(prefix, scope.domain) if prefix in files else scope.title, scope.domain)
 
 
 def _work(
@@ -994,6 +1002,7 @@ def _event(row: DBRow, media_type: str) -> dict[str, Any]:
         "kind": row["event_type"],
         "at": row["created_at"],
         "rel_path": row["rel_path"],
+        "display_name": media_file_name(str(row["rel_path"]), media_type),
         "season": season_identity(season_prefix) if season_prefix else None,
         "bytes_saved": int(row["bytes_saved"]) if row["event_type"] == "promotion_completed" and row["bytes_saved"] else None,
     }

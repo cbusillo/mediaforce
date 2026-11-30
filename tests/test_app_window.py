@@ -1088,3 +1088,41 @@ def test_next_poll_collects_a_read_that_finished_after_the_request_timed_out() -
             assert completed.status_code == 200 and json.loads(completed.body)["complete"]
 
     asyncio.run(check())
+
+
+def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: MediaforceConfig) -> None:
+    _enable_library_types(window_config)
+    season = "tv/Star Trek (1966)/Season 2"
+    episode = f"{season}/Remastered.S02E24.The.Ultimate.Computer.1080p.BDRip.mkv"
+    movie = "movies/The Martian (2015)"
+    film = f"{movie}/The.Martian.2015.Extended.Cut.PROPER.UHD.BluRay.mkv"
+    extra = f"{movie}/The.Martian.2015.Extras.1080p.BluRay.Remux.mkv"
+    other = "other/Coastal_Trip_4096p_8K_LR_180.mp4"
+    with open_db(window_config.paths.db_path) as db:
+        for path in (episode, film, other):
+            item_id = _replaced(db, path, saved=600, at=NOW)
+            _event(db, item_id, "promotion_completed", NOW)
+        _item(db, extra)
+
+    app = create_app(window_config.paths.config_path)
+    item = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")
+    names = {episode: "Star Trek (1966), Season 2, Episode 24", film: "The Martian (2015), Extended Edition",
+             extra: "The Martian (2015), Extras", other: "Coastal Trip"}
+    for prefix in (season, movie, extra, other):
+        detail = json.loads(item(prefix).body)
+        for file in detail["files"]:
+            assert file["display_name"] == names[file["rel_path"]]
+            assert file["name"] == Path(file["rel_path"]).name
+        if prefix in (extra, other):
+            assert detail["title"] == names[prefix]
+
+    window = json.loads(_get_response(app, "/api/app/main-window").body)
+    assert {event["rel_path"]: event["display_name"] for event in window["events"]} == {
+        path: names[path] for path in (episode, film, other)
+    }
+    finished = {row["prefix"]: row["show"] for row in window["recently_finished"]}
+    assert (finished[film], finished[other]) == (names[film], names[other])
+    decision = next(row for row in window["work"]["titles_needing_you"] if row["prefix"] == movie)
+    assert decision["file_choice_names"] == {extra: names[extra]}
+    [row] = json.loads(_get_response(app, "/api/app/other").body)["items"]
+    assert (row["prefix"], row["title"]) == (other, names[other])

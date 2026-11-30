@@ -13,6 +13,8 @@ from mediaforce.encoding.plain_failure import plain_failure_summary
 from mediaforce.encoding.duration_estimate import estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples
 from mediaforce.encoding.encode_queue import EncodeRunFile, RUNNABLE_ENCODE_JOB_KINDS, encode_run_manifest_files, list_encode_jobs, load_queue_state
 from mediaforce.library.background_work import background_work_is_paused
+from mediaforce.web.runtime.media_names import media_file_name
+from mediaforce.library.scanner import VIDEO_EXTENSIONS
 from mediaforce.web.runtime.app_window import season_identity
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _host_allows_library
 from mediaforce.web.runtime.encode_scheduler import (
@@ -24,6 +26,7 @@ def activity_payload(
         connection: DBClient, config: MediaforceConfig, computers: list[dict[str, Any]], *, observed_at: datetime,
         next_season: str | None, storage_admits_work: bool,
 ) -> dict[str, Any]:
+    library_types = config.library_type_map
     until = observed_at + timedelta(hours=24)
     deps = schedule_policy_deps()
     profiles = encode_queue_schedule_profiles(config, deps)
@@ -32,7 +35,7 @@ def activity_payload(
     for computer in computers:
         policy = schedule_profile_policy_for_host(config, computer, deps, profiles=profiles)
         windows = _windows(computer, policy, observed_at, until)
-        running = [_running(job, observed_at) for job in computer.get("running_jobs") or []]
+        running = [_running(job, observed_at, library_types) for job in computer.get("running_jobs") or []]
         rows.append({"key": computer["key"], "windows": windows, "running": running,
                      "finish_current_file": policy.get("finish_current_file") is True})
         if not computer.get("available") or computer.get("controller_storage_issue") or computer.get("active_flag") == "cooldown":
@@ -56,7 +59,7 @@ def activity_payload(
     for job in jobs:
         files = encode_run_manifest_files(job, strict_indexes=True)
         entry = {"id": job["job_id"], **season_identity(job["prefix"]),
-                 "title": _job_title(job, files),
+                 "title": _job_title(job, files, library_types),
                  "starts_at": None, "finishes_at": None, "computer_key": None, "computer_name": None,
                  "waiting": "Waiting for a computer with an open work window"}
         lined_up.append(entry)
@@ -116,30 +119,32 @@ def _windows(computer: dict[str, Any], policy: dict[str, Any], start: datetime, 
     return windows
 
 
-def _running(job: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+def _running(job: Mapping[str, Any], now: datetime, library_types: Mapping[str, str]) -> dict[str, Any]:
     progress = object_dict(job.get("progress"))
     seconds = float_value(progress.get("eta_seconds"))
     prefix = str(job["prefix"])
     rel_path = str(progress.get("current_item_rel_path") or progress.get("rel_path") or "")
     percent = progress.get("percent_complete")
-    return {"id": job["job_id"], "run": job.get("started_at"), **season_identity(prefix), "title": _title(rel_path) if rel_path else _season_title(prefix),
+    return {"id": job["job_id"], "run": job.get("started_at"), **season_identity(prefix), "title": _title(rel_path, library_types) if rel_path else _season_title(prefix, library_types),
             "starts_at": now.isoformat(), "finishes_at": (now + timedelta(seconds=seconds)).isoformat() if seconds > 0 else None,
             "progress": min(1.0, max(0.0, float_value(percent) / 100)) if percent is not None else None}
 
 
-def _job_title(job: Mapping[str, Any], files: list[EncodeRunFile]) -> str:
+def _job_title(job: Mapping[str, Any], files: list[EncodeRunFile], library_types: Mapping[str, str]) -> str:
     if len(files) == 1:
-        return _title(files[0].rel_path)
+        return _title(files[0].rel_path, library_types)
     count = len(files) or int(job.get("item_count") or 0)
-    title = _season_title(str(job["prefix"]))
+    title = _season_title(str(job["prefix"]), library_types)
     return f"{title}, {count} files" if count > 1 else title
 
 
-def _title(path: str) -> str:
-    return PurePosixPath(path).stem.replace(".", " ").replace("_", " ")
+def _title(path: str, library_types: Mapping[str, str]) -> str:
+    return media_file_name(path, library_types.get(path.partition("/")[0], "other"))
 
 
-def _season_title(prefix: str) -> str:
+def _season_title(prefix: str, library_types: Mapping[str, str]) -> str:
+    if PurePosixPath(prefix).suffix.lower() in VIDEO_EXTENSIONS:
+        return _title(prefix, library_types)
     identity = season_identity(prefix)
     return f"{identity['show']}, Season {identity['season']}" if identity["season"] is not None else identity["show"]
 

@@ -22,12 +22,12 @@ NOW = datetime(2026, 10, 31, 14, 0, tzinfo=UTC)
 
 def _queued_file(
         connection: DBClient, tmp_path: Path, prefix: str, duration: float | None,
-        *, status: str = "queued", video: dict[str, Any] | None = None,
+        *, status: str = "queued", video: dict[str, Any] | None = None, filename: str = "episode.mkv",
 ) -> None:
     _encode_job(connection, prefix, status=status)
     manifest = tmp_path / f"{prefix.replace('/', '-')}.json"
     manifest.write_text(json.dumps({"items": [{
-        "rel_path": f"{prefix}/episode.mkv", "duration_seconds": duration, "resolved_policy": {"video": video or {}},
+        "rel_path": f"{prefix}/{filename}", "duration_seconds": duration, "resolved_policy": {"video": video or {}},
     }]}))
     connection.execute(encode_jobs.update().where(encode_jobs.c.prefix == prefix).values(manifest_path=str(manifest)))
     connection.commit()
@@ -64,12 +64,12 @@ def test_running_progress_keeps_unknown_finish_and_names_the_file() -> None:
     job: dict[str, Any] = {"job_id": "a", "prefix": "tv/Show/Season 2", "progress": {
         "eta_seconds": None, "current_item_rel_path": "tv/Show/Season 2/Show.S02E03.mkv", "percent_complete": 4,
     }}
-    running = _running(job, NOW)
+    running = _running(job, NOW, {"tv": "tv"})
     assert running["finishes_at"] is None
-    assert "S02E03" in running["title"]
+    assert running["title"] == "Show, Season 2, Episode 3"
     assert running["progress"] == 0.04
     job["progress"]["eta_seconds"] = 600
-    assert datetime.fromisoformat(_running(job, NOW)["finishes_at"]) > NOW
+    assert datetime.fromisoformat(_running(job, NOW, {"tv": "tv"})["finishes_at"]) > NOW
 
 
 def test_forecast_preserves_jobs_without_changing_queue_and_honors_pause(connection: DBClient, tmp_path: Path) -> None:
@@ -165,3 +165,21 @@ def test_retry_check_does_not_claim_or_block_a_computer(
     assert by_prefix[retry_prefix]["waiting"]
     assert datetime.fromisoformat(by_prefix[queued_prefix]["starts_at"]) == NOW
     assert connection.execute(encode_jobs.select().where(encode_jobs.c.prefix == retry_prefix)).mappings().one()["status"] == "retry_backoff"
+
+
+def test_activity_names_queued_and_running_files_across_library_types(connection: DBClient, tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    for key, kind in (("cinema", "movie"), ("trips", "other")):
+        config.raw["media"]["libraries"].append({"key": key, "type": kind, "path": str(tmp_path / key)})
+    cases = [
+        ("tv/Series/Season 2", "Series.S02E24.1080p.BDRip.mkv", "Series, Season 2, Episode 24"),
+        ("cinema/Concert", "Concert.Extras.1080p.BluRay.mkv", "Concert, Extras"),
+        ("trips/Coast", "Sunset_6K_H265_LR_180.mp4", "Sunset"),
+    ]
+    computer = _computer()
+    for prefix, name, _ in cases:
+        _queued_file(connection, tmp_path, prefix, 120, filename=name)
+        computer["running_jobs"].append({"job_id": prefix, "prefix": prefix, "progress": {"current_item_rel_path": f"{prefix}/{name}"}})
+    facts = activity_payload(connection, config, [computer], observed_at=NOW, next_season=None, storage_admits_work=False)
+    for rows in (facts["lined_up"], facts["computers"][0]["running"]):
+        assert {row["prefix"]: row["title"] for row in rows} == {prefix: title for prefix, _, title in cases}
