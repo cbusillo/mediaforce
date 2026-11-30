@@ -7,7 +7,7 @@ import tomllib
 from dataclasses import replace
 from pathlib import Path
 
-from mediaforce.core.config import MediaforceConfig, load_config
+from mediaforce.core.config import MediaforceConfig, included_config_files, load_config
 from mediaforce.ops.login_item import _atomic_write
 from mediaforce.ops.runtime_install import RuntimeProtectionError, require_private_credentials, saved_file_arguments
 
@@ -51,13 +51,11 @@ def move_release_settings(support: Path, item: dict) -> dict[str, str]:
         if flag == "--credentials":
             require_private_credentials(source)
             continue
-        includes = tomllib.loads(source.read_text(encoding="utf-8")).get("config", {}).get("include_files", [])
-        for name in includes:
-            include = Path(name)
+        base = tomllib.loads(source.read_text(encoding="utf-8"))
+        for include in included_config_files(base, source.parent):
             if include.is_absolute() or ".." in include.parts:
                 raise RuntimeProtectionError(f"The service settings include a file outside their folder: {include}")
-            if (source.parent / include).exists():
-                files[relative.parent / include] = source.parent / include
+            files[relative.parent / include] = source.parent / include
     if not files:
         return {}
     if home.exists() or home.is_symlink():
@@ -100,7 +98,7 @@ def relocate_launch_arguments(item: dict, replacements: dict[str, str]) -> dict:
 def migrate_launch_item(support: Path, saved: dict) -> tuple[dict, dict[str, str]]:
     try:
         replacements = move_release_settings(support, saved)
-    except (OSError, RuntimeProtectionError, ValueError) as exc:
+    except (OSError, IndexError, RuntimeProtectionError, ValueError) as exc:
         LOGGER.warning("Keeping the service's existing settings for this update: %s", exc)
         return saved, {}
     return relocate_launch_arguments(saved, replacements), replacements

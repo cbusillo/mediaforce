@@ -661,8 +661,13 @@ class AppUpdate:
 
 def run_update_step(step: str, app: Path, build: str | None) -> int:
     """The app runs one step and reads one JSON line back. The config is the one its saved service runs with."""
-    arguments = plistlib.loads(LoginItemPaths(app, Path.home()).plist.read_bytes())["ProgramArguments"]
-    update = AppUpdate(Path(arguments[arguments.index("--config") + 1]), app, Path.home())
+    item = plistlib.loads(LoginItemPaths(app, Path.home()).plist.read_bytes())
+    arguments = item["ProgramArguments"]
+    config_index = saved_file_arguments(item).get("--config")
+    if config_index is None or config_index >= len(arguments):
+        print(json.dumps({"error": "The saved service has no config path.", "failed_builds": []}))
+        return 1
+    update = AppUpdate(Path(arguments[config_index]), app, Path.home())
     error = outcome = None
     try:
         require_own_support(app, update.config.paths.db_path, update.home)

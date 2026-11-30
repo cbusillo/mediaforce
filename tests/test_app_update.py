@@ -19,6 +19,7 @@ from mediaforce.library.background_work import background_work_is_paused, load_b
 from mediaforce.ops import controller_deploy as deploy
 from mediaforce.ops.login_item import LoginItemPaths, render_login_item_plist
 from mediaforce.ops.runtime_install import read_update_intent, retain_deploy_stage, retained_deploy_stage
+from mediaforce.ops.service_settings import move_release_settings
 from mediaforce.web.runtime.queue_actions import resume_encode_queue_action
 
 
@@ -547,23 +548,23 @@ def test_conflicting_settings_keep_their_paths_without_excluding_the_build(updat
     old = _release_settings(initial)
     saved = deploy.SavedService.read(old.paths.plist)
     credentials = old.config_path.parents[1] / ".env"
+    previous_copy = None
     if problem == "relative state":
         content = old.config_path.read_text(encoding="utf-8")
         old.config_path.write_text(content.replace(str(old.support / "runs"), "my-runs"), encoding="utf-8")
     elif problem == "public credentials":
         credentials.chmod(0o644)
     else:
-        destination = old.support / "runtime/service-settings/.env"
-        destination.parent.mkdir(parents=True)
-        destination.write_text("existing private settings", encoding="utf-8")
-        destination.chmod(0o600)
+        moved = move_release_settings(old.support, plistlib.loads(saved.payload))
+        previous_copy = Path(moved[str(credentials)])
+        credentials.write_text("MEDIAFORCE_FIXTURE=rotated", encoding="utf-8")
     deploy.prepare_update(old, "2")
     _install(old, build="2")
     assert deploy.reconcile_update(old) == "updated"
     installed = deploy.SavedService.read(old.paths.plist)
     assert installed.config_path == saved.config_path and installed.credentials_path == saved.credentials_path
-    if problem == "different destination":
-        assert (old.support / "runtime/service-settings/.env").read_text(encoding="utf-8") == "existing private settings"
+    if previous_copy is not None:
+        assert previous_copy.read_text(encoding="utf-8") != credentials.read_text(encoding="utf-8")
     assert installed.build == "2" and _phase(old) is None
 
 

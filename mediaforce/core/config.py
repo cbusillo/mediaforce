@@ -4867,8 +4867,11 @@ def _remove_empty_dirs(path: Path) -> None:
 
 
 def _optional_config_paths(base: dict[str, Any], config_dir: Path) -> list[Path]:
-    include_paths = [(config_dir / file_name).resolve() for file_name in base.get("config", {}).get("include_files", [])]
-    return [path for path in include_paths if path.exists()]
+    return [(config_dir / name).resolve() for name in included_config_files(base, config_dir)]
+
+
+def included_config_files(base: dict[str, Any], config_dir: Path) -> list[Path]:
+    return [Path(name) for name in base.get("config", {}).get("include_files", []) if (config_dir / name).resolve().exists()]
 
 
 def _merge_optional_configs(base: dict[str, Any], config_dir: Path) -> dict[str, Any]:
