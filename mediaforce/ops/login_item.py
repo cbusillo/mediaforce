@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from mediaforce.ops.runtime_install import SERVICE_LABEL, RuntimeProtectionError, bundle_build, bundle_service, require_private_credentials
+from mediaforce.ops.runtime_install import SERVICE_LABEL, RuntimeProtectionError, bundle_build, bundle_service, require_private_credentials, saved_file_arguments
 
 
 LOGIN_ITEM_LABEL = SERVICE_LABEL
@@ -239,15 +239,16 @@ def run_login_item_command(
                 root = installed_root
             if not root.is_absolute():
                 raise ValueError("working directory is not absolute")
-            if "--config" in arguments:
-                saved_config = Path(arguments[arguments.index("--config") + 1])
+            file_arguments = saved_file_arguments(installed)
+            if "--config" in file_arguments:
+                saved_config = Path(arguments[file_arguments["--config"]])
                 if action in {"install", "enable", "restart"} and config_path is not None and config_path != saved_config:
                     raise ValueError(f"the requested config differs from the saved service config. {BUNDLED_UPDATE_RECOVERY}")
                 config_path = saved_config
                 if not config_path.is_absolute():
                     raise ValueError("configuration path is not absolute")
-            if "--credentials" in arguments:
-                saved_credentials = Path(arguments[arguments.index("--credentials") + 1])
+            if "--credentials" in file_arguments:
+                saved_credentials = Path(arguments[file_arguments["--credentials"]])
             else:
                 saved_credentials = None
             if action in {"install", "enable", "restart"} and credentials_path is not None and credentials_path != saved_credentials:

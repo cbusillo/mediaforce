@@ -132,8 +132,8 @@ goes through this script:
   let Mediaforce use network volumes or the local network.
 
 Afterwards, quit and reopen Mediaforce so the new app checks for updates. The
-clone runtime stays: the service reads its config and `.env`, and its saved
-launch item is the rollback. Moving them beside the database is a later step.
+clone runtime stays while a saved launch item still runs its executable. The
+next normal app update moves settings from a release checkout as described below.
 
 ### A controller intentionally stopped for repair
 
@@ -177,15 +177,32 @@ filesystem deletion or another repository's cleanup program.
 The hourly cleanup keeps the newest `state.cleanup.kept_deploy_backups` stage
 folders (two by default), plus the rollback stage named in
 `runtime/rollback-stage.txt`. Retain a stage outside that cleanup tree when its
-backup is needed after a later release replaces that pointer. Clone runtimes
-under `runtime/releases/` stay until a verified retirement shows nothing uses
-them: no cleanup removes anything under `runtime/`, and the clone whose config
-and `.env` the service reads is registered as protected.
+backup is needed after a later release replaces that pointer. A clone that supplies the
+executable for a saved rollback must stay until that rollback expires.
 
-Moving that config and `.env` beside the database is a later step with its own
-procedure: the config's relative paths and `include_files` resolve from its own
-folder, so a moved copy can select other state unless each is made absolute
-first.
+### Retiring the old settings checkout
+
+During a normal app update the **new** build copies settings from
+`runtime/releases/` into `runtime/service-settings/` in the app's data folder.
+It copies the config and its included files and keeps the credentials private.
+It verifies the effective settings and paths before starting the candidate.
+After the server passes its existing checks, the update changes the matching
+file arguments in saved bundled launch items. Each rollback keeps its own
+app, signature, database and launch options. Explicit settings outside
+`runtime/releases/` stay at their configured paths.
+
+If a settings conflict prevents the move, the update uses the original files
+and retries on the next update. A damaged older rollback is left alone.
+If the old service's keys changed after a failed update, keep its active
+files. Set aside a conflicting destination only after confirming that no
+active or saved launch item uses it.
+
+The old checkout is a candidate for removal. Installed state belongs outside
+source checkouts. Verify the **loaded job and all saved launch items**,
+including rollback stages retained elsewhere. Check the executable, working
+directory, config and its includes, resolved data paths and credentials.
+Keep the checkout if any reference remains, a record cannot be verified, or
+`lsof +D "$checkout"` shows open files.
 
 ## Notarized releases
 
