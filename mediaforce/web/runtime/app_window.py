@@ -124,7 +124,6 @@ def app_window_payload(
         observed_at: datetime,
         production_roots: Collection[str] | None = None,
         kinds: Iterable[Mapping[str, Any]] = (),
-        remaking_samples: Collection[str] = (),
         library_questions: Callable[[list[_Item], set[str]], LibraryQuestionRows] | None = None,
         sample_retries: Callable[[list[Mapping[str, Any]]], Collection[str]] | None = None,
         file_sample_cards: Callable[[set[str]], list[dict[str, Any]]] | None = None,
@@ -144,8 +143,7 @@ def app_window_payload(
     if file_sample_cards is not None:
         title_prefixes = {card["prefix"] for card in title_cards}
         sample_cards.extend(file_sample_cards(title_prefixes))
-    if sample_retries is not None:
-        remaking_samples = sample_retries(sample_cards)
+    remaking_samples = sample_retries(sample_cards) if sample_retries else ()
     pending_kinds = [{key: kind[key] for key in ("kind", "sample_season", "sample_status", "sample_ready", "one_time", "sample_start_prefix") if key in kind}
                      for kind in kinds if kind.get("needs_you")]
     settings_by_kind = {kind["kind"]: bool(kind["settings"]) and not kind.get("one_time") for kind in kinds if "settings" in kind}

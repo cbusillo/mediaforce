@@ -233,9 +233,14 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
     if lane == "processing":
         return PageState("making_season", "active", source_job=_source_job(encode_job, "encode"))
     file_states = object_dict(workflow.get("state_counts"))
-    if file_states.keys() <= SETTLED_ITEM_STATES and (file_states.get("kept_original")
-            or file_states.get("complete") and sample_status in SAMPLE_FAILED_STATUSES):
-        return PageState("finished", "success")
+    if file_states.keys() <= SETTLED_ITEM_STATES:
+        if file_states.get("kept_original"):
+            return PageState("finished", "success")
+        if file_states.get("complete"):
+            published = _timestamp(workflow.get("latest_promoted_at"))
+            requested = _timestamp(sample_job.get("created_at"))
+            if sample_status in SAMPLE_FAILED_STATUSES or (published and (requested is None or requested <= published)):
+                return PageState("finished", "success")
     if lane == "attention" and (_file_needs_its_own_review(facts.encode_children or [encode_job])
                                 or not _sample_answers_stop(sample_job, encode_job)):
         failure = _encode_failure(encode_job, facts.encode_children)

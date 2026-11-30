@@ -15,7 +15,6 @@ struct MoviesFacts: Decodable, Sendable {
         var id: String { prefix }
 
         var tone: String? = nil
-        var action: String? = nil
         var stateGroup: LibraryStateGroup {
             LibraryStateGroup(state: state, tone: tone, needsYou: needsYou)
         }

@@ -30,7 +30,6 @@ final class MoviesTests: XCTestCase {
         XCTAssertEqual(decoded.map(\.id), ["movies/Heat (1995)", "movies/Up (2009)"])
         XCTAssertEqual(decoded.map(\.estimatedSavedBytes), [6_000_000_000, nil])
         XCTAssertEqual(decoded.map(\.stateGroup), [.inProgress, .needsYou])
-        XCTAssertEqual(Words.movieState(decoded[1].state, decoded[1].action), Words.seasonState("motion_held", "decide_motion"))
         XCTAssertTrue(decoded[0].matches("heat"))
         XCTAssertFalse(decoded[0].matches("alien"))
     }

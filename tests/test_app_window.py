@@ -694,7 +694,7 @@ def test_automatic_sample_retries_stay_quiet_until_the_existing_retry_limit(
     kinds = [{"kind": "live_action", "sample_season": prefix, "sample_status": "failed",
               "sample_ready": False, "needs_you": True}] if has_kind else []
     facts = app_window_payload(
-        connection, library_types=LIBRARY_TYPES, season_cards=cards, kinds=kinds, remaking_samples=remaking,
+        connection, library_types=LIBRARY_TYPES, season_cards=cards, kinds=kinds, sample_retries=lambda _: remaking,
         computers=[], controller_storage=READY_STORAGE, storage_admits_work=True, observed_at=datetime.now(UTC),
     )
     assert bool(facts["work"]["kinds_needing_you"]) == (has_kind and exhausted)
@@ -918,6 +918,12 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
                 make.reset_mock()
                 sweep()
                 assert not make.called
+                with open_db(config.paths.db_path) as db:
+                    db.execute(calibration_jobs.update().values(status="running"))
+                    for file_id in db.scalars(select(library_items.c.id)).all():
+                        db.execute(staged_artifacts.insert().values(library_item_id=file_id, staging_path=f"/published/{file_id}",
+                                                                   promoted_at="2026-10-25T12:00:00+00:00", updated_at=NOW))
+                assert shelf_states() == ["finished"] * len(scopes)
                 assert not read("main-window")["samples"]["waiting_on_you"]
 
     asyncio.run(check_sweep())

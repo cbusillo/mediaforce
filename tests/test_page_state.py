@@ -321,6 +321,16 @@ def test_title_constraints_govern_the_action_the_shelf_can_offer(title: dict[str
     assert page["needs_you"] == (expected in {"cannot_start", "needs_file_choice"})
 
 
+@pytest.mark.parametrize("status", ["running", "pending_review"])
+def test_publishing_the_last_file_retires_only_earlier_sample_requests(status: str) -> None:
+    workflow = {**_workflow("complete"), "state_counts": {"complete": 2}, "latest_promoted_at": STOP}
+    def page_key(created_at: str) -> str:
+        return _decide(workflow=workflow, sample_job=_sample(status, created_at=created_at), calibration=_review_ready())["key"]
+
+    assert page_key(BEFORE_STOP) == "finished"
+    assert page_key(AFTER_STOP) == ("making_test" if status == "running" else "ready_to_compare")
+
+
 def test_a_settled_title_stops_asking_about_its_old_sample() -> None:
     state = _decide(workflow={**_workflow("complete"), "state_counts": {"complete": 1, "kept_original": 2, "missing": 1}},
                     sample_job=_sample("stopped"), calibration=_review_ready())

@@ -838,11 +838,6 @@ extension Words {
         }
     }
 
-    static func movieDetail(_ movie: MoviesFacts.Movie) -> String {
-        let place = movie.library.map { " in \($0)" } ?? ""
-        let saved = movie.estimatedSavedBytes.map { "About \(size($0)) could be saved." } ?? "No estimate of space saved yet."
-        return "\(movieState(movie.state, movie.action)). \(count(movie.fileCount, "file")), \(size(movie.bytes))\(place). \(saved)"
-    }
 }
 
 extension Words {
