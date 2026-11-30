@@ -66,7 +66,7 @@ from mediaforce.library.folder_profiles import inspect_prefix
 from mediaforce.library.background_work import ensure_background_work_state
 from mediaforce.library.evidence_queue import ensure_evidence_queue_state
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
-from mediaforce.library.media_scopes import media_group_scope_for_rel_path, resolve_media_scope, resolve_media_scopes, \
+from mediaforce.library.media_scopes import catalog_file_names, file_name_snapshot, media_group_scope_for_rel_path, resolve_media_scope, resolve_media_scopes, \
     scope_rel_path_filter, series_context_for_prefix
 from mediaforce.library.movie_library import load_movie_library_payload, load_movie_scope_payload
 from mediaforce.library.movie_workflow import classify_movie_path, movie_item_included
@@ -1282,7 +1282,8 @@ def create_app(
 
     def _main_window_payload() -> dict[str, Any]:
         observed_at = datetime.now(UTC)
-        with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
+        with (open_db(config.paths.db_path) as connection, library_calculations.request(connection),
+              file_name_snapshot(connection, config.library_type_map), kind_snapshot(connection, config, _load_calibration_state)):
             cards = [{"prefix": card.prefix, "page_state": card.page_state, "lifecycle": card.lifecycle,
                       "item_count": card.item_count, "total_size_bytes": card.total_size_bytes}
                      for card in _list_library_detail_cards(config, connection, window_summary=True)]
@@ -1395,6 +1396,9 @@ def create_app(
                 normalized_prefix,
                 library_types=config.library_type_map,
             )
+            if media_scope.match == "exact_item" and media_scope.domain != "tv":
+                name = catalog_file_names(connection, config.library_type_map)(normalized_prefix)
+                media_scope = replace(media_scope, title=name)
             movie_context = None
             other_context = None
             if media_scope.domain == "movie":

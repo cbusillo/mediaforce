@@ -181,7 +181,7 @@ struct ItemPage: View {
                                     .id(SampleFacts.Action.reviewFiles)
                                 }
                                 if let file {
-                                    DisclosureGroup("Original filename") {
+                                    DisclosureGroup("Original filename for \(Words.fileName(file))") {
                                         Text(file.relPath).textSelection(.enabled)
                                     }
                                 }

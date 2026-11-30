@@ -1124,7 +1124,8 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
             assert detail["title"] == names[prefix]
 
     sample = _route_endpoint(app, "/api/app/samples/{prefix:path}", "GET")
-    assert json.loads(sample(other).body)["show"] == names[other]
+    for path in (other, *theatrical):
+        assert json.loads(sample(path).body)["show"] == names[path]
     window = json.loads(_get_response(app, "/api/app/main-window").body)
     assert {event["rel_path"]: event["display_name"] for event in window["events"]} == {
         path: names[path] for path in (episode, film, other, *theatrical)
@@ -1136,3 +1137,12 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
     assert decision["file_choice_names"] == {extra: names[extra], scenes: names[scenes]}
     [row] = json.loads(_get_response(app, "/api/app/other").body)["items"]
     assert (row["prefix"], row["title"]) == (other, names[other])
+
+    missing = theatrical[0]
+    with open_db(window_config.paths.db_path) as db:
+        item_id = db.execute(select(library_items.c.id).where(library_items.c.rel_path == missing)).scalar_one()
+        db.execute(library_items.update().where(library_items.c.id == item_id).values(missing_since=NOW))
+        record_replacement(db, item_id, {"fingerprint": f"fp-{missing}"}, "deleted")
+    choices = {file["rel_path"]: file["display_name"] for file in json.loads(item(movie).body)["files"]}
+    assert choices[missing] != choices[theatrical[1]]
+    assert "missing original" in choices[missing]

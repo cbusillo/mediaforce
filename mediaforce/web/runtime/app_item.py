@@ -155,7 +155,7 @@ def item_payload(
             "library_item_id": item.item_id,
             "rel_path": item.rel_path,
             "name": name,
-            "display_name": names[item.rel_path],
+            "display_name": f"{names[item.rel_path]}, missing original" if item.state == "missing" else names[item.rel_path],
             "season": int(number.group(1)) if number else None,
             "episode": int(number.group(2)) if number else None,
             "stage": ("waiting" if replacement == "searched" else "needs_you") if replacement else episode.get("stage") or "not_started",

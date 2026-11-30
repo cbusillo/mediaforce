@@ -1,6 +1,8 @@
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PurePosixPath
@@ -68,7 +70,23 @@ def distinct_media_names(paths: Iterable[str], media_type: str) -> dict[str, str
     return names
 
 
+_request_names: ContextVar[tuple[DBClient, Callable[[str], str]] | None] = ContextVar("media_file_names", default=None)
+
+
+@contextmanager
+def file_name_snapshot(connection: DBClient, library_types: Mapping[str, str]) -> Iterator[None]:
+    token = _request_names.set((connection, catalog_file_names(connection, library_types)))
+    try:
+        yield
+    finally:
+        _request_names.reset(token)
+
+
 def catalog_file_names(connection: DBClient, library_types: Mapping[str, str]) -> Callable[[str], str]:
+    snapshot = _request_names.get()
+    if snapshot is not None and snapshot[0] is connection:
+        return snapshot[1]
+
     @cache
     def sibling_names(prefix: str, domain: str) -> dict[str, str]:
         scope = scope_descendant_filter(library_items.c.rel_path, prefix) if "/" in prefix else library_items.c.parent_dir == prefix
