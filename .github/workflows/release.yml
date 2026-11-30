@@ -253,7 +253,7 @@ jobs:
 
       - name: Deploy the feed
         id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
       - uses: actions/checkout@v7
         with:
