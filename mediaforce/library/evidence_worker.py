@@ -823,6 +823,8 @@ def _retry_or_fail(
 ) -> None:
     error_message = _error_message(exc)
     if claim.attempt_count >= deps.max_attempts:
+        if claim.work_reason == EVIDENCE_WORK_REASON_ORIGINAL_SOURCE:
+            deps.logger.error("Original file check failed after retries", exc_info=exc)
         _finish_claim(
             config,
             claim,

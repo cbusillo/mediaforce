@@ -4,6 +4,7 @@
   "problems": [
     {
       "item_id": 42,
+      "check_id": "fixture-check",
       "rel_path": "tv/Fixture/source.mkv",
       "reason": "The saved Mac approval is unavailable."
     }

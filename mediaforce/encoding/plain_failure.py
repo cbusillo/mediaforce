@@ -41,6 +41,12 @@ FALLBACK_SUMMARY = "Mediaforce couldn't finish this."
 
 # Messages Mediaforce writes itself, matched by their fixed opening words, first match wins.
 _KNOWN_MESSAGES: tuple[tuple[str, str], ...] = (
+    ("source changed during evidence analysis", "This file changed during its check. Scan it again."),
+    ("source changed before evidence commit", "This file changed during its check. Scan it again."),
+    ("source revision changed before evidence commit", "This file changed during its check. Scan it again."),
+    ("source changed since the catalog snapshot", "This file changed since its last scan. Scan it again."),
+    ("source file is unavailable", "Mediaforce couldn't find this file. Scan its library again."),
+    ("the encode computer does not see the same copy", "The computers see different copies of this file. Scan its library again."),
     ("no setting lands inside the approved target size", "No setting fits the size goal while keeping the picture quality."),
     ("the approved target size conflicts with the configured quality floor",
      "Keeping the picture quality needs a bigger file than the size goal allows."),
@@ -104,7 +110,7 @@ def plain_failure(error: Any = None, *, waiting_reason: Any = None, failure_kind
     kind_summary = _FAILURE_KIND_SUMMARIES.get(str(failure_kind or "").strip())
     if not raw:
         return PlainFailure(kind_summary, None) if kind_summary else None
-    summary = _known_summary(raw)
+    summary = known_failure_summary(raw)
     if summary is None and _is_plain(raw):
         return PlainFailure(" ".join(raw.split()), None)
     return PlainFailure(summary or kind_summary or FALLBACK_SUMMARY, raw)
@@ -132,7 +138,7 @@ def final_size_miss_sentence(status: str) -> str:
     return "Mediaforce couldn't confirm the finished file is the size you approved."
 
 
-def _known_summary(raw: str) -> str | None:
+def known_failure_summary(raw: str) -> str | None:
     lowered = raw.lower()
     final_size = FINAL_SIZE_MISS_RE.search(raw)
     if final_size is not None or _FINAL_SIZE_MISS_PREFIX in lowered:
