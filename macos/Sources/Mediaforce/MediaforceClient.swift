@@ -34,6 +34,8 @@ struct CleanupResult: Decodable, Sendable {
     var message: String?
 }
 
+struct LibraryReadInProgress: Error {}
+
 struct MediaforceClient: Sendable {
     static let factsTimeout: TimeInterval = 30
     static let samplePreparationTimeout: TimeInterval = 300
@@ -45,8 +47,9 @@ struct MediaforceClient: Sendable {
     var session: URLSession = .shared
     var renderLoads: RenderLoads?
 
-    func facts() async throws -> MainWindowFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/main-window"))
+    func facts(readID: UUID = UUID()) async throws -> MainWindowFacts {
+        let url = baseURL.appending(path: "api/app/main-window").appending(queryItems: [URLQueryItem(name: "read_id", value: readID.uuidString)])
+        var request = URLRequest(url: url)
         request.timeoutInterval = Self.factsTimeout
         return try await decode(MainWindowFacts.self, from: request)
     }
@@ -265,6 +268,9 @@ struct MediaforceClient: Sendable {
         await renderLoads?.begin(path)
         do {
             let (data, response) = try await session.data(for: request)
+            if type == MainWindowFacts.self, (response as? HTTPURLResponse)?.statusCode == 503 {
+                throw LibraryReadInProgress()
+            }
             try Self.requireSuccess(response)
             let value = try JSONDecoder.mediaforce.decode(type, from: data)
             await renderLoads?.finish(path)

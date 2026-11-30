@@ -15,6 +15,7 @@ final class MainWindowModel {
     private(set) var kinds: KindsFacts?
     private var kindsAttempted: Date?
     private var kindsRequest = 0
+    private var libraryRead: UUID?
     private(set) var loadingKinds = false
     private(set) var kindsReadFailed = false
     // The player the full-screen window shows, while it is open.
@@ -61,27 +62,38 @@ final class MainWindowModel {
         return nil
     }
 
-    func refresh() async {
+    func refresh(continuingRead: Bool = false) async {
+        let read = continuingRead ? libraryRead ?? UUID() : UUID()
+        libraryRead = read
         do {
-            let facts = try await client.facts()
+            let facts = try await client.facts(readID: read)
+            guard libraryRead == read else { return }
+            libraryRead = nil
             self.facts = facts
             connection = .reachable
-            lastHeard = .now
+            lastHeard = ActivityFacts.date(facts.observedAt) ?? .now
             problem = nil
             onFacts?(facts)
             if kindsAttempted.map({ Date.now.timeIntervalSince($0) >= Self.kindsInterval }) ?? true { await refreshKinds(unlessLoading: true) }
-        } catch let error as URLError where error.code == .timedOut {
-            connection = .slow
-            problem = nil
-        } catch is DecodingError {
-            connection = .failing
-            problem = ServerProblem(kind: .unreadableReply, at: .now)
-        } catch let error as URLError where error.code == .badServerResponse {
-            connection = .failing
-            problem = ServerProblem(kind: .errorReply, at: .now)
         } catch {
-            connection = .unreachable
-            problem = ServerProblem(kind: .noAnswer, at: .now)
+            guard libraryRead == read else { return }
+            switch error {
+            case is LibraryReadInProgress:
+                connection = .slow
+                problem = ServerProblem(kind: .readingLibrary, at: .now)
+            case URLError.timedOut:
+                connection = .slow
+                problem = nil
+            case is DecodingError:
+                connection = .failing
+                problem = ServerProblem(kind: .unreadableReply, at: .now)
+            case URLError.badServerResponse:
+                connection = .failing
+                problem = ServerProblem(kind: .errorReply, at: .now)
+            default:
+                connection = .unreachable
+                problem = ServerProblem(kind: .noAnswer, at: .now)
+            }
         }
     }
 
@@ -102,7 +114,7 @@ final class MainWindowModel {
     func startWatching() {
         Task {
             while !Task.isCancelled {
-                await refresh()
+                await refresh(continuingRead: true)
                 try? await Task.sleep(for: Self.refreshInterval)
             }
         }
@@ -282,7 +294,7 @@ struct MainWindow: View {
             } else {
                 ServerStatusView(state: model.connection, lastHeard: model.lastHeard, problem: model.problem,
                                  headlineInTitleBar: true) {
-                    Task { await model.refresh() }
+                    Task { await model.refresh(continuingRead: true) }
                 }
                 .navigationTitle(Words.serverHeadline(ServerSituation(model.connection, serviceInstalled: BackgroundService.isInstalled)))
             }

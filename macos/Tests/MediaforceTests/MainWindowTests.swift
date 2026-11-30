@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import Mediaforce
 
@@ -354,6 +355,32 @@ final class MainWindowModelTests: XCTestCase {
         XCTAssertEqual(model.connection, .slow)
         XCTAssertEqual(model.lastHeard, heard)
         XCTAssertNotNil(model.facts)
+    }
+
+    func testPollingResumesTheBusyReadAndAnActionRequestsFreshFacts() async throws {
+        let reads = OSAllocatedUnfairLock(initialState: [String]())
+        let model = model { request in
+            guard request.url?.path == "/api/app/main-window" else { return (500, Data()) }
+            let id = try XCTUnwrap(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "read_id" })?.value)
+            let count = reads.withLock {
+                $0.append(id)
+                return $0.count
+            }
+            return count < 3 ? (503, Data()) : (200, Data(MainWindowTests.facts.utf8))
+        }
+        await model.refresh()
+        XCTAssertEqual(model.connection, .slow)
+        XCTAssertEqual(model.problem?.kind, .readingLibrary)
+        await model.refresh(continuingRead: true)
+        await model.refresh()
+        let ids = reads.withLock { $0 }
+        XCTAssertEqual(ids.count, 3)
+        guard ids.count == 3 else { return }
+        XCTAssertEqual(ids[0], ids[1])
+        XCTAssertNotEqual(ids[1], ids[2])
+        XCTAssertEqual(model.connection, .reachable)
+        XCTAssertNil(model.problem)
     }
 
     func testARefusedConnectionIsUnreachable() async {

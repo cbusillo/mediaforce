@@ -940,6 +940,7 @@ def test_replacement_keeps_an_independent_title_destination_conflict_visible(win
 
 def test_stalled_window_reports_delay_without_starting_another_read(window_config: MediaforceConfig) -> None:
     from threading import Event
+    from uuid import uuid4
 
     from mediaforce.web import app as web_app
 
@@ -955,19 +956,25 @@ def test_stalled_window_reports_delay_without_starting_another_read(window_confi
         return original(*args, **kwargs)
 
     async def check() -> None:
+        initial, after_action = uuid4(), uuid4()
         with patch.object(web_app, "_list_library_detail_cards", side_effect=stalled) as calculate:
             try:
                 with patch("mediaforce.web.routes.app_window.MAIN_WINDOW_WAIT_SECONDS", 0.05):
-                    first = asyncio.create_task(read_window())
+                    first = asyncio.create_task(read_window(initial))
                     assert await asyncio.to_thread(reading.wait, 5)
-                    for response in (await first, await read_window()):
-                        assert response.status_code == 503 and json.loads(response.body)["detail"]
+                    slow = await first
+                    assert slow.status_code == 503 and json.loads(slow.body)["read_id"] == str(initial)
+                    assert (await read_window(after_action)).status_code == 503
                     assert calculate.call_count == 1
             finally:
                 release.set()
-            async with asyncio.timeout(5):
-                while (await read_window()).status_code == 503:
-                    await asyncio.sleep(0.01)
-            assert calculate.call_count == 2
+            completed = await read_window(initial)
+            assert completed.status_code == 200 and "work" in json.loads(completed.body)
+            assert calculate.call_count == 1
+            with open_db(window_config.paths.db_path) as db:
+                _item(db, "tv/Show/Season 1/new.mkv")
+            newer = await read_window(after_action)
+            assert newer.status_code == 200
+            assert json.loads(newer.body)["library"] != json.loads(completed.body)["library"]
 
     asyncio.run(check())

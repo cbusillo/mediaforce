@@ -663,6 +663,7 @@ def create_app(
                 yield
             finally:
                 shutdown_event.set()
+                await finish_window_read()
                 for controller in _active_calibration_process_controllers():
                     controller.cancel()
                 _cancel_encode_processes_for_shutdown()
@@ -2431,7 +2432,7 @@ def create_app(
             return {"ok": False, "code": "refused", "message": "Mediaforce could not find a file to sample in this folder."}
         return _prepare_sample(*payloads, size, balance, keep_full_height)
 
-    register_app_window_routes(
+    finish_window_read = register_app_window_routes(
         app,
         main_window_payload=_main_window_payload,
         activity_payload=_activity_payload,
