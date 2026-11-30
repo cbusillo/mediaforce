@@ -1,12 +1,15 @@
 import json
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from test_app_computers import _payload as computers_payload
 
 from mediaforce import remote
+from mediaforce.core.db import open_db
 from mediaforce.hosts import managed_tools as tools
 from mediaforce.hosts import tool_versions
 from mediaforce.hosts import worker_tools as worker
@@ -100,8 +103,9 @@ def test_private_homebrew_checks_the_version_and_installs_only_the_missing_tool(
         worker.install_mac(tmp_path, VERSIONS, sources, needed, run)
         assert (tmp_path / "bin/ab-av1").is_file()
     else:
-        with pytest.raises(RuntimeError, match="Homebrew.*version"):
+        with pytest.raises(tool_versions.ToolUpdateError) as error:
             worker.install_mac(tmp_path, VERSIONS, sources, needed, run)
+        assert error.value.detail and "ab-av1" in error.value.detail
 
 
 def test_missing_build_program_names_what_the_computer_needs(tmp_path: Path) -> None:
@@ -114,11 +118,14 @@ def test_only_worker_explanations_reach_computers(monkeypatch: pytest.MonkeyPatc
     result = tools.update_worker({}, VERSIONS, Mock(return_value=subprocess.CompletedProcess([], 255, "", "raw-ssh-error")))
     assert result.failure_kind == "update_failed"
     assert "raw-ssh-error" not in result.message
-    reason = "This computer needs cmake to prepare the media tools."
-    code = worker.report_update_error(reason)
+    package = "opus"
+    error = worker.homebrew_failure(["info", package], "Command Line Tools (CLT) does not support macOS")
+    code = worker.report_update_error(error)
     stdout = "shell startup output\n" + capsys.readouterr().out
     result = tools.update_worker({}, VERSIONS, Mock(return_value=subprocess.CompletedProcess([], code, stdout, "build log")))
-    assert result.message == reason
+    assert result.message == str(error) and package not in result.message
+    assert "Software Update" in result.message
+    assert result.detail and package in result.detail
 
 
 def test_linked_package_release_identifies_a_patch_with_an_older_runtime_version(tmp_path: Path) -> None:
@@ -190,7 +197,7 @@ def test_candidate_cannot_take_work_until_the_new_tools_pass(tmp_path: Path, mon
     assert all((existing / name).is_file() for name in tool_versions.PROGRAMS)
 
 
-def test_fresh_readiness_holds_an_otherwise_capable_computer_after_library_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fresh_readiness_holds_an_otherwise_capable_computer_after_library_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = Mock()
     config.explicit_source_root_map_for_host.return_value = {}
     host = {"host": "test@version-drift.invalid", "media_access": "stream", "capabilities": ["encode_queue"]}
@@ -221,7 +228,8 @@ def test_fresh_readiness_holds_an_otherwise_capable_computer_after_library_drift
     assert not status.available and status.can_update_tools
     assert status.detail and "libvmaf" in status.detail
     package = "libvmaf"
-    failure = HostSetupResult(False, worker.homebrew_failure(["info", package], ""), failure_kind="update_failed")
+    error = worker.homebrew_failure(["info", package], "")
+    failure = HostSetupResult(False, str(error), detail=error.detail, failure_kind="update_failed")
     monkeypatch.setattr(tools, "update_result", lambda *_: failure)
     failure.failure_kind = None
     assert not remote.probe_host_status(config, host).available
@@ -229,10 +237,14 @@ def test_fresh_readiness_holds_an_otherwise_capable_computer_after_library_drift
     status = remote.probe_host_status(config, host)
     assert status.available and status.can_update_tools
     assert not status.issues and status.tool_message
-    assert package not in status.tool_message and "Homebrew" not in status.tool_message
-    assert status.tool_detail == failure.message
+    assert failure.message in status.tool_message and package not in status.tool_message
+    with open_db(tmp_path / "library.sqlite3") as connection:
+        row = computers_payload(connection, tmp_path, asdict(status))["computers"][0]
+    assert row["tool_message"] == status.tool_message and row["tool_detail"] == error.detail
     pending = True
-    assert not remote.probe_host_status(config, host).available
+    held = remote.probe_host_status(config, host)
+    assert not held.available and held.tool_detail == error.detail
+    assert held.tool_message and failure.message in held.tool_message and held.tool_message != status.tool_message
     pending = False
     versions.update(VERSIONS)
     picture_sound = False

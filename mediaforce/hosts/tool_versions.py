@@ -24,6 +24,11 @@ TOOLS_DIRECTORY = Path.home() / TOOLS_RELATIVE_DIRECTORY
 
 class ToolUpdateError(RuntimeError):
     prefix = "mediaforce-update: "
+    detail_prefix = "mediaforce-update-detail: "
+
+    def __init__(self, message: str, *, detail: str | None = None) -> None:
+        super().__init__(message)
+        self.detail = detail
 
 
 def command_output(arguments: list[str], **environment: str) -> str:

@@ -431,18 +431,17 @@ def _remote_host_status(
                 status.tool_target = target
                 latest = managed_tools.update_result(config, ssh_host, target)
                 if latest and not latest.ok:
+                    message = latest.message
+                    status.tool_detail = latest.detail
                     using_current_tools = (
                         latest.failure_kind == "update_failed" and status.available and not record.get("pending")
                         and video_tools_checked and all(record["versions"].get(name) for name in target)
                     )
                     if using_current_tools:
-                        status.tool_message = (
-                            "Mediaforce couldn’t check for tool updates. This computer can keep working "
-                            "with its current tools. Mediaforce will try again later."
-                        )
-                        status.tool_detail = latest.message
-                    else:
-                        status.tool_message = latest.message
+                        message += " This computer can keep working with its current tools. Mediaforce will try again later."
+                    elif latest.detail:
+                        message += " Work on this computer will wait. Mediaforce will try again later."
+                    status.tool_message = message
             elif issue:
                 status.tool_message = "This Mac could not confirm its own media tools. Mediaforce will check again."
     if platform_name == "linux" and (status.tool_target or staging_path in status.missing_paths):
