@@ -35,7 +35,6 @@ from mediaforce.library.evidence_queue import EVIDENCE_BACKGROUND_RETRY_SECONDS,
 from mediaforce.library.evidence_state import EVIDENCE_KINDS, EVIDENCE_STATE_ANALYSIS_REQUIRED, \
     EVIDENCE_STATE_CLASSIFICATION_REQUIRED, EVIDENCE_STATE_CURRENT, parse_evidence_summary, \
     sync_library_item_evidence_state
-from mediaforce.library.original_problems import original_problem_reason
 from mediaforce.library.probe import probe_evidence, probe_evidence_source
 from mediaforce.library.source_evidence import load_source_evidence, observe_file, pending_source_operation, record_current_measurement
 from mediaforce.library.source_prefetch import SourceAdmissionPrefetcher, StopSignal
@@ -822,8 +821,10 @@ def _retry_or_fail(
         deps: EvidenceWorkerDeps,
         exc: Exception,
 ) -> None:
-    error_message = original_problem_reason(exc) if claim.work_reason == EVIDENCE_WORK_REASON_ORIGINAL_SOURCE else _error_message(exc)
+    error_message = _error_message(exc)
     if claim.attempt_count >= deps.max_attempts:
+        if claim.work_reason == EVIDENCE_WORK_REASON_ORIGINAL_SOURCE:
+            deps.logger.error("Original file check failed after retries", exc_info=exc)
         _finish_claim(
             config,
             claim,

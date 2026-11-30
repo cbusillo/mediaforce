@@ -18,7 +18,7 @@ from mediaforce.core.process_control import ManagedProcessController
 from mediaforce.core.type_defs import float_value
 from mediaforce.core.utils import file_stat_signature, timestamp
 from mediaforce.library import probe, source_evidence
-from mediaforce.library.original_problems import OriginalProblem, original_problem_reason
+from mediaforce.library.original_problems import OriginalProblem, original_problem_reason, stopped_original_check_reason
 from mediaforce.library.source_evidence import current_admission_filter, current_owner_admissions_query, reuse_source_generation, reuse_source_version, append_version, ensure_active_source_version, json_text, load_source_evidence_bulk, load_source_evidence_context, pending_source_operation
 from mediaforce.library.source_intake import assess_readable_source, commit_readable_source, frozen_observed_measurements, _history_present, _matches_scanned_identity
 from mediaforce.ops.runtime_install import support_root
@@ -332,9 +332,9 @@ def list_original_previews(config: MediaforceConfig) -> list[dict[str, Any]]:
                     for work in failed_work.get(item["item_id"], []):
                         if (work["work_source_fingerprint"] == item["identity"]["sample_fingerprint"]
                                 and (not applied or evidence[item["item_id"]].traits[work["evidence_kind"]].tier != "probable")):
-                            reason = OriginalProblem.from_saved(work["last_error"])
+                            reason = stopped_original_check_reason(work["last_error"]).rstrip(".")
                             check_id = stable_json_hash([work["evidence_kind"], work["work_batch_id"], work["last_attempt_at"], work["attempt_count"]])
-                            reasons.append(_problem_entry(item, f"{reason.value} Your Mac approval is still saved.", check_id=check_id))
+                            reasons.append(_problem_entry(item, f"{reason}. Your Mac approval is still saved. Retry the file checks.", check_id=check_id))
                 visible = [entry for entry in reasons if not original_request_dismissed(preview["preview_id"], preview["manifest_hash"], [entry])]
                 problems.extend(visible)
                 if not visible and (reasons or applied):
@@ -399,7 +399,7 @@ def queue_original_approval(config: MediaforceConfig, preview_id: str, manifest_
                 _check_preview_catalog(connection, [item])
             except OSError:
                 continue
-            except (ValueError, KeyError, TypeError) as error:
+            except ValueError as error:
                 _record_member_failure(connection, preview, item, original_problem_reason(error))
                 continue
             current = cast(dict[str, Any], dict(connection.execute(select(library_items).where(library_items.c.id == item["item_id"])).mappings().one()))
@@ -445,7 +445,7 @@ def apply_confirmed_originals(config: MediaforceConfig, item_id: int, controller
             try:
                 if _member_applied(connection, preview, item) or _member_failure(connection, preview["preview_id"], item):
                     continue
-            except (ValueError, KeyError, TypeError) as error:
+            except ValueError as error:
                 _record_member_failure(connection, preview, item, original_problem_reason(error))
                 continue
             try:
@@ -463,7 +463,7 @@ def apply_confirmed_originals(config: MediaforceConfig, item_id: int, controller
             from mediaforce.library.evidence_worker import EvidenceWorkDeferred
 
             raise EvidenceWorkDeferred(OriginalApprovalWaiting.reason) from error
-        except (ValueError, KeyError, TypeError) as error:
+        except ValueError as error:
             with open_db(config.paths.db_path) as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 _record_member_failure(connection, preview, item, original_problem_reason(error))

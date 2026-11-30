@@ -1,6 +1,8 @@
 import logging
 from enum import StrEnum
 
+from mediaforce.encoding.plain_failure import known_failure_summary
+
 
 _logger = logging.getLogger(__name__)
 
@@ -59,3 +61,12 @@ def original_problem_reason(error: Exception) -> str:
             return reason.value
     _logger.error("Unexpected error checking an original file", exc_info=error)
     return OriginalProblem.CHECK_FAILED.value
+
+
+def stopped_original_check_reason(detail: str | None) -> str:
+    problem = OriginalProblem.from_saved(detail)
+    if problem is OriginalProblem.CHANGED_DURING_CHECK:
+        return "This file changed during its check."
+    if problem is OriginalProblem.CHECK_FAILED:
+        return known_failure_summary(detail or "") or problem.value
+    return problem.value

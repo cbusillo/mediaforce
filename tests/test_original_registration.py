@@ -1651,7 +1651,6 @@ def test_unexpected_catalog_error_stays_out_of_preview_and_saved_failure(
         broken.setattr("mediaforce.library.original_registration._matches_scanned_identity", fail_check)
         reason = registration.list_original_previews(config)[0]["problems"][0]["reason"]
         assert reason == registration.OriginalProblem.CHECK_FAILED.value
-        assert diagnostic not in reason
         registration.queue_original_approval(config, preview["preview_id"], preview["manifest_hash"])
 
     assert diagnostic in caplog.text
@@ -1671,12 +1670,15 @@ def test_dismissing_failed_check_hides_diagnostics_and_leaves_later_attempt_visi
     preview = registration.build_original_preview(config, [item], assertion="Independent acquisition")
     _confirm(preview)
     assert registration.queue_original_approval(config, preview["preview_id"], preview["manifest_hash"])
-    diagnostic = "cannot decode private probe output"
+    diagnostic = "Permission denied: '/private/fixture-source'"
     with open_db(config.paths.db_path) as connection:
         connection.execute(update(library_item_evidence_state).where(library_item_evidence_state.c.library_item_id == item).values(
             work_status="failed", last_error=diagnostic))
     problem, = registration.list_original_previews(config)[0]["problems"]
     assert problem["item_id"] == item and problem["reason"]
+    from mediaforce.encoding.plain_failure import known_failure_summary
+    summary = known_failure_summary(diagnostic)
+    assert summary and summary in problem["reason"]
     assert diagnostic not in problem["reason"]
     _dismiss_preview(registration.list_original_previews(config)[0])
     assert registration.list_original_previews(config) == []
