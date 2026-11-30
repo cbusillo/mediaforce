@@ -152,6 +152,7 @@ enum Words {
         var lines: [String] = []
         if let problem {
             let what = switch problem.kind {
+            case .readingLibrary: "Mediaforce was still reading your library"
             case .noAnswer: "Mediaforce didn't answer"
             case .errorReply: "Mediaforce answered with an error"
             case .unreadableReply: "Mediaforce's answer couldn't be read, which can happen when the app and Mediaforce are different versions"

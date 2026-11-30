@@ -34,6 +34,8 @@ struct CleanupResult: Decodable, Sendable {
     var message: String?
 }
 
+struct LibraryReadInProgress: Error {}
+
 struct MediaforceClient: Sendable {
     static let factsTimeout: TimeInterval = 30
     static let samplePreparationTimeout: TimeInterval = 300
@@ -265,6 +267,9 @@ struct MediaforceClient: Sendable {
         await renderLoads?.begin(path)
         do {
             let (data, response) = try await session.data(for: request)
+            if type == MainWindowFacts.self, (response as? HTTPURLResponse)?.statusCode == 503 {
+                throw LibraryReadInProgress()
+            }
             try Self.requireSuccess(response)
             let value = try JSONDecoder.mediaforce.decode(type, from: data)
             await renderLoads?.finish(path)

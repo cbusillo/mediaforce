@@ -130,7 +130,7 @@ def test_genre_sound_remembers_the_first_answer(library_app: tuple[FastAPI, Path
     app, _path = library_app
     def needs_answer() -> bool:
         with patch.object(web_app, "_host_runtime_rows", return_value=[]):
-            window = _endpoint(app, "GET", "/api/app/main-window")()
+            window = asyncio.run(_endpoint(app, "GET", "/api/app/main-window")())
         return json.loads(window.body)["work"]["needs_genre_sound_decision"]
 
     assert needs_answer()

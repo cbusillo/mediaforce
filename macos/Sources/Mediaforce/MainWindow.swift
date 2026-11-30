@@ -15,6 +15,7 @@ final class MainWindowModel {
     private(set) var kinds: KindsFacts?
     private var kindsAttempted: Date?
     private var kindsRequest = 0
+    private var windowRequest = 0
     private(set) var loadingKinds = false
     private(set) var kindsReadFailed = false
     // The player the full-screen window shows, while it is open.
@@ -62,26 +63,36 @@ final class MainWindowModel {
     }
 
     func refresh() async {
+        windowRequest += 1
+        let request = windowRequest
         do {
             let facts = try await client.facts()
+            guard windowRequest == request else { return }
             self.facts = facts
             connection = .reachable
-            lastHeard = .now
+            lastHeard = ActivityFacts.date(facts.observedAt) ?? .now
             problem = nil
             onFacts?(facts)
             if kindsAttempted.map({ Date.now.timeIntervalSince($0) >= Self.kindsInterval }) ?? true { await refreshKinds(unlessLoading: true) }
-        } catch let error as URLError where error.code == .timedOut {
-            connection = .slow
-            problem = nil
-        } catch is DecodingError {
-            connection = .failing
-            problem = ServerProblem(kind: .unreadableReply, at: .now)
-        } catch let error as URLError where error.code == .badServerResponse {
-            connection = .failing
-            problem = ServerProblem(kind: .errorReply, at: .now)
         } catch {
-            connection = .unreachable
-            problem = ServerProblem(kind: .noAnswer, at: .now)
+            guard windowRequest == request else { return }
+            switch error {
+            case is LibraryReadInProgress:
+                connection = .slow
+                problem = ServerProblem(kind: .readingLibrary, at: .now)
+            case URLError.timedOut:
+                connection = .slow
+                problem = nil
+            case is DecodingError:
+                connection = .failing
+                problem = ServerProblem(kind: .unreadableReply, at: .now)
+            case URLError.badServerResponse:
+                connection = .failing
+                problem = ServerProblem(kind: .errorReply, at: .now)
+            default:
+                connection = .unreachable
+                problem = ServerProblem(kind: .noAnswer, at: .now)
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+import asyncio
 import subprocess
 import tempfile
 import unittest
@@ -176,7 +177,7 @@ class ReadPathPurityTests(unittest.TestCase):
             dashboard_response = dashboard_endpoint(None)
             dashboard_scan_job_response = dashboard_scan_job_endpoint()
             hosts_response = hosts_endpoint(0)
-            main_window_response = main_window_endpoint()
+            main_window_response = asyncio.run(main_window_endpoint())
             activity_response = activity_endpoint()
             poster_response = poster_endpoint("tv/missing")
 
@@ -196,7 +197,7 @@ class ReadPathPurityTests(unittest.TestCase):
             app = web_app.create_app(self.config.paths.config_path)
         endpoint = self._endpoint(app, "/api/app/main-window", "api_app_main_window")
         with patch("mediaforce.web.runtime.folder_cards._load_savings_history", side_effect=AssertionError("unused estimate")):
-            self.assertEqual(endpoint().status_code, 200)
+            self.assertEqual(asyncio.run(endpoint()).status_code, 200)
 
     def test_activity_reuses_the_season_measurements_the_main_window_made(self) -> None:
         with patch("mediaforce.web.app.load_config", return_value=self.config):
@@ -205,7 +206,7 @@ class ReadPathPurityTests(unittest.TestCase):
         activity_endpoint = self._endpoint(app, "/api/app/activity", "api_app_activity")
 
         with patch("mediaforce.library.content_kinds.load_source_evidence_bulk", return_value={}) as measure_mock:
-            self.assertEqual(main_window_endpoint().status_code, 200)
+            self.assertEqual(asyncio.run(main_window_endpoint()).status_code, 200)
             self.assertEqual(activity_endpoint().status_code, 200)
             self.assertEqual(activity_endpoint().status_code, 200)
 
