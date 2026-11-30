@@ -9,14 +9,16 @@ from unittest.mock import patch
 
 import pytest
 from sqlalchemy import select, update
+from test_content_kinds import _admit_historical_original
 from test_movie_workflow import _mixed_cadence_summary
 from mediaforce.encoding.cadence import reclassify_cadence_summary
 from test_web_route_security import _json_request, _route_endpoint
 
 from mediaforce.core.config import MediaforceConfig, load_config
+from mediaforce.web import app as web_app
 from mediaforce.web.app import create_app
 from mediaforce.core.db import DBClient, open_db
-from mediaforce.core.db_tables import evidence_queue_state, encode_jobs, item_events, library_item_evidence_state, library_items, \
+from mediaforce.core.db_tables import calibration_jobs, evidence_queue_state, encode_jobs, item_events, library_item_evidence_state, library_items, \
     motion_keep_decisions, staged_artifacts
 from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, save_queue_state
@@ -692,7 +694,7 @@ def test_automatic_sample_retries_stay_quiet_until_the_existing_retry_limit(
     kinds = [{"kind": "live_action", "sample_season": prefix, "sample_status": "failed",
               "sample_ready": False, "needs_you": True}] if has_kind else []
     facts = app_window_payload(
-        connection, library_types=LIBRARY_TYPES, season_cards=cards, kinds=kinds, remaking_samples=remaking,
+        connection, library_types=LIBRARY_TYPES, season_cards=cards, kinds=kinds, sample_retries=lambda _: remaking,
         computers=[], controller_storage=READY_STORAGE, storage_admits_work=True, observed_at=datetime.now(UTC),
     )
     assert bool(facts["work"]["kinds_needing_you"]) == (has_kind and exhausted)
@@ -848,6 +850,85 @@ def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_c
         assert not json.loads(window.body)["work"]["files_needing_you"]
 
 
+def _enable_library_types(window_config: MediaforceConfig) -> None:
+    window_config.paths.runtime_settings_path.parent.mkdir(parents=True, exist_ok=True)
+    window_config.paths.runtime_settings_path.write_text(json.dumps({"media": {"libraries": [
+        {"key": key, "type": kind, "path": str(window_config.paths.project_root / key), "availability": "production"}
+        for key, kind in LIBRARY_TYPES.items()
+    ]}}))
+
+
+def test_library_sample_sweep_and_shelves_share_title_states(window_config: MediaforceConfig) -> None:
+    _enable_library_types(window_config)
+    config = load_config(window_config.paths.config_path)
+    scopes = ["tv/Series/Season 1", "movies/Feature", "other/Concert"]
+    with open_db(config.paths.db_path) as db:
+        for index, prefix in enumerate(scopes):
+            file_id = _item(db, f"{prefix}/video.mkv", size=(index + 1) * 4_000_000_000)
+            db.execute(library_items.update().where(library_items.c.id == file_id).values(duration_seconds=3600, width=1920, height=1080))
+            measured = _item(db, f"{prefix}/previous.mkv", status="promoted")
+            db.execute(library_items.update().where(library_items.c.id == measured).values(video_codec="av1", duration_seconds=3600, width=1920, height=1080))
+            _admit_historical_original(db, measured, dark=0.25)
+    app = create_app(config.paths.config_path)
+
+    def read(page: str) -> dict[str, Any]:
+        return json.loads(_route_endpoint(app, f"/api/app/{page}", "GET")().body)
+
+    def shelf_states() -> list[str]:
+        return [read("tv-shows")["shows"][0]["seasons"][0]["state"], read("movies")["movies"][0]["state"],
+                read("other")["items"][0]["state"]]
+
+    def fail_samples(attempt: int) -> None:
+        with open_db(config.paths.db_path) as db:
+            for prefix in scopes:
+                job = f"{prefix}-{attempt}"
+                web_app._save_calibration_state(config, prefix, {"mode": "sample", "job_id": job})
+                db.execute(calibration_jobs.insert().values(
+                    job_id=job, prefix=prefix, status="failed", lane="sample", action="sample", error="Sample interrupted",
+                    host_json="{}", policy_json="{}", sample_item_json="{}", created_at=NOW, updated_at=NOW, finished_at=NOW,
+                ))
+
+    async def check_sweep() -> None:
+        with patch.object(web_app, "_start_background_workers", return_value=None) as workers, \
+                patch.object(web_app, "_safe_collect_host_statuses", return_value=[]), patch.object(web_app, "learn_controller_smb_mounts"), \
+                patch.object(web_app, "migrate_config_state"), patch.object(web_app, "reserve_mediaforce_database_identity"), \
+                patch.object(web_app, "_refresh_metric_support"), patch.object(web_app, "purge_transient_artifacts"), \
+                patch.object(web_app, "make_sample", return_value={"ok": True}) as make:
+            async with app.router.lifespan_context(app):
+                sweep = workers.call_args.kwargs["sample_remake_sweep"]
+                sweep()
+                assert [call.args[0]["prefix"] for call in make.call_args_list] == [scopes[1]]
+                make.reset_mock()
+                fail_samples(0)
+                assert shelf_states() == ["sample_waiting"] * len(scopes)
+                assert not read("main-window")["samples"]["waiting_on_you"]
+                sweep()
+                assert {call.args[0]["prefix"] for call in make.call_args_list} == set(scopes)
+                for attempt in range(1, SAMPLE_REMAKE_LIMIT):
+                    fail_samples(attempt)
+                assert shelf_states() == ["needs_help"] * len(scopes)
+                window = read("main-window")
+                pending = [row["prefix"] for row in window["samples"]["waiting_on_you"]]
+                pending += [row["sample_season"] for row in window["work"]["kinds_needing_you"] if row.get("sample_season")]
+                assert sorted(pending) == sorted(scopes)
+                assert not window["work"]["titles_needing_you"]
+                with open_db(config.paths.db_path) as db:
+                    db.execute(library_items.update().values(status="promoted"))
+                assert shelf_states() == ["finished"] * len(scopes)
+                make.reset_mock()
+                sweep()
+                assert not make.called
+                with open_db(config.paths.db_path) as db:
+                    db.execute(calibration_jobs.update().values(status="running"))
+                    for file_id in db.scalars(select(library_items.c.id)).all():
+                        db.execute(staged_artifacts.insert().values(library_item_id=file_id, staging_path=f"/published/{file_id}",
+                                                                   promoted_at="2026-10-25T12:00:00+00:00", updated_at=NOW))
+                assert shelf_states() == ["finished"] * len(scopes)
+                assert not read("main-window")["samples"]["waiting_on_you"]
+
+    asyncio.run(check_sweep())
+
+
 def test_real_window_includes_decisions_from_each_library(window_config: MediaforceConfig) -> None:
     tv = "tv/Series/Season 1"
     choice = "movies/Concert"
@@ -858,11 +939,7 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     budget = "movies/Small Budget"
     concert = "movies/Long Feature"
 
-    window_config.paths.runtime_settings_path.parent.mkdir(parents=True, exist_ok=True)
-    window_config.paths.runtime_settings_path.write_text(json.dumps({"media": {"libraries": [
-        {"key": key, "type": kind, "path": str(window_config.paths.project_root / key), "availability": "production"}
-        for key, kind in LIBRARY_TYPES.items()
-    ]}}))
+    _enable_library_types(window_config)
     with open_db(window_config.paths.db_path) as db:
         _item(db, f"{tv}/Series.S01E01.mkv", status="encoded")
         _item(db, f"{choice}/Extras/Bonus.mkv")
@@ -887,7 +964,12 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     def read(page: str) -> dict[str, Any]:
         return json.loads(_route_endpoint(app, f"/api/app/{page}", "GET")().body)
 
-    work = read("main-window")["work"]
+    window = read("main-window")
+    held = {row["prefix"]: row for row in window["kept_original"]["held"]}
+    for prefix in (motion_title, quiet_title, other_motion):
+        assert held[prefix]["reasons"] == ["motion_pattern"]
+        assert held[prefix]["season"] is None
+    work = window["work"]
     tv_rows = [season for show in read("tv-shows")["shows"] for season in show["seasons"] if season["needs_you"]]
     movies = {row["prefix"]: row for row in read("movies")["movies"]}
     others = read("other")["items"]
@@ -900,9 +982,9 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     )["files"][0]
     assert budget_file["wait_reason"]["code"] == "target_lower_bound_exceeds_source_relative_cap"
     assert movies[concert]["needs_you"]
-    assert movies[motion_title]["state"] == "needs_motion_choice"
+    assert movies[motion_title]["action"] == "decide_motion"
     assert movies[quiet_title]["state"] == "motion_held"
-    assert next(row["state"] for row in others if row["prefix"] == other_motion) == "needs_motion_choice"
+    assert next(row["action"] for row in others if row["prefix"] == other_motion) == "decide_motion"
     library_waits = {row["prefix"] for row in [*tv_rows, *movies.values(), *others] if row["needs_you"]}
     assert library_waits == {tv, choice, motion_title, other_motion, other, budget, concert}
     counted = [row["prefix"] for row in work["seasons_needing_you"] + work["titles_needing_you"]]

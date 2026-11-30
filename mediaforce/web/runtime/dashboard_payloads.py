@@ -13,6 +13,8 @@ from mediaforce.encoding.encode_queue import summarize_encode_queue
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import MediaScopeConflict, resolve_media_scope
 from mediaforce.library.movie_library import adapt_movie_workflow_payload, load_movie_scope_payload
+from mediaforce.library.other_library import load_other_scope_payload
+from mediaforce.web.runtime.page_state import title_workflow
 from mediaforce.library.staged_integrity import staged_integrity_report_for_scope
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.library.candidate_selection import encode_candidate_decisions, project_candidates, \
@@ -193,12 +195,13 @@ def folder_status_payload(
             if media_scope.domain == "tv"
             else None
         )
-        workflow_state = build_folder_workflow_state(
+        workflow = build_folder_workflow_state(
             connection,
             normalized_prefix,
             candidate_eligibility=workflow_eligibility(lifecycle_decisions, motion_holds),
             library_types=config.library_type_map,
-        ).to_payload()
+        )
+        workflow_state = workflow.to_payload()
         staged_integrity = staged_integrity_report_for_scope(
             connection,
             config,
@@ -217,6 +220,12 @@ def folder_status_payload(
                     library=library,
                     members=list(movie_context.get("members") or []),
                 ) or workflow_state
+                if normalized_prefix == movie_context["prefix"]:
+                    workflow_state = title_workflow(movie_context, workflow_state)
+        elif media_scope.domain == "other":
+            context = load_other_scope_payload(connection, config, normalized_prefix, candidate_decisions=lifecycle_decisions)
+            if context:
+                workflow_state = title_workflow({**context, "needs_motion_choice": workflow.needs_motion_choice(motion_holds.as_is)}, workflow_state)
         folder_page_state = (
             page_state(connection, normalized_prefix, workflow_state, staged_integrity, lifecycle)
             if page_state is not None

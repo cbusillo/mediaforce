@@ -373,7 +373,7 @@ final class SettingsTests: XCTestCase {
         let facts = try compression()
         var shown: [String] = [
             Words.compressionTab, Words.aimSection, Words.aimPicker, Words.sizeSection, Words.sizeGoal,
-            Words.megabytes, Words.forAnEpisodeOf, Words.minutes,
+            Words.megabytes, Words.forARuntimeOf, Words.minutes,
             Words.largestSize, Words.percentOfOriginal, Words.largestSizeHelp, Words.pictureSection,
             Words.tallestPicture, Words.pixelsTall, Words.tallestPictureHelp, Words.grain, Words.grainHelp,
             Words.advancedCompression, Words.measurementPicker, Words.appearanceTarget, Words.appearanceMinimum,
