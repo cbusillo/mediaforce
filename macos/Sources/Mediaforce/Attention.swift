@@ -67,7 +67,7 @@ struct Attention: Equatable, Sendable {
                 )
             }
         }
-        let noun = newlyFinished.allSatisfy { MediaKind(libraryType: $0.mediaType) == .tv } ? "seasons" : "items"
+        let noun = newlyFinished.allSatisfy { $0.kind == .tv } ? "seasons" : "items"
         let mayHaveMore = newlyFinished.count == facts.finishedLately.count
         return [AttentionNotice(
             id: "finished:\(newlyFinished.count)",

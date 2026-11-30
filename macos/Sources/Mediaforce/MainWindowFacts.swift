@@ -162,6 +162,7 @@ struct MainWindowFacts: Decodable, Sendable {
         let finishedAt: String?
         let mediaType: String?
         var id: String { prefix }
+        var kind: MediaKind { mediaType.map(MediaKind.init(libraryType:)) ?? .tv }
         var keptEntirelyOriginal: Bool { episodeCount == 0 && keptOriginalCount > 0 }
     }
 
@@ -173,6 +174,7 @@ struct MainWindowFacts: Decodable, Sendable {
         let seasonCount: Int
         let waitingSamplePrefix: String?
         let mediaType: String?
+        var kind: MediaKind { mediaType.map(MediaKind.init(libraryType:)) ?? .tv }
         var id: String { showPrefix }
     }
 

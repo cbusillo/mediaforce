@@ -49,7 +49,7 @@ enum Words {
         case .spaceSaved, .originalBackups: spaceSaved
         case .media: "Browse all"
         case .kind(let code): kindName(code)
-        case .seasonsWithoutKind: seasonsWithoutKindTitle
+        case .notMeasured: notMeasuredTitle
         case .item(let prefix, _): folderName(prefix)
         case .sample(let prefix): sampleTitle(folderName(prefix))
         case .computer: computers
@@ -283,13 +283,11 @@ extension Words {
         }
         sentences.append(contentsOf: work.originalCheckWaitReasons)
         if work.runningCount == 0, work.waitingCount == 0, !facts.samples.waitingOnYou.isEmpty {
-            sentences.append("Nothing is being compressed. \(count(facts.samples.waitingOnYou.count, "sample")) in Needs you.")
+            sentences.append("Nothing is being compressed.")
         }
-        if !work.kindsNeedingYou.isEmpty {
-            sentences.append("\(count(work.kindsNeedingYou.count, "group")) waiting in Needs you.")
-        }
-        if !work.seasonsNeedingYou.isEmpty {
-            sentences.append("\(count(work.seasonsNeedingYou.count, "season")) waiting for you in \(mediaKind(.tv)).")
+        let waiting = Attention.waitingOnYou(facts)
+        if waiting > 0 {
+            sentences.append("\(needsYouCount(waiting)) in Needs you.")
         }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
@@ -436,7 +434,7 @@ extension Words {
     }
 
     static func finishedNotice(_ season: MainWindowFacts.FinishedSeason, keptReasons: [String]) -> String {
-        if MediaKind(libraryType: season.mediaType) != .tv {
+        if season.kind != .tv {
             return season.keptEntirelyOriginal ? "The file was kept original." : "\(size(season.bytesSaved)) saved."
         }
         if season.keptEntirelyOriginal {
@@ -457,7 +455,7 @@ extension Words {
 
     static func finishedSummary(_ season: MainWindowFacts.FinishedSeason) -> String {
         let name = Words.season(season.show, season.season)
-        if let mediaType = season.mediaType, mediaType != "tv" { return "\(name): \(finishedSaved(season))" }
+        if season.kind != .tv { return "\(name): \(finishedSaved(season))" }
         if season.keptEntirelyOriginal { return "\(name): every episode kept original" }
         let kept = season.keptOriginalCount > 0 ? ", \(season.keptOriginalCount) kept original" : ""
         return "\(name): \(count(season.episodeCount, "episode")) replaced\(kept), \(size(season.bytesSaved)) saved"
@@ -1735,7 +1733,7 @@ extension Words {
     static let couldNotPlaySample = "Couldn't play this moment of the sample."
     static let gettingSampleReady = "Getting the sample ready to play"
     static let gettingEpisodeReady = "Getting the file ready to play"
-    static let seasonsWithoutKindTitle = "Not measured yet"
+    static let notMeasuredTitle = "Not measured yet"
     static let showEverything = "Show Everything"
 
     static func kindName(_ code: String) -> String {
@@ -1808,8 +1806,8 @@ extension Words {
     static func watchShow(_ show: String) -> String { "Play \(show)" }
     static func openShow(_ show: String) -> String { "Open \(show)" }
 
-    static func seasonsWithoutKind(_ seasons: Int) -> String {
-        "\(seasons.formatted()) not measured yet"
+    static func notMeasured(_ items: Int) -> String {
+        "\(items.formatted()) not measured yet"
     }
 
     static let leftOutReason = "not measured yet"
