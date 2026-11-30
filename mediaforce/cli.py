@@ -29,6 +29,7 @@ from mediaforce.library.content_kinds import season_kind_report
 from mediaforce.library.evidence_state import EVIDENCE_KINDS
 from mediaforce.library.evidence_worker import default_evidence_worker_deps, run_evidence_queue_until_blocked
 from mediaforce.library.source_evidence_backfill import restore_published_source_evidence
+from mediaforce.encoding.encode_queue import available_encode_indexes, manifest_file_references
 from mediaforce.library.planner import recommend_item
 from mediaforce.library.run_manifests import build_run_manifest as build_db_run_manifest, \
     select_candidates as select_run_manifest_candidates, \
@@ -525,7 +526,7 @@ def _run_locked_command(
         if args.command == "encode":
             manifest_path = _resolve_manifest_path(connection, args.manifest)
             manifest = _load_manifest(manifest_path)
-            indexes = _resolve_indexes(manifest, args)
+            indexes = available_encode_indexes(connection, manifest_file_references(manifest), _resolve_indexes(manifest, args))
             encode_results = encode_manifest_items(connection, config, manifest_path, manifest, indexes,
                                                    overwrite=args.overwrite,
                                                    encode_context={"origin": "cli-production", "owner_pid": os.getpid()})
@@ -972,6 +973,9 @@ def _run_review(
         raise IndexError(f"Manifest index out of range: {index}")
 
     item = manifest["items"][index]
+    if not available_encode_indexes(connection, manifest_file_references(manifest), [index]):
+        print("You chose to keep this file original.")
+        return
     print(f"Review manifest: {manifest_path}")
     _print_manifest_item(item, index)
 

@@ -12,6 +12,8 @@ some shows need more, and your results will vary.
 
 ![Needs you, listing two questions: a sample ready to watch and an episode that came out smaller than its sample](docs/images/needs-you.png)
 
+On a show or movie page, choose **Leave this as it is** under **Compression** to keep its originals, including files added later. Queued work stops. A file already running can finish, and its original stays in the library. Choose **Compress as usual** to make the title eligible again.
+
 ## What it does
 
 - **Looks.** You decide once how each kind of content should look, by

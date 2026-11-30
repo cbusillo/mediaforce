@@ -1,4 +1,4 @@
-"""Which files the owner kept original for their motion pattern, read the same way everywhere.
+"""Files kept by title and files kept for a particular source fingerprint.
 
 A choice in `motion_keep_decisions` holds only while the file's source fingerprint is the one it was
 made for. Every reader treats a different fingerprint as lapsed, and the scanner removes the choice in
@@ -13,8 +13,9 @@ from typing import Any
 from sqlalchemy import ColumnElement, delete, exists, func, select, update
 
 from mediaforce.core.db import DBClient
-from mediaforce.core.db_tables import item_events, library_items, motion_keep_decisions
+from mediaforce.core.db_tables import item_events, kept_titles, library_items, motion_keep_decisions
 from mediaforce.core.utils import timestamp
+from mediaforce.library.media_scopes import scope_descendant_filter
 from mediaforce.library.evidence_state import library_item_source_fingerprint
 
 MOTION_KEEP_LAPSED_EVENT = "motion_keep_original_lapsed"
@@ -28,9 +29,13 @@ def library_item_source_sql() -> ColumnElement[Any]:
     )
 
 
+def title_is_kept(path: ColumnElement[Any]) -> ColumnElement[bool]:
+    return exists().where((path == kept_titles.c.prefix) | scope_descendant_filter(path, kept_titles.c.prefix)).correlate_except(kept_titles)
+
+
 def kept_original_clause(library_item_id: ColumnElement[Any]) -> ColumnElement[bool]:
     """True for a row whose file is kept original for its current source; the query must join library_items."""
-    return exists().where(
+    return title_is_kept(library_items.c.rel_path) | exists().where(
         motion_keep_decisions.c.library_item_id == library_item_id,
         motion_keep_decisions.c.source_fingerprint == library_item_source_sql(),
     )
@@ -55,7 +60,9 @@ def kept_original_item_ids(
             motion_keep_decisions.c.library_item_id.in_(sorted(fingerprints)),
         )
     ).fetchall()
-    kept: set[int] = set()
+    kept = set(connection.scalars(select(library_items.c.id).where(
+        library_items.c.id.in_(sorted(fingerprints)), title_is_kept(library_items.c.rel_path),
+    )))
     lapsed: set[int] = set()
     for item_id, source_fingerprint in rows:
         current = fingerprints.get(int(item_id))
@@ -68,9 +75,9 @@ def kept_original_item_ids(
     return frozenset(kept)
 
 
-def any_motion_keep_decision(connection: DBClient) -> bool:
-    """Whether any file has a keep-original choice stored, current or not; a cheap guard before reading jobs."""
-    return connection.execute(select(motion_keep_decisions.c.library_item_id).limit(1)).first() is not None
+def any_keep_decision(connection: DBClient) -> bool:
+    """Whether there is a title or file choice to check before dispatch."""
+    return bool(connection.scalar(select(exists().select_from(motion_keep_decisions) | exists().select_from(kept_titles))))
 
 
 def library_item_ids_kept_original(connection: DBClient, library_item_ids: Collection[int]) -> frozenset[int]:

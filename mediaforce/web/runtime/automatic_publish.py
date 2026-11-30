@@ -19,6 +19,7 @@ from mediaforce.encoding.encode_queue import load_active_encode_jobs_for_prefix
 from mediaforce.encoding.delivery_lock import delivery_lock
 from mediaforce.encoding.staging import PromotionRestoreError, PromotionWaiting
 from mediaforce.execution import promote_one_item, validate_one_item
+from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT, library_item_is_missing
 from mediaforce.library.staged_integrity import staged_integrity_report
 from mediaforce.library.staged_validation import AUTOMATIC_PUBLISH_ORIGINS, NOT_REMADE_AFTER_FAILED_CHECK, REMAKING_AFTER_FAILED_CHECK, \
@@ -71,7 +72,7 @@ def publish_checked_files_once(
                 )
                 .where(staged_artifacts.c.promoted_at.is_(None))
                 .where(library_items.c.status.in_(("encoded", "validated")))
-                .where(LIBRARY_ITEM_PRESENT)
+                .where(LIBRARY_ITEM_PRESENT, ~title_is_kept(library_items.c.rel_path))
                 .where(
                     or_(
                         staged_artifacts.c.encode_origin.is_(None),
@@ -208,7 +209,7 @@ def _publish_file(
         .first()
     )
     source = (
-        connection.execute(select(library_items).where(library_items.c.id == item_id))
+        connection.execute(select(library_items).where(library_items.c.id == item_id, ~title_is_kept(library_items.c.rel_path)))
         .mappings()
         .first()
     )

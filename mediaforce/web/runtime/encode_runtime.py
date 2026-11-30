@@ -43,7 +43,7 @@ from mediaforce.core.db_tables import staged_artifacts
 from mediaforce.core.evidence import stable_json_hash, stable_policy_hash, stable_source_id
 from mediaforce.library.season_redo import backup_encode_host
 from mediaforce.core.db_tables import season_redos
-from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, ensure_queue_state, \
+from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, remove_kept_encode_files, ensure_queue_state, \
     encode_run_manifest_files, encode_run_manifest_indexes, list_child_encode_jobs, load_encode_job, load_queue_state, persisted_encode_host_payload, save_encode_job, save_queue_state
 from mediaforce.core.process_control import (
     ManagedProcessController,
@@ -92,7 +92,8 @@ from mediaforce.remote import HostReadinessError, execution_mode_for_host, host_
 from mediaforce.web.runtime.encode_scheduler import COMPUTER_WORK_WINDOW_WAITING_REASON, HOST_WINDOW_IMPOSSIBLE_MARKER, \
     HOST_WINDOW_TOO_SHORT_REASON, SCHEDULE_CLOSE_WAITING_REASON
 from mediaforce.web.runtime.host_runtime import host_config_for_key, host_lifecycle_start_command
-from mediaforce.library.motion_keep_state import any_motion_keep_decision, library_item_ids_kept_original
+from mediaforce.library.motion_keep_state import any_keep_decision
+from mediaforce.core.utils import timestamp
 from mediaforce.web.runtime.worker_supervision import run_supervised_worker_loop
 
 
@@ -1525,7 +1526,7 @@ def resolve_encode_job_for_display(
     return aggregate_encode_parent_job(connection, job, deps)
 
 
-def sync_encode_job_parent(connection: DBClient, job: dict[str, Any], deps: EncodeQueueRuntimeDeps) -> dict[str, Any] | None:
+def sync_encode_job_parent(connection: DBClient, job: dict[str, Any], deps: EncodeQueueRuntimeDeps | None = None) -> dict[str, Any] | None:
     if str(job.get("job_kind") or "single") != "shard":
         return None
     parent_job_id = str(job.get("parent_job_id") or "").strip()
@@ -1542,12 +1543,13 @@ def sync_encode_job_parent(connection: DBClient, job: dict[str, Any], deps: Enco
 def aggregate_encode_parent_job(
         connection: DBClient,
         job: dict[str, Any],
-        deps: EncodeQueueRuntimeDeps,
+        deps: EncodeQueueRuntimeDeps | None,
 ) -> dict[str, Any]:
     children = list_child_encode_jobs(connection, str(job["job_id"]))
     if not children:
         return dict(job)
 
+    updated_at = deps.now_iso() if deps else timestamp()
     running_children = [child for child in children if str(child.get("status") or "") == "running"]
     queued_children = [
         child for child in children if str(child.get("status") or "") in {"queued", "retry_backoff"}
@@ -1713,7 +1715,7 @@ def aggregate_encode_parent_job(
             for host in active_hosts
             if str(host.get("label") or host.get("key") or host.get("host") or "").strip()
         ],
-        "updated_at": deps.now_iso(),
+        "updated_at": updated_at,
     }
     failure_analyses: list[dict[str, Any]] = []
     failure_indexes: list[int] = []
@@ -1790,7 +1792,7 @@ def aggregate_encode_parent_job(
         ),
         "started_at": min(started_candidates) if started_candidates else job.get("started_at"),
         "finished_at": max(finished_candidates) if len(finished_candidates) == len(children) else None,
-        "updated_at": deps.now_iso(),
+        "updated_at": updated_at,
         "active_hosts": active_hosts,
         "running_shard_count": len(running_children),
         "queued_shard_count": len(queued_children),
@@ -3739,38 +3741,6 @@ def _encode_job_estimate_items(
 KEPT_ORIGINAL_TERMINAL_REASON = "kept_original"
 
 
-def _stop_job_for_kept_originals(
-        connection: DBClient,
-        job: dict[str, Any],
-        deps: EncodeQueueRuntimeDeps,
-        *,
-        manifest_items_cache: dict[Path, list[dict[str, Any]] | None],
-) -> bool:
-    """Stop a queued job that would make a file the owner kept original; True when it was stopped.
-
-    Keeping refuses files with queued work, so this is the backstop: the owner's choice wins over a
-    job that reached the queue anyway, and requeueing leaves the kept file out.
-    """
-    item_ids = {
-        int_value(item.get("library_item_id"))
-        for item in _encode_job_estimate_items(job, manifest_items_cache=manifest_items_cache)
-    } - {0}
-    kept_ids = library_item_ids_kept_original(connection, item_ids)
-    if not kept_ids:
-        return False
-    now_iso = deps.now_iso()
-    job.update({
-        "status": "stopped",
-        "terminal_reason": KEPT_ORIGINAL_TERMINAL_REASON,
-        "error": "Stopped before it started: you chose to keep this file original for its motion pattern.",
-        "waiting_reason": None,
-        "finished_at": now_iso,
-        "updated_at": now_iso,
-    })
-    save_encode_job(connection, job)
-    return True
-
-
 def _encode_reserve_items(
         connection: DBClient,
         items: list[dict[str, Any]],
@@ -4505,7 +4475,7 @@ def load_next_runnable_encode_job(
     globally_blocked_hosts = _globally_backed_off_encode_hosts(connection, deps, now=now) if rows else {}
     manifest_items_cache: dict[Path, list[dict[str, Any]] | None] = {}
     # Only read a job's files for the keep-original backstop when some file is kept at all.
-    any_kept_original = bool(rows) and any_motion_keep_decision(connection)
+    any_kept_original = bool(rows) and any_keep_decision(connection)
     shared_capacity_cache = capacity_cache if capacity_cache is not None else {}
     running_reserve_state = _running_encode_reserve_state(
         connection,
@@ -4620,9 +4590,7 @@ def load_next_runnable_encode_job(
                 save_encode_job(connection, job)
                 defer_parent_sync(job)
             continue
-        if any_kept_original and _stop_job_for_kept_originals(
-                connection, job, deps, manifest_items_cache=manifest_items_cache,
-        ):
+        if any_kept_original and remove_kept_encode_files(connection, job, deps.now_iso()):
             defer_parent_sync(job)
             continue
         estimate_items = (

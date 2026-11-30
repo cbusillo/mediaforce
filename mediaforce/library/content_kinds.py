@@ -17,7 +17,7 @@ from mediaforce.library.animation_probe import ANIMATION_PROBE, animation_look
 
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import animation_sorts, library_item_evidence_state, library_items, plex_item_metadata, series_metadata, source_admissions, source_measurements, \
-    source_transitions, source_versions, source_moves, staged_artifacts, target_production_outcomes, motion_keep_decisions
+    source_transitions, source_versions, source_moves, staged_artifacts, target_production_outcomes, kept_titles, motion_keep_decisions
 from mediaforce.core.type_defs import int_value, object_dict, object_list
 from mediaforce.library.library_settings import normalize_library_type
 from mediaforce.library.movie_workflow import classify_movie_path
@@ -416,7 +416,7 @@ def season_kind_report(
                 library_items.c.size_bytes, library_items.c.status, library_items.c.active_source_version_id,
                 library_items.c.content_version_fingerprint, library_items.c.fingerprint, library_items.c.missing_since),
          source_versions, source_admissions, source_measurements, source_transitions, source_moves,
-         staged_artifacts, target_production_outcomes, series_metadata, plex_item_metadata, motion_keep_decisions, animation_sorts),
+         staged_artifacts, target_production_outcomes, series_metadata, plex_item_metadata, motion_keep_decisions, kept_titles, animation_sorts),
         (count_measured, frozenset(measured_seasons), tuple(sorted(library_types.items())), confirmations,
          None if measurement_roots is None else frozenset(measurement_roots),
          json.dumps(HISTORICAL_OUTPUT_PROFILES, sort_keys=True), encoder_rule_hash()), measure,

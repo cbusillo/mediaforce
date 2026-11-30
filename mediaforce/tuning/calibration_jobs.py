@@ -15,6 +15,7 @@ from mediaforce.core.db import DBClient
 from mediaforce.core.db import DBRow
 from mediaforce.core.db_tables import calibration_jobs
 from mediaforce.core.type_defs import JSONValue, object_dict
+from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.media_scopes import resolve_media_scope, scope_prefix_overlap_filter
 
 T = TypeVar("T")
@@ -114,7 +115,7 @@ def sample_failures_in_a_row(connection: DBClient, prefix: str, *, limit: int) -
     """How many of the folder's newest samples failed or stopped in a row, counted up to ``limit``."""
     statuses = connection.execute(
         select(calibration_jobs.c.status)
-        .where(calibration_jobs.c.prefix == prefix)
+        .where(calibration_jobs.c.prefix == prefix, calibration_jobs.c.status != "cancelled")
         .where(calibration_jobs.c.lane == "sample")
         .order_by(calibration_jobs.c.created_at.desc(), _rowid_column().desc())
         .limit(limit)
@@ -202,7 +203,7 @@ def list_pending_review_sample_jobs(connection: DBClient) -> list[dict[str, Any]
     rows = connection.execute(
         _calibration_job_select()
         .where(calibration_jobs.c.lane == "sample")
-        .where(calibration_jobs.c.status == "pending_review")
+        .where(calibration_jobs.c.status == "pending_review", ~title_is_kept(calibration_jobs.c.prefix))
         .order_by(calibration_jobs.c.finished_at.desc(), _rowid_column().desc())
     ).mappings().fetchall()
     return [_hydrate_job(row) for row in rows]
@@ -224,6 +225,13 @@ def resolve_pending_review_job(
     return bool(result.rowcount)
 
 
+def stop_kept_title_samples(connection: DBClient, now: str) -> None:
+    connection.execute(update(calibration_jobs).where(
+        calibration_jobs.c.status == "queued",
+        title_is_kept(calibration_jobs.c.prefix) | title_is_kept(func.json_extract(calibration_jobs.c.sample_item_json, "$.rel_path")),
+    ).values(status="cancelled", finished_at=now, updated_at=now))
+
+
 def claim_next_queued_calibration_job(
         connection: DBClient,
         *,
@@ -233,6 +241,7 @@ def claim_next_queued_calibration_job(
         excluded_prefixes: tuple[str, ...] = (),
         excluded_job_ids: tuple[str, ...] = (),
 ) -> dict[str, Any] | None:
+    stop_kept_title_samples(connection, started_at)
     candidate_query = (
         select(calibration_jobs.c.job_id)
         .where(calibration_jobs.c.lane == lane)
@@ -355,7 +364,8 @@ def queued_job_hosts(connection: DBClient, *, lane: str) -> list[tuple[str, dict
 def list_queue_summary(connection: DBClient, *, limit_per_lane: int = 6) -> dict[str, Any]:
     active_rows = connection.execute(
         _calibration_job_select()
-        .where(calibration_jobs.c.status.in_(tuple(ACTIVE_JOB_STATUSES)))
+        .where(calibration_jobs.c.status.in_(tuple(ACTIVE_JOB_STATUSES)),
+               (calibration_jobs.c.status != "pending_review") | ~title_is_kept(calibration_jobs.c.prefix))
         .order_by(calibration_jobs.c.created_at.asc(), _rowid_column().asc())
     ).mappings().fetchall()
     recent_terminal_counts = {
