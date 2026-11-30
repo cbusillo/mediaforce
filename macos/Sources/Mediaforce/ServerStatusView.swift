@@ -58,7 +58,7 @@ struct ServerStatusView: View {
                 .font(.callout)
                 .foregroundStyle(.tertiary)
                 .padding(.top, 4)
-            if situation == .inTrouble || serviceRefusal != nil {
+            if situation == .inTrouble || problem?.kind == .readingLibrary || serviceRefusal != nil {
                 DisclosureGroup(Words.details) {
                     Text(Words.serverDetails(problem: problem, refusal: serviceRefusal))
                         .font(.callout)
