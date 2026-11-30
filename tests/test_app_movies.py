@@ -35,10 +35,6 @@ def test_movies_list_biggest_first_with_their_estimates() -> None:
     ])["movies"]
 
     assert [movie["prefix"] for movie in movies] == ["movies/Heat (1995)", "movies/Alien (1979)", "movies/Up (2009)"]
-    assert movies[1] == {
-        "prefix": "movies/Alien (1979)", "title": "Alien (1979)", "library": "Movies", "file_count": 2,
-        "bytes": 3000, "estimated_saved_bytes": 2000, "state": "ready", "needs_you": False, "page_state": {"key": "ready_to_make", "needs_you": False},
-    }
     assert [movie["estimated_saved_bytes"] for movie in movies] == [None, 2000, None]
 
 

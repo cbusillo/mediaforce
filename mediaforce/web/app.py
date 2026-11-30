@@ -846,7 +846,7 @@ def create_app(
             return movies_payload(_catalog_sample_status(connection, _movie_library(connection)["titles"]))
 
     def _mac_other() -> dict[str, Any]:
-        with open_db(config.paths.db_path) as connection, kind_snapshot(connection, config, _load_calibration_state):
+        with open_db(config.paths.db_path) as connection:
             library = _other_library(connection)
             library["work_units"] = _catalog_sample_status(connection, library["work_units"])
             return other_media_payload(library)
@@ -1254,7 +1254,7 @@ def create_app(
     def _catalog_title_rows(connection: DBClient, decisions: list[CandidateDecision], motion: MotionHolds) -> list[dict[str, Any]]:
         movies = _movie_library(connection, summary=True, decisions=[d for d in decisions if d.media_domain == "movie"], motion=motion)
         other = _other_library(connection, summary=True, decisions=[d for d in decisions if d.media_domain == "other"], motion=motion)
-        return movies_payload(movies["titles"])["movies"] + other_media_payload(other)["items"]
+        return movies["titles"] + other["work_units"]
 
     def _remaking_samples(connection: DBClient, cards: list[Mapping[str, Any]]) -> list[str]:
         return samples_to_remake(cards, lambda prefix: sample_failures_in_a_row(connection, prefix, limit=SAMPLE_REMAKE_LIMIT),
@@ -2003,7 +2003,8 @@ def create_app(
     def _remake_waiting_samples() -> None:
         nonlocal sample_start_waits
         with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
-            cards = [asdict(card) for card in _list_library_detail_cards(config, connection, window_summary=True)]
+            cards = [{"prefix": card.prefix, "page_state": card.page_state}
+                     for card in _list_library_detail_cards(config, connection, window_summary=True)]
             catalog = _movie_library(connection, summary=True)["titles"] + _other_library(connection, summary=True)["work_units"]
             cards.extend(catalog)
             cards.extend(library_file_sample_cards(connection, config, _page_state_sources(), {card["prefix"] for card in catalog}))

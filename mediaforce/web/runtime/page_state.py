@@ -18,13 +18,13 @@ from mediaforce.web.runtime.folder_actions import quality_risk_blocks_production
 from mediaforce.library.content_kinds import look_group
 from mediaforce.web.runtime.folder_tuning_advice import review_gate
 from mediaforce.web.runtime.job_runtime import retryable_saved_sample_job, sample_target_size_failure
-from mediaforce.library.workflow_state import SETTLED_ITEM_STATES
+from mediaforce.library.workflow_state import SETTLED_ITEM_STATES, all_held_for_motion
 from mediaforce.web.runtime.production_approval import EffectiveApproval, LoadCalibrationState, \
     SampleWait, cached_calibration_loader, effective_production_approval, offered_library_types, sample_wait, \
     season_prefix_of
 
 PageStateKey = Literal[
-    "view_only", "cannot_start", "needs_file_choice",
+    "view_only", "cannot_start", "needs_file_choice", "no_work",
     "needs_test",
     "waiting_for_kind",
     "waiting_for_measurement",
@@ -218,20 +218,23 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
     if wait and sample_status not in SAMPLE_RUNNING_STATUSES | SAMPLE_WAITING_STATUSES:
         sample_job, sample_status, calibration = {}, "", None
 
-    if workflow.get("state") == "browse_only" or workflow.get("view_only"):
+    if workflow.get("state") == "browse_only":
         return PageState("view_only", "quiet")
-    if workflow.get("cannot_start"):
+    if workflow.get("state") == "cannot_start":
         return PageState("cannot_start", "attention", recovery_kind="files", primary_action="review_files")
     if workflow.get("state") == "explicit_selection_required":
         return PageState("needs_file_choice", "attention", recovery_kind="files", primary_action="review_files")
     if workflow.get("needs_motion_choice"):
         return PageState("motion_held", "attention", primary_action="decide_motion")
-    if workflow.get("state") == "motion_held" or workflow.get("all_motion_held"):
+    if workflow.get("state") == "no_work":
+        return PageState("no_work", "quiet")
+    if workflow.get("state") == "motion_held":
         return PageState("motion_held", "quiet")
     if lane == "processing":
         return PageState("making_season", "active", source_job=_source_job(encode_job, "encode"))
     file_states = object_dict(workflow.get("state_counts"))
-    if file_states.get("kept_original") and file_states.keys() <= SETTLED_ITEM_STATES:
+    if file_states.keys() <= SETTLED_ITEM_STATES and (file_states.get("kept_original")
+            or file_states.get("complete") and sample_status in SAMPLE_FAILED_STATUSES):
         return PageState("finished", "success")
     if lane == "attention" and (_file_needs_its_own_review(facts.encode_children or [encode_job])
                                 or not _sample_answers_stop(sample_job, encode_job)):
@@ -378,15 +381,17 @@ def folder_page_state(
 def title_workflow(title: Mapping[str, Any], workflow: Mapping[str, Any]) -> dict[str, Any]:
     readiness = object_dict(title.get("profile_readiness")).get("state")
     lane = workflow.get("primary_lane")
-    counts = object_dict(workflow.get("counts"))
-    return {
-        **workflow,
-        "view_only": readiness == "browse_only" or title.get("availability") == "browse_only",
-        "cannot_start": readiness == "blocked" or lane != "complete" and bool(title.get("promotion_conflicts"))
-                        or lane == "blocked" and workflow.get("state") != "explicit_selection_required",
-        "needs_motion_choice": title.get("needs_motion_choice"),
-        "all_motion_held": workflow.get("state") == "held" and 0 < int(counts.get("motion_held") or 0) == counts.get("held"),
-    }
+    state = workflow.get("state")
+    if readiness == "browse_only" or title.get("availability") == "browse_only":
+        state = "browse_only"
+    elif readiness == "blocked" or (lane != "complete" and title.get("promotion_conflicts")):
+        state = "cannot_start"
+    elif lane == "blocked" and state != "explicit_selection_required":
+        state = "cannot_start"
+    elif state == "held":
+        state = "motion_held" if all_held_for_motion(object_dict(workflow.get("counts"))) else "no_work"
+    return {**workflow, "state": state, "needs_motion_choice": title.get("needs_motion_choice")}
+
 
 
 def card_page_states(

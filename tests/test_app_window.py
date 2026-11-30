@@ -875,8 +875,8 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
         return json.loads(_route_endpoint(app, f"/api/app/{page}", "GET")().body)
 
     def shelf_states() -> list[str]:
-        return [read("tv-shows")["shows"][0]["seasons"][0]["state"], read("movies")["movies"][0]["page_state"]["key"],
-                read("other")["items"][0]["page_state"]["key"]]
+        return [read("tv-shows")["shows"][0]["seasons"][0]["state"], read("movies")["movies"][0]["state"],
+                read("other")["items"][0]["state"]]
 
     def fail_samples(attempt: int) -> None:
         with open_db(config.paths.db_path) as db:
@@ -912,6 +912,13 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
                 pending += [row["sample_season"] for row in window["work"]["kinds_needing_you"] if row.get("sample_season")]
                 assert sorted(pending) == sorted(scopes)
                 assert not window["work"]["titles_needing_you"]
+                with open_db(config.paths.db_path) as db:
+                    db.execute(library_items.update().values(status="promoted"))
+                assert shelf_states() == ["finished"] * len(scopes)
+                make.reset_mock()
+                sweep()
+                assert not make.called
+                assert not read("main-window")["samples"]["waiting_on_you"]
 
     asyncio.run(check_sweep())
 
@@ -969,9 +976,9 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     )["files"][0]
     assert budget_file["wait_reason"]["code"] == "target_lower_bound_exceeds_source_relative_cap"
     assert movies[concert]["needs_you"]
-    assert movies[motion_title]["state"] == "needs_motion_choice"
+    assert movies[motion_title]["action"] == "decide_motion"
     assert movies[quiet_title]["state"] == "motion_held"
-    assert next(row["state"] for row in others if row["prefix"] == other_motion) == "needs_motion_choice"
+    assert next(row["action"] for row in others if row["prefix"] == other_motion) == "decide_motion"
     library_waits = {row["prefix"] for row in [*tv_rows, *movies.values(), *others] if row["needs_you"]}
     assert library_waits == {tv, choice, motion_title, other_motion, other, budget, concert}
     counted = [row["prefix"] for row in work["seasons_needing_you"] + work["titles_needing_you"]]

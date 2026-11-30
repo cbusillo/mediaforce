@@ -1859,6 +1859,11 @@ def test_library_lists_an_approved_non_tv_sample_until_its_file_is_finished(tmp_
         assert [entry["prefix"] for entry in pending["samples"]["waiting_on_you"]] == [path]
         assert [row["waiting_sample_prefix"] for row in pending["biggest_not_started"]] == ([path] if kind == "movie" else [])
 
+        config.raw["media"]["libraries"][-1]["availability"] = "browse_only"
+        assert not window()["samples"]["waiting_on_you"]
+        config.raw["media"]["libraries"][-1]["availability"] = "production"
+        assert [entry["prefix"] for entry in window()["samples"]["waiting_on_you"]] == [path]
+
         connection.execute(calibration_jobs.update().where(calibration_jobs.c.prefix == path).values(status="running"))
         assert [row["show"] for row in window()["biggest_not_started"]] == (["River"] if kind == "movie" else [])
 

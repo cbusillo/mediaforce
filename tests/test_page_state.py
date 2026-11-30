@@ -22,7 +22,7 @@ from mediaforce.web import app as web_app
 from mediaforce.web.runtime import dashboard_payloads
 from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
 from mediaforce.web.runtime.page_state import PageStateFacts, PageStateSources, card_page_states, \
-    decide_page_state, folder_page_state
+    decide_page_state, folder_page_state, title_workflow
 from mediaforce.web.runtime.production_approval import EffectiveApproval, production_approval_contract
 
 SHOW = "tv/show"
@@ -306,6 +306,19 @@ def test_a_sample_in_progress_leads_over_checking_finishing_and_finished(lane: s
     assert _decide(workflow=workflow, sample_job=_sample("completed"), calibration=_review_ready())["key"] == (
         "ready_to_compare"
     )
+
+
+@pytest.mark.parametrize(("title", "workflow", "expected"), [
+    ({"profile_readiness": {"state": "browse_only"}}, _workflow("attention"), "view_only"),
+    ({"profile_readiness": {"state": "blocked"}}, _workflow("processing"), "cannot_start"),
+    ({"promotion_conflicts": [{"kind": "destination_exists"}]}, _workflow("complete"), "finished"),
+    ({}, _workflow("blocked", "explicit_selection_required"), "needs_file_choice"),
+    ({"profile_readiness": {"state": "ready"}}, {**_workflow("none", "held"), "counts": {"held": 2, "motion_held": 1}}, "no_work"),
+])
+def test_title_constraints_govern_the_action_the_shelf_can_offer(title: dict[str, Any], workflow: dict[str, Any], expected: str) -> None:
+    page = _decide(workflow=title_workflow(title, workflow))
+    assert page["key"] == expected
+    assert page["needs_you"] == (expected in {"cannot_start", "needs_file_choice"})
 
 
 def test_a_settled_title_stops_asking_about_its_old_sample() -> None:

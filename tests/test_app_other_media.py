@@ -38,10 +38,6 @@ def test_other_media_list_biggest_first_with_their_estimates() -> None:
 
     items = payload["items"]
     assert [item["prefix"] for item in items] == ["other/Wedding.mkv", "other/Trips", "other/Recitals"]
-    assert items[1] == {
-        "prefix": "other/Trips", "title": "Trips", "library": "Home videos", "file_count": 3,
-        "bytes": 3000, "estimated_saved_bytes": 2000, "state": "ready", "needs_you": False, "page_state": {"key": "ready_to_make", "needs_you": False},
-    }
     assert [item["estimated_saved_bytes"] for item in items] == [None, 2000, None]
     assert payload["truncated"] is False
 

@@ -513,6 +513,10 @@ def _build_folder_state(
     )
 
 
+def all_held_for_motion(counts: Mapping[str, int]) -> bool:
+    return 0 < counts.get("held", 0) == counts.get("motion_held", 0)
+
+
 def _folder_summary(
         prefix: str,
         counts: dict[str, int],
@@ -614,7 +618,7 @@ def _folder_summary(
             "Protected",
             "idle",
             f"{counts['held']} item(s) stay original for their motion pattern."
-            if counts["held"] == counts["motion_held"]
+            if all_held_for_motion(counts)
             else f"{counts['held']} item(s) are held by the library lifecycle policy.",
             WorkflowNextAction("review_scope", "Review protection", True, prefix),
         )

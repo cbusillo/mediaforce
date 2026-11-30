@@ -193,7 +193,7 @@ def app_window_payload(
         "original_backups": _original_backups(connection, promotions),
         "kept_original": _kept_original(kept, [*cards, *title_cards]),
     }
-    payload["work"]["titles_needing_you"] = titles_needing_you(payload, (row for row in title_rows if row["prefix"] not in remaking_samples))
+    payload["work"]["titles_needing_you"] = titles_needing_you(payload, (_title_row(row) for row in title_rows if row["prefix"] not in remaking_samples))
     return payload
 
 
@@ -383,6 +383,18 @@ def _tv_season(identity: Mapping[str, Any], card: Mapping[str, Any]) -> dict[str
     return {
         "prefix": identity["prefix"],
         "season": identity["season"],
+        **_page_state_fields(state),
+        "episode_count": int(card.get("item_count") or 0),
+        "bytes": int(card.get("total_size_bytes") or 0),
+        # An approved season whose action only starts motion-pattern checks says so, not that it compresses now.
+        "checks_only": state.get("key") == "ready_to_make"
+        and lifecycle.get("eligible_candidate_count") == 0
+        and int(lifecycle.get("motion_check_candidate_count") or 0) > 0,
+    }
+
+
+def _page_state_fields(state: Mapping[str, Any]) -> dict[str, Any]:
+    return {
         "state": state.get("key"),
         "wait_detail": state.get("wait_detail"),
         "action": state.get("primary_action"),
@@ -391,12 +403,6 @@ def _tv_season(identity: Mapping[str, Any], card: Mapping[str, Any]) -> dict[str
         "approval_source": state.get("approval_source"),
         "approval_kind": state.get("approval_kind"),
         "needs_you": bool(state.get("needs_you")),
-        "episode_count": int(card.get("item_count") or 0),
-        "bytes": int(card.get("total_size_bytes") or 0),
-        # An approved season whose action only starts motion-pattern checks says so, not that it compresses now.
-        "checks_only": state.get("key") == "ready_to_make"
-        and lifecycle.get("eligible_candidate_count") == 0
-        and int(lifecycle.get("motion_check_candidate_count") or 0) > 0,
     }
 
 
@@ -442,24 +448,18 @@ def titles_needing_you(window: Mapping[str, Any], rows: Iterable[dict[str, Any]]
             continue
         if not reason and row["state"] != "needs_file_choice" and row["prefix"] in file_titles:
             continue
-        waiting.append({key: row[key] for key in ("prefix", "title", "bytes", "state", "reason", "file_choices") if key in row})
+        waiting.append({key: row[key] for key in ("prefix", "title", "bytes", "state", "action", "reason", "file_choices") if key in row})
     return waiting
 
 
 def _title_row(title: Mapping[str, Any]) -> dict[str, Any]:
     state = title["page_state"]
     key = state["key"]
-    code = {
-        "needs_help": "needs_attention", "ready_to_compare": "needs_attention",
-        "making_test": "compressing", "making_season": "compressing",
-        "ready_to_make": "ready", "ready_to_check": "ready", "ready_to_finish": "ready",
-    }.get(key, key)
     row = {
         "prefix": title["prefix"], "title": title.get("title") or title["prefix"], "library": title.get("library_label"),
         "file_count": int(title.get("item_count") or 0), "bytes": int(title.get("total_size_bytes") or 0),
         "estimated_saved_bytes": _estimated_saved_bytes(title),
-        "page_state": state, "state": "needs_motion_choice" if state.get("primary_action") == "decide_motion" else code,
-        "needs_you": state["needs_you"],
+        **_page_state_fields(state),
     }
     if key == "needs_file_choice":
         row["file_choices"] = [member["prefix"] for member in title.get("members", []) if member["role"] in {"extra", "uncertain"}

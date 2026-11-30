@@ -17,9 +17,9 @@ struct OtherMediaFacts: Decodable, Sendable {
         var needsYou: Bool? = nil
         var id: String { prefix }
 
-        var pageState: LibraryPageState? = nil
+        var tone: String? = nil
         var stateGroup: LibraryStateGroup {
-            LibraryStateGroup(state: pageState?.key ?? state, tone: pageState?.tone, needsYou: pageState?.needsYou ?? needsYou, viewOnly: .cannotCompressYet)
+            LibraryStateGroup(state: state, tone: tone, needsYou: needsYou, viewOnly: .cannotCompressYet)
         }
         var stateRank: Int { stateGroup.rawValue }
         var estimatedSavedSortBytes: Int64 { estimatedSavedBytes ?? -1 }

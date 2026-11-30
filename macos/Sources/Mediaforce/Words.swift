@@ -824,25 +824,24 @@ extension Words {
     static let noMatchingMovies = "No movies match."
     static let chooseMovie = "Choose a movie to see more about it."
 
-    static func movieState(_ code: String) -> String {
+    static func movieState(_ code: String, _ action: String? = nil) -> String {
         switch code {
         case "view_only": "View only"
         case "finished": "Finished"
         case "cannot_start": "Can't start"
         case "needs_file_choice": "Needs a file choice"
         case "needs_motion_choice": "Needs a motion decision"
-        case "motion_held": "Stays original"
         case "needs_attention": "Needs attention"
         case "compressing": "Compressing"
         case "ready": "Ready to compress"
-        default: seasonState(code, nil)
+        default: seasonState(code, action)
         }
     }
 
     static func movieDetail(_ movie: MoviesFacts.Movie) -> String {
         let place = movie.library.map { " in \($0)" } ?? ""
         let saved = movie.estimatedSavedBytes.map { "About \(size($0)) could be saved." } ?? "No estimate of space saved yet."
-        return "\(movieState(movie.state)). \(count(movie.fileCount, "file")), \(size(movie.bytes))\(place). \(saved)"
+        return "\(movieState(movie.state, movie.action)). \(count(movie.fileCount, "file")), \(size(movie.bytes))\(place). \(saved)"
     }
 }
 

@@ -85,12 +85,6 @@ enum LibraryStateGroup: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
 }
 
-struct LibraryPageState: Decodable, Sendable {
-    let key: String
-    let tone: String?
-    let needsYou: Bool
-}
-
 extension LibraryStateGroup {
     init(state: String?, tone: String? = nil, needsYou: Bool?, viewOnly: Self = .noActiveWork) {
         if needsYou ?? ["cannot_start", "needs_file_choice", "needs_motion_choice", "needs_attention"].contains(state) {
