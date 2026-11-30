@@ -1221,7 +1221,9 @@ def create_app(
     def _main_window_payload() -> dict[str, Any]:
         observed_at = datetime.now(UTC)
         with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
-            cards = [asdict(card) for card in _list_library_detail_cards(config, connection)]
+            cards = [{"prefix": card.prefix, "page_state": card.page_state, "lifecycle": card.lifecycle,
+                      "item_count": card.item_count, "total_size_bytes": card.total_size_bytes}
+                     for card in _list_library_detail_cards(config, connection, window_summary=True)]
             payload = app_window_payload(
                 connection,
                 production_roots=config.source_root_map.keys(),
@@ -2652,7 +2654,7 @@ def _reset_folder_card_cache() -> None:
         _REPRESENTATIVE_SELECTION_CACHE.clear()
 
 
-def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient) -> list[FolderCard]:
+def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient, *, window_summary: bool = False) -> list[FolderCard]:
     tv_roots = {
         root
         for root, library_type in config.library_type_map.items()
@@ -2666,6 +2668,7 @@ def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient) -
         folder_group=_season_group_by_folder(config.library_type_map),
         minimum_recommended_savings_bytes=None,
         media_roots=tv_roots,
+        window_summary=window_summary,
         candidate_decisions=project_candidates(connection, config, prefixes=sorted(tv_roots)),
     )
 
@@ -2698,6 +2701,7 @@ def _folder_cards_for_group(
         restrict_to_candidate_items: bool = False,
         include_lifecycle: bool = True,
         include_workflow_states: bool = True,
+        window_summary: bool = False,
 ) -> list[FolderCard]:
     needs_attention_badges: dict[str, dict[str, str | None]] | None = None
     calibration_job_badges: dict[str, dict[str, str | None]] | None = None
@@ -2729,6 +2733,7 @@ def _folder_cards_for_group(
         restrict_to_candidate_items=restrict_to_candidate_items,
         include_lifecycle=include_lifecycle,
         include_workflow_states=include_workflow_states,
+        window_summary=window_summary,
         approved_output_bytes=approved_output_sizes(config, _load_calibration_state),
     )
     return _attach_page_states(connection, config, _attach_media_scopes(connection, config, cards))

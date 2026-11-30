@@ -443,11 +443,15 @@ def _review_blocked_checker(
 ) -> Callable[[EffectiveApproval], bool]:
     """The review check queueing makes before it starts a run under an approval, once per approval."""
     blocked_by_prefix: dict[str, bool] = {}
+    unmodified_kinds: dict[str, tuple[dict[str, Any], bool]] = {}
 
     def blocked(approval: EffectiveApproval) -> bool:
         if approval.prefix not in blocked_by_prefix:
             calibration = approval.calibration
             advice = object_dict(load_advice_state(config, approval.prefix))
+            shared = unmodified_kinds.get(approval.kind) if approval.kind and not advice else None
+            if shared is not None and shared[0] is calibration:
+                return shared[1]
             contract = build_quality_risk_contract(
                 prefix=approval.prefix,
                 sample_item=object_dict(calibration.get("sample_item")),
@@ -458,6 +462,8 @@ def _review_blocked_checker(
                 advice_state=advice,
             )
             blocked_by_prefix[approval.prefix] = quality_risk_blocks_production(contract)
+            if approval.kind and not advice:
+                unmodified_kinds[approval.kind] = calibration, blocked_by_prefix[approval.prefix]
         return blocked_by_prefix[approval.prefix]
 
     return blocked

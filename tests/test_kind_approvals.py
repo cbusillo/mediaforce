@@ -1750,7 +1750,8 @@ def test_window_kind_snapshot_refreshes_genre_changes(tmp_path: Path, status: st
         connection.execute(series_metadata.insert().values(
             series_prefix="tv/Thriller", tmdb_genres_json='["Drama"]', updated_at="now"))
         connection.commit()
-        with kind_snapshot(connection, config, load):
+        with kind_snapshot(connection, config, load), patch(
+                "mediaforce.web.runtime.kind_approvals.season_grouping", side_effect=AssertionError("classified a season again")):
             assert kinds(config, SEASON) == LIVE_ACTION
             approval = effective_production_approval(config, EPISODE, load)
             assert approval is not None and approval.kind == LIVE_ACTION

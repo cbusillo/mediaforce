@@ -122,6 +122,7 @@ enum Words {
 
     static func serverHeadline(_ situation: ServerSituation) -> String {
         switch situation {
+        case .slow: "Waiting for Mediaforce"
         case .checking: "Looking for Mediaforce on this Mac…"
         case .notSetUp: "Mediaforce isn't set up on this Mac"
         case .notRunning: "Mediaforce isn't running"
@@ -131,6 +132,7 @@ enum Words {
 
     static func serverSentence(_ situation: ServerSituation) -> String {
         switch situation {
+        case .slow: "Your library is taking longer than usual to load."
         case .checking: "This only takes a moment."
         case .notSetUp: "Mediaforce itself runs in the background on the Mac that holds your library. Open this app on that Mac."
         case .notRunning: "It usually starts when you log in. Start it now, and this window fills in as soon as it answers."
@@ -304,6 +306,7 @@ extension Words {
 
     static func staleNotice(_ connection: ServerState, lastHeard: Date?) -> String {
         let since = lastHeard.map { " Showing what it reported at \($0.formatted(date: .omitted, time: .shortened))." } ?? ""
+        if connection == .slow { return "Mediaforce is taking longer than usual to answer.\(since)" }
         return connection == .failing
             ? "Mediaforce isn't answering properly.\(since)"
             : "Can't reach Mediaforce on this Mac.\(since)"
