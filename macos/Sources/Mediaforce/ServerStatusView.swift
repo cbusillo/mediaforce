@@ -49,7 +49,7 @@ struct ServerStatusView: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 440)
             // Not set up has no button: there is no way yet to set Mediaforce up from here.
-            if situation == .notRunning || situation == .inTrouble {
+            if situation == .notRunning || situation == .inTrouble || situation == .slow {
                 actions(situation)
                     .controlSize(.large)
                     .padding(.top, 6)
