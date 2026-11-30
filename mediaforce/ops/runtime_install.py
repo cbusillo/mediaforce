@@ -88,10 +88,15 @@ def require_private_credentials(path: Path) -> None:
         raise RuntimeProtectionError(f"{path} can be read by other users; run chmod 600 '{path}' first")
 
 
+def saved_file_arguments(item: dict) -> dict[str, int]:
+    arguments = item["ProgramArguments"]
+    return {flag: arguments.index(flag) + 1 for flag in ("--config", "--credentials") if flag in arguments}
+
+
 def saved_service_config(item: dict) -> Path | None:
     arguments = item["ProgramArguments"]
-    if "--config" in arguments:
-        return Path(arguments[arguments.index("--config") + 1])
+    if (index := saved_file_arguments(item).get("--config")) is not None:
+        return Path(arguments[index])
     if Path(arguments[0]).name == "mediaforce-server":
         return None
     return Path(item["WorkingDirectory"]) / "config/defaults.toml"
