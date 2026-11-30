@@ -1925,6 +1925,10 @@ def _attention_child_reason(child: Mapping[str, Any]) -> str:
     error = str(child.get("error") or "")
     if analysis_kind == "quality_floor_size_conflict" and no_reachable_quality_setting(error):
         return NO_QUALITY_SAFE_CANDIDATE
+    # A picture that could not be verified retries as an unrecognized error, which replaces its
+    # message; the reason stays in the saved detail, and the file still points to its original.
+    if NO_QUALITY_SAFE_CANDIDATE in str(object_dict(child.get("progress")).get("failure_detail") or ""):
+        return NO_QUALITY_SAFE_CANDIDATE
     if analysis_kind in _UNFINISHED_REASON_LABELS:
         return analysis_kind
     # Children recorded before these failures had their own kinds still carry the original message.
