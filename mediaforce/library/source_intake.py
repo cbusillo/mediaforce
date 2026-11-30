@@ -30,6 +30,7 @@ from mediaforce.library.evidence_state import EVIDENCE_KINDS, sync_library_item_
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.media_scopes import MediaScopeConflict
+from mediaforce.library.original_problems import OriginalProblem
 from mediaforce.library.probe import probe_evidence_source
 from mediaforce.library.source_evidence import (
     current_admission_filter,
@@ -184,11 +185,11 @@ def commit_readable_source(
         or not _matches_scanned_identity(current, identity)
         or _history_present(connection, int(item["id"]))
     ):
-        raise RuntimeError("The file changed since its library scan; scan it again before checking the original")
+        raise RuntimeError(OriginalProblem.RESCAN)
     active = ensure_active_source_version(connection, current)
     previous = connection.execute(select(source_versions).where(source_versions.c.version_id == active)).mappings().one()
     if previous["role"] == "output":
-        raise RuntimeError("A known Mediaforce output cannot be an original")
+        raise RuntimeError(OriginalProblem.KNOWN_OUTPUT)
     prior = (
         connection.execute(
             select(source_admissions).where(
@@ -280,10 +281,10 @@ def assess_source_input(
     path = Path(item["source_path"]).resolve()
     root = config.source_root_map.get(item["media_root"])
     if root is None or not probe_media_path(root).is_dir:
-        raise RuntimeError("The original's library is unavailable")
+        raise RuntimeError(OriginalProblem.LIBRARY_UNAVAILABLE)
     before = observe_file(path)
     if not _matches_scanned_identity(item, before):
-        raise RuntimeError("The file changed since its library scan; scan it again before checking the original")
+        raise RuntimeError(OriginalProblem.RESCAN)
     saved = json.loads(active["identity_json"]) if active else {}
     if admission and admission["basis"] == "owner":
         if all(saved.get(key) == before[key] for key in ("path", "stat", "size_bytes", "sample_fingerprint")):
@@ -309,7 +310,7 @@ def assess_source_input(
             current = connection.execute(select(library_items).where(library_items.c.id == item_id)).mappings().one()
             if (current["source_revision"] != item["source_revision"] or pending_source_operation(connection, item_id)
                     or not _matches_scanned_identity(current, before)):
-                raise RuntimeError("The file changed before its content check could be recorded")
+                raise RuntimeError(OriginalProblem.CHANGED_BEFORE_RECORDING)
             candidates = retained_source_candidates(connection, current)
             if history or any(candidate["sha256"] == before["sha256"] for candidate in candidates):
                 reconcile_source_replacement(connection, current, before)
@@ -317,7 +318,7 @@ def assess_source_input(
             active_id = ensure_active_source_version(connection, current)
             version = connection.execute(select(source_versions).where(source_versions.c.version_id == active_id)).mappings().one()
             if version["role"] == "output":
-                raise RuntimeError("The current file is a known Mediaforce output")
+                raise RuntimeError(OriginalProblem.CURRENT_OUTPUT)
             generation = version["generation_id"]
             if version["sha256"] and version["sha256"] != before["sha256"]:
                 generation = uuid4().hex
@@ -347,7 +348,7 @@ def assess_source_input(
     probe = probe_evidence_source(path, process_controller=controller)
     after = observe_file(path)
     if any(before[key] != after[key] for key in ("stat", "size_bytes", "sample_fingerprint")):
-        raise RuntimeError("The file changed while checking its original; the check will retry")
+        raise RuntimeError(OriginalProblem.CHANGED_DURING_CHECK)
     check_cancelled()
     with open_db(config.paths.db_path) as connection:
         commit_readable_source(connection, item, before, probe, before_commit=before_commit)

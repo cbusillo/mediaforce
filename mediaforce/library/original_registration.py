@@ -8,6 +8,7 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow, open_db
@@ -17,13 +18,17 @@ from mediaforce.core.process_control import ManagedProcessController
 from mediaforce.core.type_defs import float_value
 from mediaforce.core.utils import file_stat_signature, timestamp
 from mediaforce.library import probe, source_evidence
+from mediaforce.library.original_problems import OriginalProblem, original_problem_reason, stopped_original_check_reason
 from mediaforce.library.source_evidence import current_admission_filter, current_owner_admissions_query, reuse_source_generation, reuse_source_version, append_version, ensure_active_source_version, json_text, load_source_evidence_bulk, load_source_evidence_context, pending_source_operation
 from mediaforce.library.source_intake import assess_readable_source, commit_readable_source, frozen_observed_measurements, _history_present, _matches_scanned_identity
 from mediaforce.ops.runtime_install import support_root
 
 
 class OriginalApprovalWaiting(OSError):
-    pass
+    reason = "Waiting for this file or its unfinished move to become available"
+
+    def __init__(self) -> None:
+        super().__init__(self.reason)
 
 
 MISSING_APPROVAL_REASON = "The saved Mac approval is unavailable. Restore it or prepare an updated file list."
@@ -40,14 +45,15 @@ def original_request_dismissed(preview_id: str, manifest_hash: str, problems: Se
         return (saved["manifest_hash"] == manifest_hash and isinstance(acknowledged, list)
                 and ((not problems and saved.get("request_dismissed") is True)
                      or (bool(problems) and all(any(isinstance(prior, dict) and prior.get("item_id") == problem.get("item_id")
-                                                   and prior.get("reason") == problem["reason"] for prior in acknowledged) for problem in problems))))
+                                                   and prior.get("reason") == problem["reason"]
+                                                   and prior.get("check_id") == problem.get("check_id") for prior in acknowledged) for problem in problems))))
     except (OSError, ValueError, TypeError, KeyError):
         return False
 
 
 def _identifier(value: str) -> str:
     if UUID(value).hex != value:
-        raise ValueError("Invalid original approval identifier")
+        raise ValueError(OriginalProblem.INVALID_ID)
     return value
 
 
@@ -66,12 +72,12 @@ def _checks(connection: DBClient, identity: Mapping[str, Any], override: str | N
     if checks.get("reason"):
         reason = checks["reason"]
         if reason in {"mediaforce_stamp", "known_output_match"}:
-            raise ValueError("Mediaforce has already compressed this file")
+            raise ValueError(OriginalProblem.ALREADY_COMPRESSED)
         if reason in {"historical_output_codec_or_unknown", "historical_output_encoder"}:
-            raise ValueError("This file's format needs a separate original-file exception or more file information")
-        raise ValueError("Mediaforce cannot yet rule out an earlier compressed copy of this file")
+            raise ValueError(OriginalProblem.FORMAT_EXCEPTION)
+        raise ValueError(OriginalProblem.POSSIBLY_COMPRESSED)
     if override and not checks.get("exception_matches"):
-        raise ValueError("This file has no codec or encoder match needing an exception")
+        raise ValueError(OriginalProblem.UNNEEDED_EXCEPTION)
     return checks
 
 
@@ -87,21 +93,21 @@ def _preview_item(connection: DBClient, item_id: int, override: str | None) -> d
 
     item = connection.execute(select(library_items).where(library_items.c.id == item_id)).mappings().one_or_none()
     if item is None:
-        raise ValueError("The named library item is unavailable")
+        raise ValueError(OriginalProblem.ITEM_UNAVAILABLE)
     if not item["active_source_version_id"]:
-        raise ValueError("This file changed while preparing its list. Prepare it again.")
+        raise ValueError(OriginalProblem.CHANGED_DURING_PREVIEW)
     path = Path(item["source_path"]).expanduser().resolve()
     if item["missing_since"] or pending_source_operation(connection, item_id) or path_in_pending_move(connection, str(path)):
-        raise ValueError("This file is missing or has an unfinished change")
+        raise ValueError(OriginalProblem.MISSING_OR_MOVING)
     identity = source_evidence.observe_file(path, full_digest=True)
     checks = _checks(connection, identity, override)
     active = connection.execute(select(source_versions).where(
         source_versions.c.version_id == item["active_source_version_id"],
     )).mappings().one_or_none()
     if active is None:
-        raise ValueError("This file changed while preparing its list. Prepare it again.")
+        raise ValueError(OriginalProblem.CHANGED_DURING_PREVIEW)
     if not _matches_scanned_identity(item, identity):
-        raise ValueError("Scan this file again before preparing its approval")
+        raise ValueError(OriginalProblem.SCAN_REQUIRED)
     if not _history_present(connection, item_id):
         commit_readable_source(connection, item, identity, checks["raw_probe"])
         connection.commit()
@@ -110,7 +116,7 @@ def _preview_item(connection: DBClient, item_id: int, override: str | None) -> d
     generation = active["generation_id"] if reuse_source_generation(active, identity) else uuid4().hex
     prior = _current_admissions(connection, generation)
     if len(prior) > 1:
-        raise ValueError("This original has conflicting approvals")
+        raise ValueError(OriginalProblem.CONFLICTING_APPROVALS)
     measurements = frozen_observed_measurements(connection, active, identity, prior[0] if prior else None) if active else []
     return {"item_id": item_id, "rel_path": item["rel_path"], "source_revision": item["source_revision"],
             "active_version_id": item["active_source_version_id"], "source_path": item["source_path"],
@@ -123,17 +129,17 @@ def build_original_preview(config: MediaforceConfig, item_ids: Sequence[int], *,
                            overrides: Mapping[int, str] | None = None) -> dict[str, Any]:
     if (not assertion.strip() or not item_ids or len(set(item_ids)) != len(item_ids)
             or any(type(item) is not int or item <= 0 for item in item_ids)):
-        raise ValueError("Name each file once and give its independent acquisition reason")
+        raise ValueError(OriginalProblem.INVALID_FILE_LIST)
     overrides = overrides or {}
     if set(overrides) - set(item_ids) or any(not value.strip() for value in overrides.values()):
-        raise ValueError("Every exception must name one of these files and its reason")
+        raise ValueError(OriginalProblem.INVALID_EXCEPTION)
     with open_db(config.paths.db_path) as connection:
         for item_id in item_ids:
             item = connection.execute(select(library_items).where(library_items.c.id == item_id)).mappings().one_or_none()
             if item is None or item["missing_since"]:
-                raise ValueError("The named library item is unavailable")
+                raise ValueError(OriginalProblem.ITEM_UNAVAILABLE)
             if item["media_root"] not in config.source_root_map:
-                raise ValueError("Enable this file's library before preparing its original-file approval")
+                raise ValueError(OriginalProblem.DISABLED_LIBRARY)
             ensure_active_source_version(connection, item)
         connection.commit()
         items = [_preview_item(connection, item, overrides.get(item)) for item in item_ids]
@@ -161,14 +167,14 @@ def _read_preview(config: MediaforceConfig, preview_id: str) -> dict[str, Any]:
                        or not item["active_version_id"] or not isinstance(item["identity"], dict)
                        or not isinstance(item["checks"], dict) or not isinstance(item["measurement_ids"], list) for item in items)
                 or len({item["item_id"] for item in items}) != len(items)):
-            raise ValueError("The original-file list is incomplete. Prepare it again.")
+            raise ValueError(OriginalProblem.INCOMPLETE_LIST)
         if (body["preview_id"] != preview_id or preview["preview_id"] != preview_id
                 or stable_json_hash(body) != preview["manifest_hash"] or json_text(body) != preview["canonical_json"]
                 or body["challenge"] != preview["challenge"] or body["owner_uid"] != os.getuid()):
-            raise ValueError("The original approval preview changed")
+            raise ValueError(OriginalProblem.PREVIEW_CHANGED)
         return {key: preview[key] for key in ("preview_id", "challenge", "manifest_hash", "canonical_json")}
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
-        raise ValueError("The original approval preview is unavailable") from error
+        raise ValueError(OriginalProblem.PREVIEW_UNAVAILABLE) from error
 
 
 def _confirmation(preview_id: str) -> dict[str, Any]:
@@ -176,17 +182,17 @@ def _confirmation(preview_id: str) -> dict[str, Any]:
         receipt = json.loads(confirmation_files(preview_id)[0].read_text())
         if (receipt["preview_id"] != preview_id or receipt["owner_uid"] != os.getuid()
                 or receipt["authentication"] != "deviceOwnerAuthentication" or not receipt["confirmed_at"]):
-            raise ValueError("Confirm this exact file list in the Mac app")
+            raise ValueError(OriginalProblem.CONFIRM_IN_APP)
         if datetime.fromisoformat(receipt["confirmed_at"]).tzinfo is None:
-            raise ValueError("The saved Mac approval has no authentication time zone")
+            raise ValueError(OriginalProblem.MISSING_TIME_ZONE)
         body = json.loads(receipt["canonical_json"])
         if (stable_json_hash(body) != receipt["manifest_hash"] or json_text(body) != receipt["canonical_json"]
                 or body["preview_id"] != preview_id or body["challenge"] != receipt["challenge"]
                 or body["owner_uid"] != receipt["owner_uid"]):
-            raise ValueError("The Mac approval does not match its file list")
+            raise ValueError(OriginalProblem.RECEIPT_MISMATCH)
         return receipt
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
-        raise ValueError("Confirm this exact file list in the Mac app") from error
+        raise ValueError(OriginalProblem.CONFIRM_IN_APP) from error
 
 
 def owner_confirmation_matches(admission: Mapping[str, Any] | DBRow, original: Mapping[str, Any] | DBRow | None = None,
@@ -247,6 +253,13 @@ def _record_member_failure(connection: DBClient, preview: Mapping[str, Any], ite
     ))
 
 
+def _problem_entry(member: Mapping[str, Any], reason: str, *, check_id: str | None = None) -> dict[str, Any]:
+    entry = {"item_id": member["item_id"], "rel_path": member["rel_path"], "reason": reason}
+    if check_id is not None:
+        entry["check_id"] = check_id
+    return entry
+
+
 def list_original_previews(config: MediaforceConfig) -> list[dict[str, Any]]:
     from mediaforce.library.evidence_queue import load_evidence_queue_state
 
@@ -276,18 +289,17 @@ def list_original_previews(config: MediaforceConfig) -> list[dict[str, Any]]:
             settled = 0
             unapplied = []
 
-            def visible_problems(member: Mapping[str, Any], member_reasons: Sequence[str]) -> list[dict[str, Any]]:
-                entries = [{"item_id": member["item_id"], "rel_path": member["rel_path"], "reason": reason} for reason in member_reasons]
-                return [entry for entry in entries if not original_request_dismissed(preview["preview_id"], preview["manifest_hash"], [entry])]
-
             for item in items:
                 try:
                     applied = _member_applied(connection, preview, item)
-                except ValueError as error:
-                    visible = visible_problems(item, [str(error)])
-                    problems.extend(visible)
-                    if not visible:
+                except SQLAlchemyError:
+                    raise
+                except Exception as error:
+                    entry = _problem_entry(item, original_problem_reason(error))
+                    if original_request_dismissed(preview["preview_id"], preview["manifest_hash"], [entry]):
                         settled += 1
+                    else:
+                        problems.append(entry)
                     continue
                 failure = _member_failure(connection, preview["preview_id"], item)
                 failure_details = json.loads(failure["details_json"]) if failure else {}
@@ -302,24 +314,28 @@ def list_original_previews(config: MediaforceConfig) -> list[dict[str, Any]]:
                     if not failure:
                         try:
                             _check_preview_catalog(connection, [item])
-                        except OriginalApprovalWaiting as error:
-                            waits.append(f"{item['rel_path']}: {error}")
-                        except ValueError as error:
-                            reasons.append(str(error))
+                        except OriginalApprovalWaiting:
+                            waits.append(f"{item['rel_path']}: {OriginalApprovalWaiting.reason}")
+                        except SQLAlchemyError:
+                            raise
+                        except Exception as error:
+                            reasons.append(_problem_entry(item, original_problem_reason(error)))
                 if failure:
-                    reasons.append(failure_details["reason"])
+                    reasons.append(_problem_entry(item, OriginalProblem.from_saved(failure_details.get("reason")).value))
                 historical = _history_present(connection, item["item_id"])
                 if applied and owner and owner["confirmation_ref"] == f"mac-app:{preview['preview_id']}" and not historical:
                     if not owner_valid:
-                        reasons.append(MISSING_APPROVAL_REASON)
+                        reasons.append(_problem_entry(item, MISSING_APPROVAL_REASON))
                     elif any(trait.reason == "original_rule_changed" for trait in evidence[item["item_id"]].traits.values()):
-                        reasons.append("The original-file rules changed. Prepare an updated file list.")
+                        reasons.append(_problem_entry(item, "The original-file rules changed. Prepare an updated file list."))
                 if confirmed and not historical and not failure:
                     for work in failed_work.get(item["item_id"], []):
                         if (work["work_source_fingerprint"] == item["identity"]["sample_fingerprint"]
                                 and (not applied or evidence[item["item_id"]].traits[work["evidence_kind"]].tier != "probable")):
-                            reasons.append(f"File checks stopped: {work['last_error'] or 'The check could not finish.'} Your Mac approval is still saved; retry the existing file checks after fixing the problem.")
-                visible = visible_problems(item, reasons)
+                            reason = stopped_original_check_reason(work["last_error"]).rstrip(".")
+                            check_id = stable_json_hash([work["evidence_kind"], work["work_batch_id"], work["last_attempt_at"], work["attempt_count"]])
+                            reasons.append(_problem_entry(item, f"{reason}. Your Mac approval is still saved. Retry the file checks.", check_id=check_id))
+                visible = [entry for entry in reasons if not original_request_dismissed(preview["preview_id"], preview["manifest_hash"], [entry])]
                 problems.extend(visible)
                 if not visible and (reasons or applied):
                     settled += 1
@@ -354,10 +370,10 @@ def _check_preview_catalog(connection: DBClient, items: Sequence[Mapping[str, An
         if (current is None or current["source_revision"] != item["source_revision"]
                 or current["active_source_version_id"] != item["active_version_id"] or current["source_path"] != item["source_path"]
                 or current["rel_path"] != item["rel_path"] or not _matches_scanned_identity(current, item["identity"])):
-            raise ValueError("This file changed. Prepare an updated file list.")
+            raise ValueError(OriginalProblem.FILE_CHANGED)
         if (current["missing_since"] or pending_source_operation(connection, item["item_id"])
                 or path_in_pending_move(connection, item["identity"]["path"])):
-            raise OriginalApprovalWaiting("Waiting for this file or its unfinished move to become available")
+            raise OriginalApprovalWaiting()
 
 
 def queue_original_approval(config: MediaforceConfig, preview_id: str, manifest_hash: str) -> bool:
@@ -384,7 +400,7 @@ def queue_original_approval(config: MediaforceConfig, preview_id: str, manifest_
             except OSError:
                 continue
             except ValueError as error:
-                _record_member_failure(connection, preview, item, str(error))
+                _record_member_failure(connection, preview, item, original_problem_reason(error))
                 continue
             current = cast(dict[str, Any], dict(connection.execute(select(library_items).where(library_items.c.id == item["item_id"])).mappings().one()))
             if current["media_root"] not in config.source_root_map:
@@ -430,7 +446,7 @@ def apply_confirmed_originals(config: MediaforceConfig, item_id: int, controller
                 if _member_applied(connection, preview, item) or _member_failure(connection, preview["preview_id"], item):
                     continue
             except ValueError as error:
-                _record_member_failure(connection, preview, item, str(error))
+                _record_member_failure(connection, preview, item, original_problem_reason(error))
                 continue
             try:
                 _confirmed_preview(config, preview["preview_id"], preview["manifest_hash"])
@@ -446,11 +462,11 @@ def apply_confirmed_originals(config: MediaforceConfig, item_id: int, controller
         except OriginalApprovalWaiting as error:
             from mediaforce.library.evidence_worker import EvidenceWorkDeferred
 
-            raise EvidenceWorkDeferred(str(error)) from error
+            raise EvidenceWorkDeferred(OriginalApprovalWaiting.reason) from error
         except ValueError as error:
             with open_db(config.paths.db_path) as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
-                _record_member_failure(connection, preview, item, str(error))
+                _record_member_failure(connection, preview, item, original_problem_reason(error))
 
 
 def _apply_item(connection: DBClient, item: Mapping[str, Any], preview: Mapping[str, Any], now: str,
@@ -476,7 +492,7 @@ def _apply_item(connection: DBClient, item: Mapping[str, Any], preview: Mapping[
         library_items.c.id == item["item_id"], library_items.c.source_revision == item["source_revision"],
     ).values(active_source_version_id=version, source_revision=library_items.c.source_revision + 1))
     if changed.rowcount != 1:
-        raise ValueError("This file changed before its approval could be saved")
+        raise ValueError(OriginalProblem.CHANGED_BEFORE_SAVE)
     return admission
 
 
@@ -488,7 +504,7 @@ def _member_applied(connection: DBClient, preview: Mapping[str, Any], item: Mapp
         return False
     if (admission["version_id"] != item["version_id"] or admission["generation_id"] != item["generation_id"]
             or admission["confirmation_ref"] != f"mac-app:{preview['preview_id']}"):
-        raise ValueError("This approval has a conflicting result")
+        raise ValueError(OriginalProblem.CONFLICTING_RESULT)
     return True
 
 
@@ -500,29 +516,29 @@ def _preview_member(body: Mapping[str, Any], item_id: int) -> dict[str, Any]:
     for item in body["items"]:
         if item["item_id"] == item_id:
             return cast(dict[str, Any], item)
-    raise ValueError("This file is outside the confirmed list")
+    raise ValueError(OriginalProblem.OUTSIDE_LIST)
 
 
 def _check_member_ancestry(connection: DBClient, item: Mapping[str, Any]) -> None:
     active = connection.execute(select(source_versions).where(source_versions.c.version_id == item["active_version_id"])).mappings().one_or_none()
     if active is None:
-        raise ValueError("This file's history changed. Prepare an updated file list.")
+        raise ValueError(OriginalProblem.HISTORY_CHANGED)
     if reuse_source_generation(active, item["identity"]):
         if item["generation_id"] != active["generation_id"]:
-            raise ValueError("This file list refers to another original's history")
+            raise ValueError(OriginalProblem.WRONG_HISTORY)
     elif connection.execute(select(source_generations.c.generation_id).where(source_generations.c.generation_id == item["generation_id"])).first():
-        raise ValueError("This new original must have its own history")
+        raise ValueError(OriginalProblem.NEW_HISTORY_REQUIRED)
     if reuse_source_version(active, item["identity"]):
         if item["version_id"] != active["version_id"]:
-            raise ValueError("This file list refers to a different original")
+            raise ValueError(OriginalProblem.WRONG_ORIGINAL)
     elif connection.execute(select(source_versions.c.version_id).where(source_versions.c.version_id == item["version_id"])).first():
-        raise ValueError("This file list reuses a different original's identity")
+        raise ValueError(OriginalProblem.REUSED_IDENTITY)
     prior = _current_admissions(connection, item["generation_id"])
     if len(prior) > 1 or item["supersedes_id"] != (prior[0]["admission_id"] if prior else None):
-        raise ValueError("The original-file decision changed. Prepare an updated file list.")
+        raise ValueError(OriginalProblem.DECISION_CHANGED)
     eligible = frozen_observed_measurements(connection, active, item["identity"], prior[0] if prior else None)
     if not set(item["measurement_ids"]).issubset(eligible):
-        raise ValueError("This file list refers to measurements that do not belong to this original")
+        raise ValueError(OriginalProblem.WRONG_MEASUREMENTS)
 
 
 def apply_original_preview(config: MediaforceConfig, preview_id: str, manifest_hash: str, *, item_id: int,
@@ -539,11 +555,11 @@ def apply_original_preview(config: MediaforceConfig, preview_id: str, manifest_h
         frozen_checks = assess_readable_source(connection, item["identity"], item["checks"].get("raw_probe", {}),
                                                codec_override=item["checks"].get("exception_reason"))
         if frozen_checks.get("reason") or _stable_checks(frozen_checks) != _stable_checks(item["checks"]):
-            raise ValueError("The saved original-file checks are incomplete or changed. Prepare an updated file list.")
+            raise ValueError(OriginalProblem.SAVED_CHECKS_CHANGED)
         observation = source_evidence.observe_file(Path(item["identity"]["path"]), full_digest=True, check_cancelled=check_cancelled)
         checks = _checks(connection, observation, item["checks"].get("exception_reason"), controller)
         if observation != item["identity"] or _stable_checks(checks) != _stable_checks(item["checks"]):
-            raise ValueError("This file or its original checks changed. Prepare an updated file list.")
+            raise ValueError(OriginalProblem.SOURCE_CHECKS_CHANGED)
         connection.commit()
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         check_cancelled()
@@ -558,7 +574,7 @@ def apply_original_preview(config: MediaforceConfig, preview_id: str, manifest_h
         if (str(Path(item["source_path"]).resolve()) != item["identity"]["path"]
                 or list(file_stat_signature(Path(item["identity"]["path"]).stat())) != item["identity"]["stat"]
                 or context.rule_conflicts(checks["video_codec"]) or context.output_check(candidate) != "clear"):
-            raise ValueError("This file or a matching compressed copy changed. Prepare an updated file list.")
+            raise ValueError(OriginalProblem.OUTPUT_CHANGED)
         _apply_item(connection, item, preview, timestamp(), checks["raw_probe"])
     return result
 
@@ -572,5 +588,5 @@ def _confirmed_preview(config: MediaforceConfig, preview_id: str, manifest_hash:
     receipt = _confirmation(preview_id)
     if (manifest_hash != preview["manifest_hash"] or any(receipt[key] != preview[key]
             for key in ("preview_id", "manifest_hash", "canonical_json", "challenge"))):
-        raise ValueError("The approval does not match this exact preview")
+        raise ValueError(OriginalProblem.APPROVAL_MISMATCH)
     return preview, json.loads(preview["canonical_json"])

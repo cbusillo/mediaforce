@@ -343,14 +343,24 @@ def _series_animation(connection: DBClient, series_prefix: str | None = None) ->
 
 
 def _failed_measurements(connection: DBClient) -> dict[int, str]:
-    rows = connection.execute(select(library_item_evidence_state.c.library_item_id, library_item_evidence_state.c.last_error)
+    from mediaforce.library.evidence_queue import EVIDENCE_WORK_REASON_ORIGINAL_SOURCE
+    from mediaforce.library.original_problems import stopped_original_check_reason
+
+    rows = connection.execute(select(library_item_evidence_state.c.library_item_id, library_item_evidence_state.c.last_error,
+                                     library_item_evidence_state.c.work_reason)
                               .join(library_items, library_items.c.id == library_item_evidence_state.c.library_item_id)
                               .where(library_items.c.missing_since.is_(None),
                                      library_item_evidence_state.c.evidence_kind == "media_fingerprint",
                                      library_item_evidence_state.c.work_status == "failed",
                                      library_item_evidence_state.c.work_source_fingerprint == func.coalesce(
                                          library_items.c.content_version_fingerprint, library_items.c.fingerprint))).mappings()
-    return {int(row["library_item_id"]): str(row["last_error"] or "measurement_failed") for row in rows}
+    failures = {}
+    for row in rows:
+        reason = row["last_error"] or "measurement_failed"
+        if row["work_reason"] == EVIDENCE_WORK_REASON_ORIGINAL_SOURCE:
+            reason = stopped_original_check_reason(row["last_error"])
+        failures[int(row["library_item_id"])] = reason
+    return failures
 
 
 def _measurement_reasons(
