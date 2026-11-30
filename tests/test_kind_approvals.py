@@ -1853,7 +1853,8 @@ def test_library_lists_an_approved_non_tv_sample_until_its_file_is_finished(tmp_
                                       file_sample_cards=lambda titles: library_file_sample_cards(connection, config, sources, titles))
 
         listed = window()["samples"]["approved_not_started"]
-        assert [(entry["prefix"], entry["show"], entry.get("season")) for entry in listed] == [(path, "Coast", None)]
+        title = "River, Coast" if kind == "movie" else "Coast"
+        assert [(entry["prefix"], entry["show"], entry.get("season")) for entry in listed] == [(path, title, None)]
         sources = PageStateSources(_loader({path: _review_ready()}, {}), lambda _config, _prefix: None)
         pending = window()
         assert [entry["prefix"] for entry in pending["samples"]["waiting_on_you"]] == [path]
