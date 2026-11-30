@@ -92,7 +92,7 @@ from mediaforce.remote import HostReadinessError, execution_mode_for_host, host_
 from mediaforce.web.runtime.encode_scheduler import COMPUTER_WORK_WINDOW_WAITING_REASON, HOST_WINDOW_IMPOSSIBLE_MARKER, \
     HOST_WINDOW_TOO_SHORT_REASON, SCHEDULE_CLOSE_WAITING_REASON
 from mediaforce.web.runtime.host_runtime import host_config_for_key, host_lifecycle_start_command
-from mediaforce.library.motion_keep_state import any_motion_keep_decision, library_item_ids_kept_original
+from mediaforce.library.motion_keep_state import any_keep_decision, library_item_ids_kept_original
 from mediaforce.web.runtime.worker_supervision import run_supervised_worker_loop
 
 
@@ -3762,7 +3762,7 @@ def _stop_job_for_kept_originals(
     job.update({
         "status": "stopped",
         "terminal_reason": KEPT_ORIGINAL_TERMINAL_REASON,
-        "error": "Stopped before it started: you chose to keep this file original for its motion pattern.",
+        "error": "Stopped before it started: you chose to keep this file original.",
         "waiting_reason": None,
         "finished_at": now_iso,
         "updated_at": now_iso,
@@ -4505,7 +4505,7 @@ def load_next_runnable_encode_job(
     globally_blocked_hosts = _globally_backed_off_encode_hosts(connection, deps, now=now) if rows else {}
     manifest_items_cache: dict[Path, list[dict[str, Any]] | None] = {}
     # Only read a job's files for the keep-original backstop when some file is kept at all.
-    any_kept_original = bool(rows) and any_motion_keep_decision(connection)
+    any_kept_original = bool(rows) and any_keep_decision(connection)
     shared_capacity_cache = capacity_cache if capacity_cache is not None else {}
     running_reserve_state = _running_encode_reserve_state(
         connection,

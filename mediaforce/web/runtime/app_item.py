@@ -18,7 +18,7 @@ from sqlalchemy import select
 from mediaforce.core.media_storage import probe_media_path
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_readonly_db
-from mediaforce.core.db_tables import library_items, motion_keep_decisions, staged_artifacts
+from mediaforce.core.db_tables import kept_titles, library_items, motion_keep_decisions, staged_artifacts
 from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
@@ -34,6 +34,7 @@ from mediaforce.web.runtime.app_window import season_identity
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.core.db_tables import season_redos
 from mediaforce.encoding.encode_queue import load_active_encode_jobs_for_prefix
+from mediaforce.web.runtime.title_choice import TITLE_KINDS
 from mediaforce.web.runtime.season_redo import cartoon_redo_approval, redo_start_blocker
 from mediaforce.web.runtime.kind_approvals import movie_queue_facts
 from mediaforce.web.runtime.production_approval import LoadCalibrationState
@@ -62,7 +63,9 @@ def item_payload(
             candidate_eligibility=workflow_eligibility(decisions, motion_holds),
             library_types=config.library_type_map,
         )
-        requests = replacement_requests(connection, [item.item_id for item in workflow.items])
+        title_prefix = "/".join(PurePosixPath(scope.prefix).parts[:2])
+        title_kept = bool(connection.scalar(select(kept_titles.c.prefix).where(kept_titles.c.prefix == title_prefix)))
+        requests = {} if title_kept else replacement_requests(connection, [item.item_id for item in workflow.items])
         items = [item for item in workflow.items if item.state != "missing" or item.item_id in requests]
         if not items:
             return None
@@ -73,7 +76,7 @@ def item_payload(
         ids = [item.item_id for item in items]
         queue = (movie_queue_facts(connection, config, scope.prefix, ids, load_calibration_state, now=time(),
                                   computers=computers(connection, config) if computers else ())
-                 if scope.kind in {"movie_title", "movie_file"} and load_calibration_state is not None else None)
+                 if not title_kept and scope.kind in {"movie_title", "movie_file"} and load_calibration_state is not None else None)
         sources = {row.id: row for row in connection.execute(select(
             library_items.c.id, library_items.c.size_bytes, library_item_source_sql().label("fingerprint"),
             library_items.c.discovered_at, library_items.c.source_path, library_items.c.duration_seconds,
@@ -161,8 +164,8 @@ def item_payload(
             "validation": episode.get("validation"),
             "wait_reason": wait_reason,
             "additional_wait_reasons": episode.get("additional_wait_reasons", []),
-            "kept_reason": kept.get(item.item_id),
-            "can_compress_as_is": item.item_id in motion_choices,
+            "kept_reason": "title" if title_kept and item.state == "kept_original" else kept.get(item.item_id),
+            "can_compress_as_is": not title_kept and item.item_id in motion_choices,
             "held_reason": held_reason,
             "redo_wait": (remaining.get(str(item.item_id)) or {}).get("reason"),
             "percent_complete": episode.get("percent_complete"),
@@ -187,6 +190,7 @@ def item_payload(
         "files": files,
         "sound": _sound(sound_facts),
         "movie_queue": queue,
+        "leave_as_is": title_kept if scope.kind in TITLE_KINDS else None,
         "still_airing": _still_airing(lifecycle) if scope.domain == "tv" else None,
     }
 

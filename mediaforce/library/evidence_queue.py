@@ -27,7 +27,7 @@ from mediaforce.library.evidence_state import EVIDENCE_KINDS, EVIDENCE_STATE_ANA
     EVIDENCE_STATE_CLASSIFICATION_REQUIRED, EVIDENCE_STATE_CURRENT, EvidenceKind
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, scope_rel_path_filter
-from mediaforce.library.motion_keep_state import kept_original_clause
+from mediaforce.library.motion_keep_state import kept_original_clause, title_is_kept
 
 DEFAULT_EVIDENCE_QUEUE_NAME = "evidence"
 DEFAULT_EVIDENCE_BATCH_LIMIT = 25
@@ -332,6 +332,7 @@ def queue_decision_evidence_work(
             .where(
                 library_item_evidence_state.c.library_item_id.in_(normalized_ids),
                 library_item_evidence_state.c.evidence_kind == selected_kind,
+                ~title_is_kept(library_items.c.rel_path),
                 library_item_evidence_state.c.state.in_((
                     EVIDENCE_STATE_ANALYSIS_REQUIRED,
                     EVIDENCE_STATE_CLASSIFICATION_REQUIRED,
@@ -1407,6 +1408,7 @@ def _evidence_work_candidates(
             library_item_evidence_state.c.evidence_kind.in_(tuple(evidence_kinds)),
             LIBRARY_ITEM_PRESENT,
             scope_rel_path_filter(library_items.c.rel_path, scope),
+            ~title_is_kept(library_items.c.rel_path),
             # A file the owner kept original for its current source needs no motion-pattern check.
             or_(
                 library_item_evidence_state.c.evidence_kind != CADENCE_EVIDENCE_KIND,
@@ -1630,31 +1632,16 @@ def release_kept_motion_work(connection: DBClient, *, updated_at: str | None = N
 
 
 def _release_kept_motion_work(connection: DBClient, *, batch_id: str, updated_at: str) -> int:
-    kept_ids = [
-        int(item_id)
-        for item_id in connection.execute(
-            select(library_item_evidence_state.c.library_item_id)
-            .select_from(
-                library_item_evidence_state.join(
-                    library_items, library_items.c.id == library_item_evidence_state.c.library_item_id,
-                )
-            )
-            .where(
-                library_item_evidence_state.c.work_batch_id == batch_id,
-                library_item_evidence_state.c.evidence_kind == CADENCE_EVIDENCE_KIND,
-                library_item_evidence_state.c.work_status.in_(EVIDENCE_WORK_CLAIMABLE_STATUSES),
-                kept_original_clause(library_items.c.id),
-            )
-        ).scalars()
-    ]
-    if not kept_ids:
-        return 0
-    connection.execute(
+    title_files = select(library_items.c.id).where(title_is_kept(library_items.c.rel_path))
+    kept_files = select(library_items.c.id).where(kept_original_clause(library_items.c.id))
+    released = connection.execute(
         update(library_item_evidence_state)
         .where(
-            library_item_evidence_state.c.library_item_id.in_(kept_ids),
-            library_item_evidence_state.c.evidence_kind == CADENCE_EVIDENCE_KIND,
             library_item_evidence_state.c.work_batch_id == batch_id,
+            library_item_evidence_state.c.work_status.in_(EVIDENCE_WORK_CLAIMABLE_STATUSES),
+            library_item_evidence_state.c.library_item_id.in_(title_files)
+            | ((library_item_evidence_state.c.evidence_kind == CADENCE_EVIDENCE_KIND)
+               & library_item_evidence_state.c.library_item_id.in_(kept_files)),
         )
         .values(
             work_batch_id=None,
@@ -1665,16 +1652,18 @@ def _release_kept_motion_work(connection: DBClient, *, batch_id: str, updated_at
             updated_at=updated_at,
         )
     )
+    if not released.rowcount:
+        return 0
     connection.execute(
         update(evidence_queue_state)
         .where(
             evidence_queue_state.c.queue_name == DEFAULT_EVIDENCE_QUEUE_NAME,
             evidence_queue_state.c.batch_id == batch_id,
         )
-        .values(item_count=func.max(0, evidence_queue_state.c.item_count - len(kept_ids)))
+        .values(item_count=func.max(0, evidence_queue_state.c.item_count - released.rowcount))
     )
     _refresh_evidence_queue_state(connection, batch_id=batch_id, updated_at=updated_at)
-    return len(kept_ids)
+    return released.rowcount
 
 
 def _refresh_evidence_queue_state(

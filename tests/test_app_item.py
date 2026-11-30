@@ -10,7 +10,9 @@ from sqlalchemy import select
 
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
-from mediaforce.core.db_tables import item_events, library_items, staged_artifacts
+from mediaforce.core.db_tables import calibration_jobs, encode_jobs, item_events, library_items, motion_keep_decisions, staged_artifacts
+from mediaforce.library.representatives import load_representative_candidate_rows
+from mediaforce.web.runtime.title_choice import set_title_choice
 from mediaforce.encoding.staging import FAR_BELOW_PREDICTION_CHECK
 from mediaforce.web.runtime.app_item import item_payload, player_source
 
@@ -76,6 +78,66 @@ def test_a_season_lists_each_episode_with_its_sizes_and_backup(config: Mediaforc
     assert (first["bytes"], first["original_bytes"], first["original_backup"]) == (100, 700, True)
     assert (second["library_item_id"], second["episode"], second["original_bytes"], second["original_backup"]) == (
         waiting, 2, None, False)
+
+
+def test_leaving_a_title_keeps_future_episodes_and_restores_only_the_title_choice(config: MediaforceConfig, tmp_path: Path) -> None:
+    title = "tv/Show"
+    with open_db(config.paths.db_path) as connection:
+        first = _episode(connection, tmp_path, 1, size=100)
+        _replaced(connection, tmp_path, 3, size=75, original_size=500)
+        path = connection.scalar(select(library_items.c.rel_path).where(library_items.c.id == first))
+        connection.execute(motion_keep_decisions.insert().values(
+            library_item_id=first, prefix=SEASON, source_fingerprint=path, kept_at=NOW, reason_code="mixed",
+        ))
+        for status, prefix in (("queued", SEASON), ("running", SEASON), ("retry_backoff", title + "time/Season 1")):
+            connection.execute(encode_jobs.insert().values(
+                job_id=status, prefix=prefix, status=status, manifest_path="run.json", host_json="{}", created_at=NOW, updated_at=NOW,
+            ))
+
+    assert set_title_choice(config, title, True)["ok"]
+    with open_db(config.paths.db_path) as connection:
+        _episode(connection, tmp_path, 2, size=200)
+        assert dict(connection.execute(select(encode_jobs.c.job_id, encode_jobs.c.status)).all()) == {
+            "queued": "stopped", "running": "running", "retry_backoff": "retry_backoff",
+        }
+        assert not load_representative_candidate_rows(connection, config, title)[1]
+
+    kept = item_payload(config, title, sound=lambda _: None)
+    assert kept and kept["leave_as_is"]
+    assert [file["stage"] for file in kept["files"]] == ["kept_original", "kept_original", "published"]
+    assert set_title_choice(config, title, False)["ok"]
+    restored = item_payload(config, title, sound=lambda _: None)
+    assert restored and not restored["leave_as_is"]
+    first_file, later_file, published = restored["files"]
+    assert first_file["kept_reason"] == "mixed"
+    assert later_file["stage"] != "kept_original"
+    assert published["original_backup"]
+
+
+@pytest.mark.parametrize(("title", "file"), [("movies/Concert", "movies/Concert/Feature.mkv"), ("movies/Concert.mkv", "movies/Concert.mkv")])
+def test_movie_choice_excludes_its_sample_even_from_a_library_wide_job(
+    config: MediaforceConfig, tmp_path: Path, title: str, file: str,
+) -> None:
+    with open_db(config.paths.db_path) as connection:
+        item_id = _episode(connection, tmp_path, 1, size=120)
+        connection.execute(library_items.update().where(library_items.c.id == item_id).values(
+            rel_path=file, media_root="movies", file_name=Path(file).name, parent_dir=str(Path(file).parent),
+        ))
+        connection.execute(calibration_jobs.insert().values(
+            job_id="sample", prefix="movies", status="queued", lane="sample", action="baseline", host_json="{}", policy_json="{}",
+            sample_item_json=json.dumps({"rel_path": file}), created_at=NOW, updated_at=NOW,
+        ))
+
+    assert not set_title_choice(config, "movies", True)["ok"]
+    assert set_title_choice(config, title, True)["ok"]
+    facts = item_payload(config, title, sound=lambda _: None)
+    assert facts and facts["leave_as_is"] and facts["files"][0]["stage"] == "kept_original"
+    with open_db(config.paths.db_path) as connection:
+        assert connection.scalar(select(calibration_jobs.c.status)) == "stopped"
+        assert not load_representative_candidate_rows(connection, config, "movies")[1]
+    assert set_title_choice(config, title, False)["ok"]
+    with open_db(config.paths.db_path) as connection:
+        assert [row["id"] for row in load_representative_candidate_rows(connection, config, title)[1]] == [item_id]
 
 
 def test_a_failed_copy_that_could_not_be_made_again_says_why(config: MediaforceConfig, tmp_path: Path) -> None:

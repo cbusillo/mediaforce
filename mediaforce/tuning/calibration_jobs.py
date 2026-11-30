@@ -15,6 +15,7 @@ from mediaforce.core.db import DBClient
 from mediaforce.core.db import DBRow
 from mediaforce.core.db_tables import calibration_jobs
 from mediaforce.core.type_defs import JSONValue, object_dict
+from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.media_scopes import resolve_media_scope, scope_prefix_overlap_filter
 
 T = TypeVar("T")
@@ -224,6 +225,13 @@ def resolve_pending_review_job(
     return bool(result.rowcount)
 
 
+def stop_kept_title_samples(connection: DBClient, now: str) -> None:
+    connection.execute(update(calibration_jobs).where(
+        calibration_jobs.c.status.in_(("queued", "pending_review")),
+        title_is_kept(calibration_jobs.c.prefix) | title_is_kept(func.json_extract(calibration_jobs.c.sample_item_json, "$.rel_path")),
+    ).values(status="stopped", finished_at=now, updated_at=now))
+
+
 def claim_next_queued_calibration_job(
         connection: DBClient,
         *,
@@ -233,6 +241,7 @@ def claim_next_queued_calibration_job(
         excluded_prefixes: tuple[str, ...] = (),
         excluded_job_ids: tuple[str, ...] = (),
 ) -> dict[str, Any] | None:
+    stop_kept_title_samples(connection, started_at)
     candidate_query = (
         select(calibration_jobs.c.job_id)
         .where(calibration_jobs.c.lane == lane)

@@ -14,7 +14,7 @@ from mediaforce.library.season_redo import redo_item_ids
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
 from mediaforce.core.db_tables import (
-    calibration_jobs, encode_jobs, item_events, library_items, motion_keep_decisions, source_admissions, source_versions, staged_artifacts,
+    calibration_jobs, encode_jobs, item_events, kept_titles, library_items, motion_keep_decisions, source_admissions, source_versions, staged_artifacts,
 )
 from mediaforce.encoding.duration_estimate import (
     estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples,
@@ -30,7 +30,7 @@ from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import media_scope_from_prefix
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
 from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes
-from mediaforce.library.motion_keep_state import library_item_source_sql
+from mediaforce.library.motion_keep_state import library_item_source_sql, title_path_matches
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
 from mediaforce.web.runtime.host_runtime import running_encode_counts_by_host
@@ -249,7 +249,17 @@ def _kept_original_rows(connection: DBClient) -> dict[int, Mapping[str, Any]]:
         .select_from(motion_keep_decisions.join(library_items, motion_keep_decisions.c.library_item_id == library_items.c.id))
         .where(LIBRARY_ITEM_PRESENT, motion_keep_decisions.c.source_fingerprint == library_item_source_sql())
     ).mappings()
-    return {int(row["library_item_id"]): row for row in rows}
+    kept = {int(row["library_item_id"]): row for row in rows}
+    for item_id, path, kept_at in connection.execute(
+        select(library_items.c.id, library_items.c.rel_path, kept_titles.c.kept_at)
+        .join(kept_titles, title_path_matches(library_items.c.rel_path))
+        .outerjoin(staged_artifacts, staged_artifacts.c.library_item_id == library_items.c.id)
+        .where(LIBRARY_ITEM_PRESENT, library_items.c.status.not_in(("promoted", "encoding")), staged_artifacts.c.promoted_at.is_(None))
+    ):
+        parts = PurePosixPath(path).parts
+        prefix = "/".join(parts[:3] if len(parts) > 3 and SEASON_PATTERN.match(parts[2]) else parts[:2])
+        kept[item_id] = {"prefix": prefix, "reason_code": "title", "kept_at": kept_at}
+    return kept
 
 
 def _seasons(items: list[_Item]) -> dict[str, _Season]:

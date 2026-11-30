@@ -44,6 +44,7 @@ def register_folder_routes(
     save_series_lifecycle_action: Callable[[str, str], dict[str, Any]],
     save_audio_preset_action: Callable[[str, str], dict[str, Any]],
     decide_genre_sound: Callable[[bool], dict[str, Any]],
+    set_title_choice: Callable[[str, bool], dict[str, Any]] | None = None,
     keep_redo_copy: Callable[[str, int], dict[str, Any]] | None = None,
     stop_season: Callable[[str], dict[str, Any]] | None = None,
     redo_season: Callable[[str], dict[str, Any]] | None = None,
@@ -83,6 +84,17 @@ def register_folder_routes(
             raise HTTPException(status_code=400, detail="Choose Yes or No.")
         result = await run_in_threadpool(decide_genre_sound, enabled)
         return JSONResponse(result, status_code=200 if result.get("ok") else 409)
+
+    if set_title_choice is not None:
+        save_choice = set_title_choice
+
+        @app.post("/api/folders/{prefix:path}/keep-title")
+        async def api_keep_title(prefix: str, request: Request) -> JSONResponse:
+            keep = (await request_body(request)).get("keep")
+            if not isinstance(keep, bool):
+                raise HTTPException(status_code=400, detail="Choose whether to leave this title as it is.")
+            result = await run_in_threadpool(save_choice, prefix.strip("/"), keep)
+            return JSONResponse(result, status_code=200 if result["ok"] else 409)
 
     if keep_redo_copy is not None:
         keep_current = keep_redo_copy

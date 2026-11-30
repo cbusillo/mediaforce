@@ -216,6 +216,9 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
 
     if lane == "processing":
         return PageState("making_season", "active", source_job=_source_job(encode_job, "encode"))
+    counts = object_dict(workflow.get("counts"))
+    if counts.get("kept_original") and counts["kept_original"] + counts.get("complete", 0) == counts.get("items"):
+        return PageState("finished", "success")
     if lane == "attention" and (_file_needs_its_own_review(facts.encode_children or [encode_job])
                                 or not _sample_answers_stop(sample_job, encode_job)):
         failure = _encode_failure(encode_job, facts.encode_children)
