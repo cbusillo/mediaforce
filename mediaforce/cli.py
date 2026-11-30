@@ -613,7 +613,8 @@ def _run_evidence_command(config: MediaforceConfig, args: argparse.Namespace) ->
     action = str(args.evidence_action)
     try:
         if action == "register-original":
-            from mediaforce.library.original_registration import build_original_preview, original_problem_reason
+            from mediaforce.library.original_problems import original_problem_reason
+            from mediaforce.library.original_registration import build_original_preview
 
             overrides = {}
             for value in args.codec_override:

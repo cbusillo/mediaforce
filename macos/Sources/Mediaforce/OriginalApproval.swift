@@ -37,6 +37,7 @@ struct OriginalProblem: Codable, Hashable, Sendable {
     let itemId: Int?
     let relPath: String?
     let reason: String
+    var checkId: String? = nil
 }
 
 struct OriginalDismissal: Codable {

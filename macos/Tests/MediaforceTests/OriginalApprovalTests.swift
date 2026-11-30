@@ -132,7 +132,7 @@ final class OriginalApprovalTests: XCTestCase {
         var expected = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
         expected["manifest_hash"] = preview.manifestHash
         XCTAssertEqual(actual as NSDictionary, expected as NSDictionary)
-        let next = OriginalProblem(itemId: 99, relPath: "tv/Fixture/other.mkv", reason: "A different file needs attention")
+        let next = OriginalProblem(itemId: 99, relPath: "tv/Fixture/other.mkv", reason: "A different file needs attention", checkId: UUID().uuidString)
         preview.problems = [next]
         try store.dismiss(preview)
         let saved = try JSONDecoder.mediaforce.decode(OriginalDismissal.self, from: Data(contentsOf: file))
