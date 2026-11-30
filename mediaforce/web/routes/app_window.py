@@ -1,5 +1,8 @@
+import asyncio
+import logging
 from collections.abc import Callable, Collection
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -8,6 +11,51 @@ from starlette.concurrency import run_in_threadpool
 
 from mediaforce.web.routes.folders import request_body
 from mediaforce.web.runtime import player_stream
+
+
+MAIN_WINDOW_WAIT_SECONDS = 20
+COMPLETED_WINDOW_RETENTION_SECONDS = 60
+
+
+class MainWindowRead:
+    def __init__(self, payload: Callable[[], dict[str, Any]]) -> None:
+        self._payload = payload
+        self._generation = 0
+        self._started_generation = 0
+        self._pending: asyncio.Task[tuple[float, JSONResponse]] | None = None
+
+    def invalidate(self) -> None:
+        self._generation += 1
+
+    async def finish(self) -> None:
+        if self._pending is not None:
+            await self._pending
+
+    def _read(self) -> tuple[float, JSONResponse]:
+        try:
+            response = JSONResponse(self._payload())
+        except Exception:
+            logging.getLogger(__name__).exception("Main-window library read failed")
+            response = JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
+        return monotonic(), response
+
+    async def response(self) -> JSONResponse:
+        generation = self._generation
+        task = self._pending
+        if task is not None and task.done():
+            completed_at, _ = task.result()
+            if self._started_generation != generation or monotonic() - completed_at > COMPLETED_WINDOW_RETENTION_SECONDS:
+                task = None
+        if task is None:
+            self._started_generation = generation
+            self._pending = task = asyncio.create_task(run_in_threadpool(self._read))
+        if self._started_generation == generation:
+            done, _ = await asyncio.wait((task,), timeout=MAIN_WINDOW_WAIT_SECONDS)
+            if done and self._generation == generation:
+                if self._pending is task:
+                    self._pending = None
+                return task.result()[1]
+        return JSONResponse({"detail": "Mediaforce is still reading your library."}, status_code=503)
 
 
 def register_app_window_routes(
@@ -32,11 +80,12 @@ def register_app_window_routes(
         kind_size_action: Callable[[str, float], bool] | None = None,
         kind_sample_action: Callable[[str, str], dict[str, Any]] | None = None,
         kind_picture_action: Callable[[str, bool], dict[str, Any]] | None = None,
-) -> None:
+) -> MainWindowRead:
+    window = MainWindowRead(main_window_payload)
 
     @app.get("/api/app/main-window")
-    def api_app_main_window() -> JSONResponse:
-        return JSONResponse(main_window_payload())
+    async def api_app_main_window() -> JSONResponse:
+        return await window.response()
 
     if computers_payload is not None:
         read_computers = computers_payload
@@ -175,3 +224,5 @@ def register_app_window_routes(
             balance if isinstance(balance, str) else None, keep_full_height if isinstance(keep_full_height, bool) else None,
         )
         return JSONResponse(result, status_code=200 if result.get("ok") else 409)
+
+    return window

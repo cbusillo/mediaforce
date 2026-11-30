@@ -11,7 +11,7 @@ enum ServerState: Equatable {
 /// What went wrong when the app last asked Mediaforce for its facts, and when.
 struct ServerProblem: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
-        case noAnswer, errorReply, unreadableReply
+        case noAnswer, errorReply, unreadableReply, readingLibrary
     }
 
     let kind: Kind

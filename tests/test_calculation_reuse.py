@@ -259,3 +259,43 @@ def test_reads_are_reused_across_requests_until_a_tracked_table_changes(tmp_path
         backup.replace(db_path)
         assert read() == [("tv/Show", "restored edit")]
     engine.dispose()
+
+
+@pytest.mark.parametrize("wait_in_digest", [False, True])
+def test_waiting_database_read_leaves_independent_calculations_available(tmp_path: Path, wait_in_digest: bool) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from sqlalchemy import func
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'concurrent.sqlite3'}")
+    calculations = LibraryCalculations()
+    reading, release = Event(), Event()
+
+    def wait_for_database() -> int:
+        reading.set()
+        if not release.wait(10):
+            raise TimeoutError
+        return 1
+
+    def blocked_read() -> int:
+        with engine.connect() as connection, calculations.request(connection):
+            connection.connection.driver_connection.create_function("wait_for_database", 0, wait_for_database)
+            query = select(func.wait_for_database())
+            return reuse_library_calculation(
+                connection, "slow", (query,) if wait_in_digest else (), (), lambda: connection.scalar(query),
+            )
+
+    def independent_read() -> int:
+        with engine.connect() as connection, calculations.request(connection):
+            return reuse_library_calculation(connection, "available", (), (), lambda: 2)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        blocked = workers.submit(blocked_read)
+        try:
+            assert reading.wait(5)
+            assert workers.submit(independent_read).result(timeout=2) == 2
+        finally:
+            release.set()
+        assert blocked.result() == 1
+    engine.dispose()
