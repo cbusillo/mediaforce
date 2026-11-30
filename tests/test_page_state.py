@@ -309,7 +309,7 @@ def test_a_sample_in_progress_leads_over_checking_finishing_and_finished(lane: s
 
 
 def test_a_settled_title_stops_asking_about_its_old_sample() -> None:
-    state = _decide(workflow={**_workflow("complete"), "counts": {"items": 3, "complete": 1, "kept_original": 2}},
+    state = _decide(workflow={**_workflow("complete"), "state_counts": {"complete": 1, "kept_original": 2, "missing": 1}},
                     sample_job=_sample("stopped"), calibration=_review_ready())
     assert state["key"] == "finished"
     assert not state["needs_you"]

@@ -332,7 +332,7 @@ def queue_decision_evidence_work(
             .where(
                 library_item_evidence_state.c.library_item_id.in_(normalized_ids),
                 library_item_evidence_state.c.evidence_kind == selected_kind,
-                ~title_is_kept(library_items.c.rel_path),
+                or_(normalized_reason == EVIDENCE_WORK_REASON_ORIGINAL_SOURCE, ~title_is_kept(library_items.c.rel_path)),
                 library_item_evidence_state.c.state.in_((
                     EVIDENCE_STATE_ANALYSIS_REQUIRED,
                     EVIDENCE_STATE_CLASSIFICATION_REQUIRED,
@@ -1639,6 +1639,7 @@ def _release_kept_motion_work(connection: DBClient, *, batch_id: str, updated_at
         .where(
             library_item_evidence_state.c.work_batch_id == batch_id,
             library_item_evidence_state.c.work_status.in_(EVIDENCE_WORK_CLAIMABLE_STATUSES),
+            func.coalesce(library_item_evidence_state.c.work_reason, "") != EVIDENCE_WORK_REASON_ORIGINAL_SOURCE,
             library_item_evidence_state.c.library_item_id.in_(title_files)
             | ((library_item_evidence_state.c.evidence_kind == CADENCE_EVIDENCE_KIND)
                & library_item_evidence_state.c.library_item_id.in_(kept_files)),

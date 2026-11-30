@@ -3,7 +3,7 @@ import re
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Collection, Mapping, NamedTuple
+from typing import Any, Collection, Mapping, NamedTuple, Sequence
 
 from sqlalchemy import delete
 from sqlalchemy import func
@@ -200,16 +200,9 @@ def stop_pending_scope_encodes(connection: DBClient, prefix: str, reason: str, n
 def remove_kept_encode_files(connection: DBClient, job: dict[str, Any], now: str) -> bool:
     files = _manifest_files(Path(job["manifest_path"]))
     indexes = encode_run_manifest_indexes(job, len(files))
-    ids = {files[index].library_item_id for index in indexes}
-    paths = {files[index].rel_path for index in indexes if not files[index].library_item_id}
-    kept = connection.execute(select(library_items.c.id, library_items.c.rel_path).where(
-        library_items.c.id.in_(ids) | library_items.c.rel_path.in_(paths), kept_original_clause(library_items.c.id),
-    )).all()
-    if not kept:
+    remaining = available_encode_indexes(connection, files, indexes)
+    if remaining == indexes:
         return False
-    kept_ids = {row.id for row in kept}
-    kept_paths = {row.rel_path for row in kept}
-    remaining = [index for index in indexes if files[index].library_item_id not in kept_ids and files[index].rel_path not in kept_paths]
     if remaining:
         job.update(manifest_indexes=remaining, item_count=len(remaining), updated_at=now)
     else:
@@ -217,6 +210,19 @@ def remove_kept_encode_files(connection: DBClient, job: dict[str, Any], now: str
                    waiting_reason=None, finished_at=now, updated_at=now)
     save_encode_job(connection, job)
     return not remaining
+
+
+def available_encode_indexes(connection: DBClient, files: Sequence["EncodeRunFile"], indexes: list[int]) -> list[int]:
+    ids = {files[index].library_item_id for index in indexes}
+    paths = {files[index].rel_path for index in indexes if not files[index].library_item_id}
+    kept = connection.execute(select(library_items.c.id, library_items.c.rel_path).where(
+        library_items.c.id.in_(ids) | library_items.c.rel_path.in_(paths), kept_original_clause(library_items.c.id),
+    )).all()
+    if not kept:
+        return indexes
+    kept_ids = {row.id for row in kept}
+    kept_paths = {row.rel_path for row in kept}
+    return [index for index in indexes if files[index].library_item_id not in kept_ids and files[index].rel_path not in kept_paths]
 
 
 def persisted_encode_host_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
@@ -729,6 +735,10 @@ def _read_manifest_files(path: str, _mtime_ns: int, _size: int) -> tuple[EncodeR
         payload = object_dict(json.loads(Path(path).read_text(encoding="utf-8")))
     except (OSError, json.JSONDecodeError):
         return ()
+    return manifest_file_references(payload)
+
+
+def manifest_file_references(payload: Mapping[str, Any]) -> tuple[EncodeRunFile, ...]:
     files: list[EncodeRunFile] = []
     for raw in object_list(payload.get("items")):
         item = object_dict(raw)

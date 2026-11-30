@@ -12,6 +12,7 @@ from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
 from mediaforce.core.db_tables import calibration_jobs, encode_jobs, item_events, library_items, motion_keep_decisions, staged_artifacts
 from mediaforce.encoding.encode_queue import load_encode_job
+from mediaforce.library.source_intake import queue_original_intake
 from mediaforce.library.representatives import load_representative_candidate_rows
 from mediaforce.tuning.calibration_jobs import sample_failures_in_a_row
 from mediaforce.web.runtime.title_choice import set_title_choice
@@ -116,13 +117,30 @@ def test_leaving_a_title_keeps_future_episodes_and_restores_only_the_title_choic
     assert published["original_backup"]
 
 
+def test_a_kept_show_does_not_block_original_registration_for_the_next_show(config: MediaforceConfig, tmp_path: Path) -> None:
+    with open_db(config.paths.db_path) as connection:
+        _episode(connection, tmp_path, 1, size=170)
+        sibling = _episode(connection, tmp_path, 2, size=180)
+        connection.execute(library_items.update().values(video_codec="h264"))
+        connection.execute(library_items.update().where(library_items.c.id == sibling).values(rel_path="tv/Other/Season 1/e.mkv"))
+
+    assert set_title_choice(config, "tv/Show", True)["ok"]
+    with open_db(config.paths.db_path) as connection:
+        assert queue_original_intake(connection, config, limit=1) > 0
+        assert queue_original_intake(connection, config, limit=1) == 0
+    assert set_title_choice(config, "tv/Show", False)["ok"]
+    with open_db(config.paths.db_path) as connection:
+        assert queue_original_intake(connection, config, limit=1) > 0
+
+
 def test_a_library_job_keeps_its_other_title_when_one_show_is_left_alone(config: MediaforceConfig, tmp_path: Path) -> None:
     manifest = tmp_path / "run.json"
     with open_db(config.paths.db_path) as connection:
         chosen = _episode(connection, tmp_path, 1, size=110)
         other = _episode(connection, tmp_path, 2, size=120)
         connection.execute(library_items.update().where(library_items.c.id == other).values(rel_path="tv/Showtime/Season 1/e.mkv"))
-        manifest.write_text(json.dumps({"items": [{"library_item_id": chosen}, {"library_item_id": other}]}), encoding="utf-8")
+        chosen_path = connection.scalar(select(library_items.c.rel_path).where(library_items.c.id == chosen))
+        manifest.write_text(json.dumps({"items": [{"rel_path": chosen_path}, {"library_item_id": other}]}), encoding="utf-8")
         connection.execute(encode_jobs.insert().values(job_id="mixed", prefix="tv", status="retry_backoff", manifest_path=str(manifest),
                                                        item_count=2, host_json="{}", created_at=NOW, updated_at=NOW))
 

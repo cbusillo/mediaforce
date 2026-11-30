@@ -18,6 +18,7 @@ from mediaforce.web.runtime.folder_actions import quality_risk_blocks_production
 from mediaforce.library.content_kinds import look_group
 from mediaforce.web.runtime.folder_tuning_advice import review_gate
 from mediaforce.web.runtime.job_runtime import retryable_saved_sample_job, sample_target_size_failure
+from mediaforce.library.workflow_state import SETTLED_ITEM_STATES
 from mediaforce.web.runtime.production_approval import EffectiveApproval, LoadCalibrationState, \
     SampleWait, cached_calibration_loader, effective_production_approval, offered_library_types, sample_wait, \
     season_prefix_of
@@ -216,8 +217,8 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
 
     if lane == "processing":
         return PageState("making_season", "active", source_job=_source_job(encode_job, "encode"))
-    counts = object_dict(workflow.get("counts"))
-    if counts.get("kept_original") and counts["kept_original"] + counts.get("complete", 0) == counts.get("items"):
+    file_states = object_dict(workflow.get("state_counts"))
+    if file_states.get("kept_original") and file_states.keys() <= SETTLED_ITEM_STATES:
         return PageState("finished", "success")
     if lane == "attention" and (_file_needs_its_own_review(facts.encode_children or [encode_job])
                                 or not _sample_answers_stop(sample_job, encode_job)):
