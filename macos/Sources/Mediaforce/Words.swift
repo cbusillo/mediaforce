@@ -1396,6 +1396,10 @@ extension Words {
         ["deleted", "searched"].contains(state) ? "Search again" : "Replace…"
     }
 
+    static func replacementUnderway(_ domain: String) -> String {
+        "Working with \(domain == "movie" ? "Radarr" : "Sonarr"). This can take a minute."
+    }
+
     static func replacementProblem(_ state: String) -> String {
         switch state {
         case "searched": "Waiting for a new copy to arrive."
