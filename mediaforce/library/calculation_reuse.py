@@ -25,9 +25,11 @@ class LibraryCalculations:
     def request(self, connection: DBClient) -> Iterator[None]:
         driver = cast(SQLiteConnection, connection.connection.driver_connection)
         owns_snapshot = not driver.in_transaction
+        parent = _request.get()
+        shares_snapshot = parent is not None and parent.connection is connection and parent.total_changes == driver.total_changes
         transaction = connection.begin_nested() if owns_snapshot else nullcontext()
         with transaction:
-            token = _request.set(_CalculationRequest(self, connection if owns_snapshot else None, driver.total_changes))
+            token = _request.set(_CalculationRequest(self, connection if owns_snapshot or shares_snapshot else None, driver.total_changes))
             try:
                 yield
             finally:

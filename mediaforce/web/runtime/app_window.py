@@ -4,7 +4,6 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -23,7 +22,7 @@ from mediaforce.encoding.duration_estimate import (
 from mediaforce.encoding.encode_queue import (
     RUNNABLE_ENCODE_JOB_KINDS, count_pending_encode_work, list_encode_jobs, load_queue_state,
 )
-from mediaforce.library.calculation_reuse import reuse_library_calculation
+from mediaforce.library.calculation_reuse import LibraryCalculations, reuse_library_calculation
 from mediaforce.library.candidate_selection import SEASON_PATTERN, encode_candidate_decisions, workflow_eligibility
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import original_check_wait_reasons, paused_check_folders
@@ -119,6 +118,7 @@ def app_window_payload(
         production_roots: Collection[str] | None = None,
         kinds: Iterable[Mapping[str, Any]] = (),
         remaking_samples: Collection[str] = (),
+        file_questions: Callable[[list[_Item], set[str]], list[dict[str, Any]]] | None = None,
         file_sample_cards: Callable[[Iterable[str]], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     items = _present_items(connection, library_types)
@@ -138,10 +138,11 @@ def app_window_payload(
     pending_kinds = [kind for kind in pending_kinds if _kind_asks_the_director(kind)]
     kind_samples = {kind["sample_season"] for kind in pending_kinds
                     if kind["sample_season"] and (kind.get("sample_ready", True) or kind.get("sample_status") in {"failed", "stopped", "needs_attention", "missing_clips", "choose_size"})}
+    unfinished = [item for item in items if item.kind != "tv" and not item.promoted]
+    replacements = replacements_needing_attention(connection)
     sample_cards = list(cards)
     if file_sample_cards is not None:
-        sample_cards.extend(file_sample_cards(item.rel_path for item in items if item.kind != "tv"
-                                              and not item.promoted and item.item_id not in kept))
+        sample_cards.extend(file_sample_cards(item.rel_path for item in unfinished if item.item_id not in kept))
     samples = _samples(sample_cards)
     waiting_samples = {sample["prefix"] for sample in samples["waiting_on_you"]}
     season_decisions = (_season_decision(card) for card in cards if card["prefix"] not in waiting_samples)
@@ -158,7 +159,8 @@ def app_window_payload(
         "work": {
             **_work(connection, controller_storage, storage_admits_work, computer_states, library_types, {item.rel_path for item in items if item.kind != "tv"}),
             "kinds_needing_you": pending_kinds,
-            "replacement_problems": replacements_needing_attention(connection),
+            "replacement_problems": replacements,
+            "files_needing_you": file_questions(unfinished, {row["path"] for row in replacements}) if file_questions else [],
             "animation_failures": [{"prefix": title["prefix"], "reason": title["error"]} for group in kinds
                                   for title in group.get("animation_titles", []) if title.get("error")],
             "seasons_needing_you": [decision for decision in season_decisions if decision is not None],
@@ -702,37 +704,38 @@ def _biggest_not_started(
     return sorted(rows, key=lambda entry: (-entry["bytes"], entry["show_prefix"]))[:BIGGEST_TITLE_LIMIT]
 
 
-def files_needing_you(connection: DBClient, config: MediaforceConfig, replacements: list[dict[str, str]]) -> list[dict[str, Any]]:
-    types = config.library_type_map
-    tv_roots = [root for root, kind in types.items() if kind == "tv"]
-    paths = connection.execute(select(library_items.c.media_root, library_items.c.rel_path).where(
-        LIBRARY_ITEM_PRESENT, library_items.c.media_root.not_in(tv_roots), library_items.c.status != PROMOTED,
-    ))
-    roots: set[str] = set()
-    prefixes: set[str] = set()
-    production_roots = config.source_root_map
-    for root, path in paths:
-        roots.add(root)
-        if root in production_roots:
-            group = other_group_scope_for_rel_path(path, config) if types.get(root) == "other" else None
-            prefixes.add(group.prefix if group else root)
-    if not roots:
+def files_needing_you(
+        connection: DBClient, config: MediaforceConfig, calculations: LibraryCalculations, files: list[_Item], replacing: set[str],
+) -> list[dict[str, Any]]:
+    if not files:
         return []
-    decisions = [decision for group in batched(sorted(prefixes), 200)
-                 for decision in encode_candidate_decisions(connection, config, prefixes=list(group))]
-    motion = queue_motion_holds(connection, decisions)
+    by_path = {item.rel_path: item for item in files}
+    roots = {item.parts[0] for item in files}
+    production_roots = config.source_root_map
+    prefixes: set[str] = set()
+    groups: dict[str, str] = {}
+    for item in files:
+        root = item.parts[0]
+        group = other_group_scope_for_rel_path(item.rel_path, config) if item.kind == "other" else None
+        if group:
+            groups[item.rel_path] = group.prefix
+        if root in production_roots:
+            prefixes.add(group.prefix if group else root)
+    with calculations.request(connection):
+        decisions = encode_candidate_decisions(connection, config, prefixes=sorted(prefixes)) if prefixes else []
+        motion = queue_motion_holds(connection, decisions)
     items = unfinished_file_states(connection, roots, workflow_eligibility(decisions, motion))
     motion_choices = {item.rel_path for item in items if item.motion_held and item.item_id in motion.as_is}
-    replacing = {problem["path"] for problem in replacements}
     waiting = []
     for file in load_season_episode_progress(connection, items, config=config):
         path = file["rel_path"]
         if path in replacing or not (file["stage"] == "needs_you" or file["additional_wait_reasons"] or path in motion_choices):
             continue
-        parts = PurePosixPath(path).parts
-        kind = types.get(parts[0], "other")
-        title = parts[1] if kind == "movie" and len(parts) > 2 else PurePosixPath(path).stem
-        waiting.append(file_identity(path, title, kind))
+        item = by_path[path]
+        row = file_identity(path, item.title, item.kind)
+        if path in groups:
+            row["show_prefix"] = groups[path]
+        waiting.append(row)
     return waiting
 
 

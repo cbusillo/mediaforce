@@ -29,7 +29,7 @@ from mediaforce.library.other_profiles import (
     other_item_profile_blocker,
 )
 from mediaforce.library.planner import build_manifest_item
-from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, EncodeEligibility, derive_item_workflow_state
+from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, PREFIX_QUERY_BATCH_SIZE, EncodeEligibility, derive_item_workflow_state, rel_path_in_scopes
 from mediaforce.tuning.stream_budget import (
     StreamBudgetLedger,
     StreamBudgetProjectionBlocker,
@@ -1006,6 +1006,12 @@ def _load_rows(
         .select_from(joined)
         .where(LIBRARY_ITEM_PRESENT)
     )
+    if scopes and len(scopes) > PREFIX_QUERY_BATCH_SIZE:
+        matches = rel_path_in_scopes(scopes)
+        roots = {scope.root for scope in scopes}
+        if "" not in roots:
+            query = query.where(library_items.c.media_root.in_(roots))
+        return [object_dict(row) for row in connection.execute(query).mappings() if matches(row["rel_path"])]
     if scopes:
         query = query.where(
             or_(*(scope_rel_path_filter(library_items.c.rel_path, scope) for scope in scopes))

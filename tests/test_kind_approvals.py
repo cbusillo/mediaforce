@@ -1607,8 +1607,12 @@ def test_library_reads_reuse_the_main_windows_calculations_and_the_next_read_see
 
     config = _config(tmp_path)
     config.raw["media"]["staging_root"] = str(tmp_path / "staging")
+    config.raw["media"]["output_container"] = "mkv"
+    config.raw["media"]["libraries"].append({"key": "movies", "path": str(tmp_path / "movies"), "type": "movie",
+                                              "availability": "production"})
     approve_kind(config, LIVE_ACTION, APPROVED_SEASON, _approved(config), approved_at="now")
     with open_db(config.paths.db_path) as connection:
+        _content_item(connection, "movies/Concert/feature.mkv", status="discovered", codec="h264", current_dark=0)
         _completed_and_waiting_seasons(connection)
     with patch("mediaforce.web.app.load_config", return_value=config):
         app = web_app.create_app(config.paths.config_path)
@@ -1624,6 +1628,7 @@ def test_library_reads_reuse_the_main_windows_calculations_and_the_next_read_see
     read("/api/app/main-window")
     with patch("mediaforce.library.candidate_selection._prepare_candidates", side_effect=AssertionError("planned again")), \
             patch("mediaforce.library.content_kinds.load_source_evidence_context", side_effect=AssertionError("measured again")):
+        read("/api/app/main-window")
         assert seasons(read("/api/app/tv-shows")) == {APPROVED_SEASON, SEASON}
         read("/api/app/kinds")
     _waiting_episode(config, f"{OTHER_SEASON}/Sitcom.S01E01.mkv", 1_000)

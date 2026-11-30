@@ -166,6 +166,13 @@ struct ItemFacts: Decodable, Sendable {
         }
         return line
     }
+    func selectingFile(at path: String) -> Self? {
+        guard let file = files.first(where: { $0.relPath == path }) else { return nil }
+        var page = self
+        page.files = [file]
+        return page
+    }
+
     var waiting: [File] { files.filter(\.needsYou) }
     var compressedCount: Int { files.filter(\.compressed).count }
     var keptCount: Int { files.filter { $0.stage == "kept_original" || ($0.stage == "held" && $0.heldReason != "motion_pattern") }.count }

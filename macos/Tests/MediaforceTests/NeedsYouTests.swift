@@ -139,18 +139,21 @@ final class NeedsYouTests: XCTestCase {
         let before = Attention.waitingOnYou(try facts())
         let window = try facts(waitingFile: path)
         let detail = try JSONDecoder.mediaforce.decode(ItemFacts.self, from: Data("""
-        {"prefix":"\(path)","domain":"movie","kind":"media_file","title":"Concert","files":[
+        {"prefix":"movies/Concert","domain":"movie","kind":"movie_title","title":"Concert","files":[
+          {"library_item_id":41,"rel_path":"movies/Concert/extra.mkv","name":"extra.mkv","stage":"needs_you","bytes":2000,"original_backup":false},
           {"library_item_id":42,"rel_path":"\(path)","name":"feature.mkv","stage":"needs_you","bytes":4000,"original_backup":false,
            "size_question":{"job_id":"concert-job","goal_bytes":1200,"smallest_quality_safe_bytes":1800}}]}
         """.utf8))
-        let rows = NeedsYouItem.items(window, kinds: nil, files: [path: detail]).filter { $0.opens == .item(path) }
+        let rows = NeedsYouItem.items(window, kinds: nil, files: [detail.prefix: detail]).filter { $0.opens == .item(path) }
         XCTAssertEqual(Attention.waitingOnYou(window), before + 1)
         XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.asks.count, 1)
         let ask = try XCTUnwrap(rows.first?.asks.first)
         XCTAssertEqual(answers(ask), [.keepOriginal, .allowLarger])
         for answer in ask.answers {
-            guard case .file(_, path, let file) = answer.action else { return XCTFail("Answer targets another file") }
-            XCTAssertEqual(file.sizeQuestion?.jobId, detail.files.first?.sizeQuestion?.jobId)
+            guard case .file(_, detail.prefix, let file) = answer.action else { return XCTFail("Answer targets another file") }
+            XCTAssertEqual(file.relPath, path)
+            XCTAssertEqual(file.sizeQuestion?.jobId, detail.files.last?.sizeQuestion?.jobId)
         }
     }
 
@@ -161,6 +164,8 @@ final class NeedsYouTests: XCTestCase {
         XCTAssertEqual(answers(NeedsYouItem.fileAsk(try file(nil, question: question), season: season)), [.keepOriginal, .allowLarger])
         let held = try file(nil, additional: #"[{"code": "containment_unproven", "computer": "M2 MBP"}]"#)
         XCTAssertEqual(answers(NeedsYouItem.fileAsk(held, season: season)), [.releaseHold])
+        let both = try file(nil, question: question, additional: #"[{"code":"containment_unproven"}]"#)
+        XCTAssertEqual(answers(NeedsYouItem.fileAsk(both, season: season)), [.keepOriginal, .allowLarger, .releaseHold])
     }
 
     func testAFileTheDirectorJudgesIsWatchedFirstInItsSeasonPlayer() throws {

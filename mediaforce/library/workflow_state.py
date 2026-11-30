@@ -420,11 +420,11 @@ def _load_item_rows_for_scopes(connection: DBClient, scopes: list[MediaScope]) -
     query = _item_rows_query().where(
         or_(*(scope_rel_path_filter(library_items.c.rel_path, root) for root in sorted({scope.root for scope in scopes})))
     )
-    in_scopes = _rel_path_in_scopes(scopes)
+    in_scopes = rel_path_in_scopes(scopes)
     return [row for row in connection.execute(query).mappings() if in_scopes(str(row["rel_path"]))]
 
 
-def _rel_path_in_scopes(scopes: list[MediaScope]) -> Callable[[str], bool]:
+def rel_path_in_scopes(scopes: list[MediaScope]) -> Callable[[str], bool]:
     """Whether a stored path falls in any scope, as the scope's own SQL filter decides."""
     if any(not scope.prefix for scope in scopes):
         return lambda _rel_path: True

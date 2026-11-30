@@ -63,8 +63,12 @@ struct NeedsYouPage: View {
 
     private func readDetails() async {
         var files: [String: ItemFacts] = [:]
-        for prefix in facts.work.seasonsNeedingYou.map(\.prefix) + facts.work.filesNeedingYou.map(\.prefix) {
+        let prefixes = facts.work.seasonsNeedingYou.map(\.prefix) + facts.work.filesNeedingYou.map(\.showPrefix)
+        for prefix in Set(prefixes).sorted() {
+            guard !Task.isCancelled else { return }
             files[prefix] = try? await model.client.item(prefix)
+            guard !Task.isCancelled else { return }
+            itemDetails[prefix] = files[prefix]
         }
         var read: [String: SampleFacts] = [:]
         for prefix in NeedsYouItem.sampleReads(facts) {
@@ -221,7 +225,7 @@ extension NeedsYouItem {
             return seasonItem(notice, season, files: files[season.prefix])
         }
         if let file = facts.work.filesNeedingYou.first(where: { notice.opens == .item($0.prefix) }) {
-            let details = files[file.prefix]
+            let details = files[file.showPrefix]?.selectingFile(at: file.prefix)
             let asks = fileAsks(details)
             let open = NeedsYouAnswer(title: Words.showFile, action: .open(.item(file.prefix)))
             return NeedsYouItem(id: notice.id, title: file.show, bytes: details?.files.first?.bytes,

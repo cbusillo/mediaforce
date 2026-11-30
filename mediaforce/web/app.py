@@ -10,7 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from time import monotonic, time as wall_time
 from typing import Any, NamedTuple
@@ -694,6 +694,7 @@ def create_app(
     app.state.config = config
     app.state.evidence_runner = evidence_runner
     library_calculations = LibraryCalculations()
+    file_calculations = LibraryCalculations()
 
     from mediaforce.ops.runtime_install import update_hold_reason
 
@@ -1229,6 +1230,7 @@ def create_app(
                 production_roots=config.source_root_map.keys(),
                 library_types=config.library_type_map,
                 season_cards=cards,
+                file_questions=partial(files_needing_you, connection, config, file_calculations),
                 file_sample_cards=lambda paths: library_file_sample_cards(connection, config, _page_state_sources(), paths),
                 remaking_samples=samples_to_remake(
                     cards, lambda prefix: sample_failures_in_a_row(connection, prefix, limit=SAMPLE_REMAKE_LIMIT),
@@ -1240,7 +1242,6 @@ def create_app(
                 observed_at=observed_at,
                 kinds=_sample_start_status(kinds_payload(connection, config, load_calibration_state=_load_calibration_state)["kinds"]),
             )
-            payload["work"]["files_needing_you"] = files_needing_you(connection, config, payload["work"]["replacement_problems"])
             payload["work"]["needs_genre_sound_decision"] = config.needs_genre_sound_decision
             payload["original_previews"] = list_original_previews(config)
             return payload

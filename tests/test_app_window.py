@@ -3,11 +3,11 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from test_web_route_security import _json_request, _route_endpoint
 from typing import Any
 
 import pytest
 from sqlalchemy import select, update
+from test_web_route_security import _json_request, _route_endpoint
 
 from mediaforce.core.config import load_config
 from mediaforce.web.app import create_app
@@ -18,6 +18,7 @@ from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, save_queue_state
 from mediaforce.library.background_work import background_work_is_paused, set_background_work_paused
 from mediaforce.library.evidence_queue import evidence_queue_summary
+from mediaforce.library.replacement_state import record_replacement
 from mediaforce.web.runtime import host_status
 from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, samples_to_remake
 from mediaforce.web.runtime.app_window import app_window_payload, tv_shows_payload
@@ -797,3 +798,12 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
     answer = asyncio.run(decide(_json_request({"job_id": question["job_id"], "allow": False})))
     assert json.loads(answer.body)["ok"]
     assert not json.loads(window().body)["work"]["files_needing_you"]
+
+    with open_db(config.paths.db_path) as db:
+        db.execute(encode_jobs.update().values(status="needs_attention", progress_json=json.dumps({
+            "failure_analysis": {"kind": "no_quality_safe_candidate", "item_rel_path": path},
+        })))
+        record_replacement(db, file_id, {"fingerprint": f"fp-{path}"}, "prepared")
+    work = json.loads(window().body)["work"]
+    assert [problem["path"] for problem in work["replacement_problems"]] == [path]
+    assert not work["files_needing_you"]
