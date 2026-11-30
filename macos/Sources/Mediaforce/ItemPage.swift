@@ -106,9 +106,16 @@ struct ItemPage: View {
                                         Label(Words.fileName(file), systemImage: "exclamationmark.triangle")
                                             .font(.headline)
                                         Text(Words.waitingReason(file))
-                                        Button(Words.replacementAction(file.replacement)) { Task { await act(.replaceDamaged(nil), file) } }
-                                            .buttonStyle(.borderedProminent)
-                                            .disabled(actingFiles.contains(file.id))
+                                        if actingFiles.contains(file.id) {
+                                            Label {
+                                                Text(Words.replacementUnderway(facts.domain))
+                                            } icon: {
+                                                ProgressView().controlSize(.small)
+                                            }
+                                        } else {
+                                            Button(Words.replacementAction(file.replacement)) { Task { await act(.replaceDamaged(nil), file) } }
+                                                .buttonStyle(.borderedProminent)
+                                        }
                                     }
                                 }
                                 if let redo = facts.seasonRedo {

@@ -11,7 +11,7 @@ from http import HTTPStatus
 from wsgiref.simple_server import make_server
 from wsgiref.types import WSGIEnvironment, StartResponse
 from pathlib import Path
-from threading import Thread
+from threading import Thread, Timer
 from typing import Any
 from unittest.mock import patch
 
@@ -40,7 +40,7 @@ from test_app_settings_library import _json_request, library_app  # noqa: F401
 
 
 @contextmanager
-def file_server(service: str, path: Path, *, record_missing: bool = False) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+def file_server(service: str, path: Path, *, record_missing: bool = False, removal_delay: float = 0) -> Iterator[tuple[str, list[dict[str, Any]]]]:
     tv = service == "sonarr"
     resource = "episodefile" if tv else "moviefile"
     file = {"id": 41, "size": path.stat().st_size, "path": f"/media/Show/Season 1/{path.name}"}
@@ -68,7 +68,8 @@ def file_server(service: str, path: Path, *, record_missing: bool = False) -> It
             if data is None:
                 status = HTTPStatus.NOT_FOUND
         elif env["REQUEST_METHOD"] == "DELETE" and resource_path == f"{resource}/41" and path.exists():
-            path.unlink()
+            # A network share can show the removal a moment after the service answers.
+            Timer(removal_delay, path.unlink).start()
             del answers[resource_path]
         elif env["REQUEST_METHOD"] == "POST" and resource_path == "command":
             searches.append(json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"]))))
@@ -137,7 +138,7 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         config.raw["metadata"] = {service: {"base_url": address}}
         assert not replace()["ok"] and path.exists() and not searches
         assert file_facts()["replacement"] is None
-    with file_server(service, path) as (address, searches):
+    with file_server(service, path, removal_delay=0.6) as (address, searches):
         config.raw["metadata"] = {service: {"base_url": address}}
         assert not replace("stale")["ok"]
         with patch("mediaforce.web.runtime.replace_original.check_picture", return_value=PictureCheck("checked")):

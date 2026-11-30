@@ -1,5 +1,6 @@
 import hashlib
 import json
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -21,6 +22,9 @@ from mediaforce.library.service_keys import KeyStore, service_key
 from mediaforce.library.source_evidence import pending_source_operation
 from mediaforce.web.runtime.app_item import item_payload
 from mediaforce.web.runtime.folder_actions import active_encode_library_item_ids
+
+# A network share can keep showing a file for a few seconds after the service removed it.
+REMOVAL_VISIBLE_SECONDS = 20.0
 
 
 def _check_original(item: dict[str, Any], path: Path) -> None:
@@ -126,15 +130,22 @@ def _remove_reviewed_file(connection: DBClient, client: FileService,
         if remote["id"] != plan["file_id"] or (remote["path"], remote["size"]) != (plan["path"], plan["size"]):
             raise ReplacementRefused("The server’s file changed. Scan the library again.")
         client.request("DELETE", resource)
-    try:
-        path.stat()
-    except FileNotFoundError:
-        if not root.is_dir():
-            raise ReplacementRefused("Reconnect the library folder so Mediaforce can check that the file was removed.") from None
-    else:
+    if _still_present(path, wait_seconds=REMOVAL_VISIBLE_SECONDS if remote is not None else 0):
         if remote is None:
             record_replacement(connection, item_id, plan, "changed")
         raise ReplacementRefused("The original is still in the library. Check the file in the service before trying again.")
+    if not root.is_dir():
+        raise ReplacementRefused("Reconnect the library folder so Mediaforce can check that the file was removed.")
     connection.execute(update(library_items).where(library_items.c.id == item_id, library_items.c.fingerprint == item["fingerprint"])
                        .values(missing_since=timestamp()))
     record_replacement(connection, item_id, plan, "deleted")
+
+
+def _still_present(path: Path, *, wait_seconds: float) -> bool:
+    """Whether the file is still there once the share has had up to ``wait_seconds`` to show its removal."""
+    deadline = time.monotonic() + wait_seconds
+    while path.exists():
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.5)
+    return False
