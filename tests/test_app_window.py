@@ -22,6 +22,7 @@ from mediaforce.core.db_tables import calibration_jobs, evidence_queue_state, en
     motion_keep_decisions, staged_artifacts
 from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, save_queue_state
+from mediaforce.library.movie_workflow import infer_edition_label
 from mediaforce.library.background_work import background_work_is_paused, set_background_work_paused
 from mediaforce.library.evidence_hosts import ControllerDigestWindow
 from mediaforce.library.evidence_queue import evidence_queue_summary
@@ -1088,3 +1089,60 @@ def test_next_poll_collects_a_read_that_finished_after_the_request_timed_out() -
             assert completed.status_code == 200 and json.loads(completed.body)["complete"]
 
     asyncio.run(check())
+
+
+def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: MediaforceConfig) -> None:
+    _enable_library_types(window_config)
+    season = "tv/Star Trek (1966)/Season 2"
+    episode = f"{season}/Remastered.S02E24.The.Ultimate.Computer.1080p.BDRip.mkv"
+    movie = "movies/The Martian (2015)"
+    film = f"{movie}/The.Martian.2015.Extended.Cut.PROPER.UHD.BluRay.mkv"
+    extra = f"{movie}/The.Martian.2015.Extras.1080p.BluRay.Remux.mkv"
+    scenes = f"{movie}/The.Martian.Deleted.Scenes.1080p.mkv"
+    theatrical = [f"{movie}/The.Martian.2015.{resolution}.mkv" for resolution in ("1080p", "2160p")]
+    other = "other/Coastal_Trip_S01E02_4096p_8K_LR_180.mp4"
+    with open_db(window_config.paths.db_path) as db:
+        for path in (episode, film, other, *theatrical):
+            item_id = _replaced(db, path, saved=600, at=NOW)
+            _event(db, item_id, "promotion_completed", NOW)
+        _item(db, extra)
+        _item(db, scenes)
+
+    app = create_app(window_config.paths.config_path)
+    item = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")
+    names = {episode: "Star Trek (1966), Season 2, Episode 24", film: f"The Martian (2015), {infer_edition_label('Extended Cut')}",
+             extra: "The Martian (2015), Extras", other: "Coastal Trip S01E02", scenes: "The Martian (2015), Deleted scenes",
+             theatrical[0]: "The Martian (2015), 1080p copy", theatrical[1]: "The Martian (2015), 4K copy"}
+    for prefix in (season, movie, extra, other, *theatrical):
+        detail = json.loads(item(prefix).body)
+        for file in detail["files"]:
+            assert file["display_name"] == names[file["rel_path"]]
+            assert file["name"] == Path(file["rel_path"]).name
+        if prefix == other:
+            assert detail["files"][0]["episode"] is None
+        if prefix in (extra, other, *theatrical):
+            assert detail["title"] == names[prefix]
+
+    sample = _route_endpoint(app, "/api/app/samples/{prefix:path}", "GET")
+    for path in (other, *theatrical):
+        assert json.loads(sample(path).body)["show"] == names[path]
+    window = json.loads(_get_response(app, "/api/app/main-window").body)
+    assert {event["rel_path"]: event["display_name"] for event in window["events"]} == {
+        path: names[path] for path in (episode, film, other, *theatrical)
+    }
+    finished = {row["prefix"]: row["show"] for row in window["recently_finished"]}
+    for path in (film, other, *theatrical):
+        assert finished[path] == names[path]
+    decision = next(row for row in window["work"]["titles_needing_you"] if row["prefix"] == movie)
+    assert decision["file_choice_names"] == {extra: names[extra], scenes: names[scenes]}
+    [row] = json.loads(_get_response(app, "/api/app/other").body)["items"]
+    assert (row["prefix"], row["title"]) == (other, names[other])
+
+    missing = theatrical[0]
+    with open_db(window_config.paths.db_path) as db:
+        item_id = db.execute(select(library_items.c.id).where(library_items.c.rel_path == missing)).scalar_one()
+        db.execute(library_items.update().where(library_items.c.id == item_id).values(missing_since=NOW))
+        record_replacement(db, item_id, {"fingerprint": f"fp-{missing}"}, "deleted")
+    choices = {file["rel_path"]: file["display_name"] for file in json.loads(item(movie).body)["files"]}
+    assert choices[missing] != choices[theatrical[1]]
+    assert "missing original" in choices[missing]

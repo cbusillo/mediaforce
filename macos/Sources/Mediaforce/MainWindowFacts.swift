@@ -69,6 +69,7 @@ struct MainWindowFacts: Decodable, Sendable {
         let bytes: Int64
         var action: String? = nil
         let fileChoices: [String]?
+        var fileChoiceNames: [String: String]?
         let reason: String?
         var noticeID: String { "title:\(prefix):\(reason ?? state)" }
         var question: String {
@@ -90,6 +91,7 @@ struct MainWindowFacts: Decodable, Sendable {
     }
 
     struct ReplacementProblem: Decodable, Sendable {
+        var displayName: String?
         let path: String
         let state: String
     }
@@ -229,6 +231,7 @@ struct MainWindowFacts: Decodable, Sendable {
         let kind: String
         let at: String
         let relPath: String
+        var displayName: String?
         let mediaType: String?
         var itemPrefix: String { season?.prefix ?? relPath }
         let season: Season?
