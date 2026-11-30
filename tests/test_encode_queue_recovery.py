@@ -2136,7 +2136,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             with self.subTest(type(exc).__name__):
                 self.assertEqual(encode_runtime._classify_encode_failure(exc, job), "deterministic")
 
-    def _job_failing_with(self, job_id: str, *, attempt_count: int) -> dict[str, Any]:
+    def _job_failing_with(self, job_id: str, *, attempt_count: int,
+                          error_message: str = "[ERROR ab_av1] encode exited: signal 9") -> dict[str, Any]:
         source_path = self._create_source_file(f"{job_id}.mkv")
         with open_db(self.config.paths.db_path) as connection:
             item_id = self._insert_library_item(connection, source_path, status="encoding")
@@ -2159,7 +2160,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 self.config,
                 job,
                 failure_kind="unknown",
-                error_message="[ERROR ab_av1] encode exited: signal 9",
+                error_message=error_message,
             )
             updated = load_encode_job(connection, job_id)
             assert updated is not None
@@ -2180,6 +2181,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(updated["terminal_reason"], "max_attempts_exhausted")
         self.assertEqual(updated["error"], encode_runtime.UNKNOWN_ENCODE_FAILURE_EXHAUSTED_MESSAGE)
         self.assertEqual(updated["progress"]["failure_detail"], "[ERROR ab_av1] encode exited: signal 9")
+
+    def test_unverified_picture_still_points_to_the_original_after_its_retries(self) -> None:
+        updated = self._job_failing_with(
+            "job-unverified-last", attempt_count=web_app.ENCODE_JOB_MAX_ATTEMPTS,
+            error_message="Target-size search needs review after bounded measurements (no_quality_safe_candidate).",
+        )
+
+        self.assertEqual(updated["error"], encode_runtime.UNKNOWN_ENCODE_FAILURE_EXHAUSTED_MESSAGE)
+        self.assertEqual(encode_runtime.unfinished_child_reason(updated)[0], "no_quality_safe_candidate")
 
     def test_quality_policy_near_miss_raises_size_cap_and_retries(self) -> None:
         source_path = self._create_source_file("episode-near-miss.mkv")
