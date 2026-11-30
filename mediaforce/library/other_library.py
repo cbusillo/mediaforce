@@ -182,11 +182,9 @@ def load_other_scope_payload(
         ).mappings().fetchall()
     ]
     membership_complete = member_count <= OTHER_FOLDER_SCOPE_MAX_ITEMS
-    decisions = (
-        candidate_decisions or project_candidates(connection, config, prefixes=[scope.prefix])
-        if membership_complete
-        else []
-    )
+    decisions = []
+    if membership_complete:
+        decisions = candidate_decisions if candidate_decisions is not None else project_candidates(connection, config, prefixes=[scope.prefix])
     decisions_by_item = {decision.item_id: decision for decision in decisions}
     eligible_item_count = sum(decision.eligible for decision in decisions)
     blocked_item_count = (

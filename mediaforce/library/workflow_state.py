@@ -138,6 +138,7 @@ class ItemWorkflowState:
     motion_held: bool = False
     publish_stopped: bool = False
     target_size_blocker: str | None = None
+    promoted_at: str | None = None
 
     def needs_motion_choice(self, as_is: frozenset[int]) -> bool:
         return self.motion_held and self.item_id in as_is
@@ -189,6 +190,7 @@ class FolderWorkflowState:
             "state_counts": dict(self.state_counts),
             "next_action": self.next_action.to_payload(),
             "blockers": list(self.blockers),
+            "latest_promoted_at": max((item.promoted_at for item in self.items if item.promoted_at), default=None),
             "source_job_id": self.source_job_id,
             "needs_owner": self.needs_owner,
         }
@@ -355,6 +357,7 @@ def derive_item_workflow_state(
         has_staged_output=has_staged_output,
         blocker=blocker,
         motion_held=held_for_motion,
+        promoted_at=promoted_at,
         target_size_blocker=target_size_blocker,
         publish_stopped=(
             has_staged_output and status in {"encoded", "validated"} and state not in SETTLED_ITEM_STATES
@@ -513,6 +516,10 @@ def _build_folder_state(
     )
 
 
+def all_held_for_motion(counts: Mapping[str, int]) -> bool:
+    return 0 < counts.get("held", 0) == counts.get("motion_held", 0)
+
+
 def _folder_summary(
         prefix: str,
         counts: dict[str, int],
@@ -614,7 +621,7 @@ def _folder_summary(
             "Protected",
             "idle",
             f"{counts['held']} item(s) stay original for their motion pattern."
-            if counts["held"] == counts["motion_held"]
+            if all_held_for_motion(counts)
             else f"{counts['held']} item(s) are held by the library lifecycle policy.",
             WorkflowNextAction("review_scope", "Review protection", True, prefix),
         )

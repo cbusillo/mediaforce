@@ -21,7 +21,7 @@ from mediaforce.library.media_scopes import resolve_media_scope, resolve_media_s
 from mediaforce.library.motion_holds import queue_motion_holds
 from mediaforce.library.movie_workflow import MovieMembership, classify_movie_path, movie_item_included
 from mediaforce.library.planner import build_manifest_item
-from mediaforce.library.workflow_state import EncodeEligibility, FolderWorkflowState, build_folder_workflow_states_for_scopes, derive_item_workflow_state
+from mediaforce.library.workflow_state import EncodeEligibility, FolderWorkflowState, all_held_for_motion, build_folder_workflow_states_for_scopes, derive_item_workflow_state
 from mediaforce.tuning.calibration_jobs import load_completed_sample_jobs_for_prefixes
 
 MovieMetrics = Mapping[str, Mapping[str, Any]]
@@ -666,7 +666,7 @@ def adapt_movie_workflow_payload(
             },
         }
     counts = object_dict(payload.get("counts"))
-    if payload.get("state") == "held" and 0 < int(counts.get("held") or 0) == int(counts.get("motion_held") or 0):
+    if payload.get("state") == "held" and all_held_for_motion(counts):
         return {
             **payload,
             "state": "motion_held",

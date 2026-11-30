@@ -20,7 +20,7 @@ final class OtherMediaTests: XCTestCase {
     func testOtherMediaDecodeFromServerShape() throws {
         let decoded = try facts("""
         {"items": [{"prefix": "other/Trips", "title": "Trips", "library": "Home videos", "file_count": 12,
-                    "bytes": 9000000000, "estimated_saved_bytes": 6000000000, "state": "ready"},
+                    "bytes": 9000000000, "estimated_saved_bytes": 6000000000, "state": "ready_to_make", "tone": "ready", "needs_you": false},
                    {"prefix": "other/Wedding.mkv", "title": "Wedding.mkv", "library": null, "file_count": 1,
                     "bytes": 500, "estimated_saved_bytes": null, "state": "view_only"}],
          "truncated": true}
@@ -36,7 +36,7 @@ final class OtherMediaTests: XCTestCase {
 
     func testEachStateCodeLandsInItsGroup() {
         for (code, group) in groups {
-            XCTAssertEqual(LibraryStateGroup(otherMediaState: code), group, code)
+            XCTAssertEqual(LibraryStateGroup(state: code, needsYou: nil, viewOnly: .cannotCompressYet), group, code)
         }
         XCTAssertEqual(Set(groups.map { $0.1 }), Set(LibraryStateGroup.allCases))
     }
