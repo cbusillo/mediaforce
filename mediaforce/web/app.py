@@ -1,9 +1,11 @@
 import argparse
+import faulthandler
 import fcntl
 import json
 import logging
 import os
 import shutil
+import signal
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -536,7 +538,12 @@ def _web_runtime_lock(
             owner_payload=_lifespan_owner_payload(host=host, port=port),
         ):
             acquired = True
-            yield
+            faulthandler.register(signal.SIGUSR1)
+            try:
+                logging.getLogger("uvicorn.error").info("Python thread stacks available via SIGUSR1 for server PID %d.", os.getpid())
+                yield
+            finally:
+                faulthandler.unregister(signal.SIGUSR1)
     except MediaforceRuntimeBusyError as exc:
         if not acquired:
             LOGGER.error("Mediaforce web startup blocked: %s", exc)

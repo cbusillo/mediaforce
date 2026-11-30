@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,9 @@ from starlette.concurrency import run_in_threadpool
 
 from mediaforce.web.routes.folders import request_body
 from mediaforce.web.runtime import player_stream
+
+
+MAIN_WINDOW_WAIT_SECONDS = 20
 
 
 def register_app_window_routes(
@@ -34,9 +38,24 @@ def register_app_window_routes(
         kind_picture_action: Callable[[str, bool], dict[str, Any]] | None = None,
 ) -> None:
 
-    @app.get("/api/app/main-window")
-    def api_app_main_window() -> JSONResponse:
+    pending_window: asyncio.Task[JSONResponse] | None = None
+    deadline = 0.0
+
+    def read_window() -> JSONResponse:
         return JSONResponse(main_window_payload())
+
+    @app.get("/api/app/main-window")
+    async def api_app_main_window() -> JSONResponse:
+        nonlocal pending_window, deadline
+        loop = asyncio.get_running_loop()
+        if pending_window is None or pending_window.done():
+            pending_window = asyncio.create_task(run_in_threadpool(read_window))
+            deadline = loop.time() + MAIN_WINDOW_WAIT_SECONDS
+        window = pending_window
+        done, _ = await asyncio.wait((window,), timeout=max(0.0, deadline - loop.time()))
+        if done:
+            return window.result()
+        return JSONResponse({"detail": "Mediaforce is still reading the library."}, status_code=503)
 
     if computers_payload is not None:
         read_computers = computers_payload

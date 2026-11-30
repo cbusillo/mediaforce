@@ -161,6 +161,12 @@ The generated plist:
 The service manager rotates either log to a single `.1` file when it exceeds
 16 MiB before enabling or restarting the item.
 
+If a window stops refreshing, look in `web.err.log` for the current server’s
+startup message confirming that Python thread stacks are available. Send
+`kill -USR1 <pid>` to that confirmed server PID to write all Python thread
+stacks to the same log while the server keeps running. Older servers without
+that message do not handle this signal.
+
 ## Development Handoff
 
 The [local development helper](developer-guide.md#running-from-source) owns development

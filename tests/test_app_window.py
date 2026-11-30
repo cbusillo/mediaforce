@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import select, update
 from test_movie_workflow import _mixed_cadence_summary
 from mediaforce.encoding.cadence import reclassify_cadence_summary
-from test_web_route_security import _json_request, _route_endpoint
+from test_web_route_security import _get_response, _json_request, _route_endpoint
 
 from mediaforce.core.config import MediaforceConfig, load_config
 from mediaforce.web.app import create_app
@@ -807,23 +807,23 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
         _size_question_job(db, path, file_id, tmp_path / "run.json")
     app = create_app(config.paths.config_path)
     window = _route_endpoint(app, "/api/app/main-window", "GET")
-    assert [file["prefix"] for file in json.loads(window().body)["work"].get("files_needing_you", [])] == [path]
+    assert [file["prefix"] for file in json.loads(asyncio.run(window()).body)["work"].get("files_needing_you", [])] == [path]
 
     detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(path)
     question = json.loads(detail.body)["files"][0]["size_question"]
     decide = _route_endpoint(app, "/api/encode-queue/size-decision", "POST")
     answer = asyncio.run(decide(_json_request({"job_id": question["job_id"], "allow": False})))
     assert json.loads(answer.body)["ok"]
-    assert not json.loads(window().body)["work"]["files_needing_you"]
+    assert not json.loads(asyncio.run(window()).body)["work"]["files_needing_you"]
 
     with open_db(config.paths.db_path) as db:
         db.execute(encode_jobs.update().values(status="needs_attention", progress_json=json.dumps({
             "failure_analysis": {"kind": "no_quality_safe_candidate", "item_rel_path": path},
         })))
-    assert [row["prefix"] for row in json.loads(window().body)["work"]["files_needing_you"]] == [path]
+    assert [row["prefix"] for row in json.loads(asyncio.run(window()).body)["work"]["files_needing_you"]] == [path]
     with open_db(config.paths.db_path) as db:
         record_replacement(db, file_id, {"fingerprint": f"fp-{path}"}, "prepared")
-    work = json.loads(window().body)["work"]
+    work = json.loads(asyncio.run(window()).body)["work"]
     assert [problem["path"] for problem in work["replacement_problems"]] == [path]
     assert not work["files_needing_you"]
 
@@ -844,7 +844,7 @@ def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_c
         other = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")("other/Clips")
         [clip] = json.loads(other.body)["files"]
         assert clip["wait_reason"] == {"code": "settings_block"} and not clip["needs_file_decision"]
-        window = _route_endpoint(app, "/api/app/main-window", "GET")()
+        window = _get_response(app, "/api/app/main-window")
         assert not json.loads(window.body)["work"]["files_needing_you"]
 
 
@@ -885,7 +885,7 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     app = create_app(window_config.paths.config_path)
 
     def read(page: str) -> dict[str, Any]:
-        return json.loads(_route_endpoint(app, f"/api/app/{page}", "GET")().body)
+        return json.loads(_get_response(app, f"/api/app/{page}").body)
 
     work = read("main-window")["work"]
     tv_rows = [season for show in read("tv-shows")["shows"] for season in show["seasons"] if season["needs_you"]]
@@ -928,7 +928,7 @@ def test_replacement_keeps_an_independent_title_destination_conflict_visible(win
         record_replacement(db, file_id, {"fingerprint": f"fp-{original}"}, "prepared")
     app = create_app(window_config.paths.config_path)
     with patch("mediaforce.library.movie_library.probe_media_path", side_effect=AssertionError("probed shared media")):
-        window = _route_endpoint(app, "/api/app/main-window", "GET")()
+        window = _get_response(app, "/api/app/main-window")
         movies = _route_endpoint(app, "/api/app/movies", "GET")()
     work = json.loads(window.body)["work"]
     assert [row["path"] for row in work["replacement_problems"]] == [original]
@@ -936,3 +936,38 @@ def test_replacement_keeps_an_independent_title_destination_conflict_visible(win
     [movie] = json.loads(movies.body)["movies"]
     assert waiting["prefix"] == movie["prefix"] == title and movie["needs_you"]
     assert waiting["reason"] == "destination_conflict"
+
+
+def test_stalled_window_reports_delay_without_starting_another_read(window_config: MediaforceConfig) -> None:
+    from threading import Event
+
+    from mediaforce.web import app as web_app
+
+    app = create_app(window_config.paths.config_path)
+    read_window = _route_endpoint(app, "/api/app/main-window", "GET")
+    release, reading = Event(), Event()
+    original = web_app._list_library_detail_cards
+
+    def stalled(*args: Any, **kwargs: Any) -> Any:
+        reading.set()
+        if not release.wait(10):
+            raise TimeoutError
+        return original(*args, **kwargs)
+
+    async def check() -> None:
+        with patch.object(web_app, "_list_library_detail_cards", side_effect=stalled) as calculate:
+            try:
+                with patch("mediaforce.web.routes.app_window.MAIN_WINDOW_WAIT_SECONDS", 0.05):
+                    first = asyncio.create_task(read_window())
+                    assert await asyncio.to_thread(reading.wait, 5)
+                    for response in (await first, await read_window()):
+                        assert response.status_code == 503 and json.loads(response.body)["detail"]
+                    assert calculate.call_count == 1
+            finally:
+                release.set()
+            async with asyncio.timeout(5):
+                while (await read_window()).status_code == 503:
+                    await asyncio.sleep(0.01)
+            assert calculate.call_count == 2
+
+    asyncio.run(check())
