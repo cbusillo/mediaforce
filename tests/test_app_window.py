@@ -874,6 +874,9 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
     def read(page: str) -> dict[str, Any]:
         return json.loads(_route_endpoint(app, f"/api/app/{page}", "GET")().body)
 
+    async def read_window() -> dict[str, Any]:
+        return json.loads((await _route_endpoint(app, "/api/app/main-window", "GET")()).body)
+
     def shelf_states() -> list[str]:
         return [read("tv-shows")["shows"][0]["seasons"][0]["state"], read("movies")["movies"][0]["state"],
                 read("other")["items"][0]["state"]]
@@ -901,13 +904,13 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
                 make.reset_mock()
                 fail_samples(0)
                 assert shelf_states() == ["sample_waiting"] * len(scopes)
-                assert not read("main-window")["samples"]["waiting_on_you"]
+                assert not (await read_window())["samples"]["waiting_on_you"]
                 sweep()
                 assert {call.args[0]["prefix"] for call in make.call_args_list} == set(scopes)
                 for attempt in range(1, SAMPLE_REMAKE_LIMIT):
                     fail_samples(attempt)
                 assert shelf_states() == ["needs_help"] * len(scopes)
-                window = read("main-window")
+                window = (await read_window())
                 pending = [row["prefix"] for row in window["samples"]["waiting_on_you"]]
                 pending += [row["sample_season"] for row in window["work"]["kinds_needing_you"] if row.get("sample_season")]
                 assert sorted(pending) == sorted(scopes)
@@ -924,7 +927,7 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
                         db.execute(staged_artifacts.insert().values(library_item_id=file_id, staging_path=f"/published/{file_id}",
                                                                    promoted_at="2026-10-25T12:00:00+00:00", updated_at=NOW))
                 assert shelf_states() == ["finished"] * len(scopes)
-                assert not read("main-window")["samples"]["waiting_on_you"]
+                assert not (await read_window())["samples"]["waiting_on_you"]
 
     asyncio.run(check_sweep())
 
