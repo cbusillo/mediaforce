@@ -170,6 +170,8 @@ has to look up is a defect.
   facts: current file size, actual space saved, original-backup state, and the
   next safe destination.
 
+Use the title, cut or extra to name a movie file. Name an episode by its show, season and episode when the show is not already in view. The file page offers the original filename on request.
+
 ## Design evidence
 
 - Major user-surface changes begin with a short brief and a

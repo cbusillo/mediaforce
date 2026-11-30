@@ -360,17 +360,17 @@ extension Words {
     }
 
     static func event(_ event: MainWindowFacts.Event) -> String {
-        guard let season = event.season else { return "\(fileName(event.relPath)) \(eventKind(event.kind))" }
-        return "\(Words.season(season.show, season.season)) \(eventKind(event.kind))"
+        if let name = event.displayName { return "\(name) \(eventKind(event.kind))" }
+        if let show = event.season?.show, let episode = episodeCode(event.relPath) {
+            return "\(show) \(episode) \(eventKind(event.kind))"
+        }
+        let subject = event.season.map { season($0.show, $0.season) } ?? fileName(event.relPath)
+        return "\(subject) \(eventKind(event.kind))"
     }
 
     static func eventSentence(_ event: MainWindowFacts.Event) -> String {
         let saved = event.bytesSaved.map { " Saved \(size($0))." } ?? ""
-        if let show = event.season?.show, let episode = episodeCode(event.relPath) {
-            return "\(show) \(episode) \(eventKind(event.kind)).\(saved)"
-        }
-        let subject = event.season.map { Words.season($0.show, $0.season) } ?? fileName(event.relPath)
-        return "\(subject) \(eventKind(event.kind)).\(saved)"
+        return "\(self.event(event)).\(saved)"
     }
 
     static func moment(_ iso: String) -> String {
@@ -544,6 +544,7 @@ extension Words {
         if work.checksPaused { return checksPausedHeadline }
         return Attention.waitingOnYou(facts) > 0 ? waitingForYou : "Up to date"
     }
+    static let reviewFileNotice = "Review this file to choose what happens next."
     static let tryAgain = "Try Again"
     static let compareNoBackup = "No original backup is available to compare."
     static let compareUnanswered = "Mediaforce didn't answer, so the comparison can't play yet."
@@ -571,7 +572,7 @@ extension Words {
 
     static func compareFile(_ seasonPrefix: String, _ file: ItemFacts.File) -> String {
         let folders = seasonPrefix.split(separator: "/").dropFirst().joined(separator: ", ")
-        return file.episode == nil ? folders : "\(folders), \(fileName(file))"
+        return file.episode == nil ? fileName(file) : "\(folders), \(fileName(file))"
     }
 
     static func showBackups(_ backups: Int, _ bytes: Int64) -> String {
@@ -1333,7 +1334,7 @@ extension Words {
     }
 
     static func fileName(_ file: ItemFacts.File) -> String {
-        guard let episode = file.episode else { return file.name }
+        guard let episode = file.episode else { return file.displayName ?? file.name }
         if file.inShowPage, let season = file.season { return "Season \(season), Episode \(episode)" }
         return "Episode \(episode)"
     }

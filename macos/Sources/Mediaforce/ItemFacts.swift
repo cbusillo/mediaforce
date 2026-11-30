@@ -39,6 +39,7 @@ struct ItemFacts: Decodable, Sendable {
         let libraryItemId: Int
         let relPath: String
         let name: String
+        var displayName: String?
         let season: Int?
         let episode: Int?
         let stage: String
@@ -64,7 +65,7 @@ struct ItemFacts: Decodable, Sendable {
         var inShowPage = false
 
         private enum CodingKeys: String, CodingKey {
-            case libraryItemId, relPath, name, season, episode, stage, validation, waitReason, additionalWaitReasons, keptReason, heldReason
+            case libraryItemId, relPath, name, displayName, season, episode, stage, validation, waitReason, additionalWaitReasons, keptReason, heldReason
             case needsFileDecision, canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement, pictureCheck
         }
 

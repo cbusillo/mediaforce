@@ -230,12 +230,12 @@ extension NeedsYouItem {
             let open = NeedsYouAnswer(title: Words.showFile, action: .open(file.place))
             return NeedsYouItem(id: notice.id, title: file.show, bytes: details?.files.first?.bytes,
                                 picture: .posters([file.showPrefix]),
-                                asks: asks.isEmpty ? [NeedsYouAsk(line: Words.fileName(file.prefix), answers: [open])] : asks,
+                                asks: asks.isEmpty ? [NeedsYouAsk(line: notice.body, answers: [open])] : asks,
                                 opens: notice.opens)
         }
         if let title = facts.work.titlesNeedingYou.first(where: { notice.id == $0.noticeID }) {
             let choices = (title.fileChoices ?? []).map { path in
-                NeedsYouAnswer(title: Words.folderName(path), action: .open(.item(path)))
+                NeedsYouAnswer(title: title.fileChoiceNames?[path] ?? Words.folderName(path), action: .open(.item(path)))
             }
             let open = NeedsYouAnswer(title: Words.openItem, action: .open(.item(title.prefix)))
             let ask = NeedsYouAsk(line: choices.isEmpty ? notice.body : "Choose a file to review.",

@@ -45,7 +45,7 @@ struct ItemPage: View {
                 Text(Words.workDetail(action))
             }
             .confirmationDialog(
-                replacement.map { "Replace \($0.file.name)?" } ?? "",
+                replacement.map { "Replace \(Words.fileName($0.file))?" } ?? "",
                 isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
                 presenting: replacement
             ) { request in
@@ -148,7 +148,7 @@ struct ItemPage: View {
                                     .disabled(working)
                                     ForEach(facts.files.filter { $0.redoWait != nil }) { file in
                                         VStack(alignment: .leading) {
-                                            Text(file.name).bold()
+                                            Text(Words.fileName(file)).bold()
                                             Text(file.redoWait ?? "").foregroundStyle(.secondary)
                                             Button("Keep current episode") { Task { await keepCurrent(file) } }
                                                 .disabled(working)
@@ -179,6 +179,11 @@ struct ItemPage: View {
                                         Task { await act(action, file) }
                                     }
                                     .id(SampleFacts.Action.reviewFiles)
+                                }
+                                if let file {
+                                    DisclosureGroup("Original filename for \(Words.fileName(file))") {
+                                        Text(file.relPath).textSelection(.enabled)
+                                    }
                                 }
                                 if facts.leaveAsIs != nil || facts.sound != nil || facts.stillAiring != nil {
                                     ShowChoices(facts: facts, openShow: openItem) { change in Task { await save(change) } }

@@ -60,6 +60,20 @@ _EDITION_PATTERNS = (
 _TITLE_YEAR_SUFFIX = re.compile(r"\s*[([{](?:18|19|20)\d{2}[)\]}]\s*$")
 
 
+_RELEASE_TAG = re.compile(
+    r"(?<!\w)(?:\d{3,4}[pi]|[468]k|uhd|blu[- ]?ray|bdrip|web[- ]?(?:rip|dl)|remux|(?:lr|sbs|tb)[ -](?:180|360)|"
+    r"[hx] ?26[45]|hevc|avc|av1|truehd|e?ac3|dts|aac\d{0,2}|ddp?\d{1,2}|\d{1,2}bit)(?![a-z0-9])", re.IGNORECASE,
+)
+
+
+def readable_media_stem(stem: str) -> str:
+    words = stem.replace(".", " ").replace("_", " ")
+    title, *technical = _RELEASE_TAG.split(words, maxsplit=1)
+    if technical:
+        title = re.sub(r"\bPROPER[ ._-]*$", "", title, flags=re.IGNORECASE)
+    return " ".join(title.split()).rstrip(" -([")
+
+
 @dataclass(frozen=True, slots=True)
 class MovieMembership:
     rel_path: str
@@ -71,6 +85,22 @@ class MovieMembership:
     label: str
     edition_label: str | None = None
     extra_category: str | None = None
+
+    def display_name(self, stem: str) -> str:
+        if self.scope_mode == "single_file":
+            return stem or "Untitled video"
+        if self.extra_category or self.role == "uncertain":
+            base = _TITLE_YEAR_SUFFIX.sub("", self.title)
+            year = self.title[len(base):].strip(" ()[]{}")
+            prefix = re.escape(base) + (rf"(?:\s+{year})?" if year else "")
+            detail = re.sub(rf"^{prefix}(?=\W|$)", "", stem, flags=re.IGNORECASE).strip(" -")
+            if self.extra_category and detail.casefold().rstrip("s") == self.extra_category.casefold().rstrip("s"):
+                detail = ""
+            return ", ".join(part for part in (self.title, self.extra_category, detail) if part)
+        edition = self.edition_label or infer_edition_label(self.label.replace(".", " ").replace("_", " "))
+        if edition and edition.casefold() not in self.title.casefold():
+            return f"{self.title}, {edition}"
+        return self.title
 
     def to_payload(self) -> dict[str, Any]:
         return {

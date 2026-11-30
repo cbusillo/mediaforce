@@ -113,7 +113,7 @@ struct Attention: Equatable, Sendable {
         }
         let files = facts.work.filesNeedingYou.map { file in
             AttentionNotice(id: "file:\(file.prefix)", title: "\(file.show) needs you",
-                            body: Words.fileName(file.prefix), opens: file.place)
+                            body: Words.reviewFileNotice, opens: file.place)
         }
         let titles = facts.work.titlesNeedingYou.map { title in
             AttentionNotice(id: title.noticeID, title: "\(title.title) needs you",
@@ -133,7 +133,7 @@ struct Attention: Equatable, Sendable {
                             body: [failure.reason, retry].compactMap { $0 }.joined(separator: " "), opens: .kind("cartoon"))
         }
         let replacements = facts.work.replacementProblems.map { problem in
-            AttentionNotice(id: "replacement:\(problem.path):\(problem.state)", title: Words.folderName(problem.path),
+            AttentionNotice(id: "replacement:\(problem.path):\(problem.state)", title: problem.displayName ?? Words.folderName(problem.path),
                             body: Words.replacementProblem(problem.state), opens: .item(problem.path))
         }
         var notices = kinds + samples + seasons + files + titles + computers + originals + failures + replacements
