@@ -74,6 +74,19 @@ struct NeedsYouPage: View {
         guard !Task.isCancelled else { return }
         seasonFiles = files
         samples = read
+        while !Task.isCancelled {
+            let checking = files.filter { $0.value.files.contains(where: \.checkingPicture) }
+            guard !checking.isEmpty else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            for prefix in checking.keys {
+                let latest = try? await model.client.item(prefix)
+                guard !Task.isCancelled else { return }
+                if let latest {
+                    files[prefix] = latest
+                    seasonFiles[prefix] = latest
+                }
+            }
+        }
     }
 
     private func perform(_ answer: NeedsYouAnswer, for item: NeedsYouItem) {
@@ -220,6 +233,11 @@ extension NeedsYouItem {
                                                    answers: [NeedsYouAnswer(title: Words.reviewFileList, action: .originals(preview))])],
                                 stopsWork: true)
         }
+        if let problem = facts.work.replacementProblems.first(where: { notice.opens == .item($0.path) }) {
+            let answer = NeedsYouAnswer(title: Words.replacementAction(problem.state), action: .open(.item(problem.path)))
+            return NeedsYouItem(id: notice.id, title: notice.title, picture: .posters([MediaPoster.titlePrefix(problem.path)]),
+                                asks: [NeedsYouAsk(line: notice.body, answers: [answer])], opens: notice.opens)
+        }
         if notice.id == Attention.genreSoundID {
             return NeedsYouItem(id: notice.id, title: notice.title, picture: .symbol("waveform"),
                                 asks: [NeedsYouAsk(line: notice.body, answers: [
@@ -326,6 +344,11 @@ extension NeedsYouItem {
     /// One file's question, answered on the page where Mediaforce takes the answer for that file. A file the Director
     /// judges can be watched first, in the season's player beside the same answers.
     static func fileAsk(_ file: ItemFacts.File, season: String) -> NeedsYouAsk {
+        if file.leadsWithReplacement {
+            return NeedsYouAsk(line: "\(Words.fileName(file)): \(Words.waitingReason(file))",
+                               answers: [NeedsYouAnswer(title: Words.replacementAction(file.replacement),
+                                                        action: .open(.item(season, file: file.id)))])
+        }
         let watch = NeedsYouAnswer(title: Words.watchIt, action: .open(.item(season, file: file.id)))
         if let question = file.sizeQuestion {
             return NeedsYouAsk(line: Words.sizeQuestionAsk(file, question), look: watch, answers: [

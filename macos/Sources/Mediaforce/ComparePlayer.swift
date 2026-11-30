@@ -590,17 +590,41 @@ final class ComparePlayers {
         duration = 0
         videoSize = .zero
         let move = beginMove(blank: true)
-        main.replaceCurrentItem(with: nil)
-        original.replaceCurrentItem(with: nil)
-        readiness = []
-        for waiting in loading.values { waiting.resume(returning: false) }
-        loading = [:]
+        clearItems()
         if observer == nil {
             observer = main.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
                 MainActor.assumeIsolated { self?.tick(time) }
             }
         }
-        Task { await open(AVURLAsset(url: compressed), originalURL.map { AVURLAsset(url: $0) }, move) }
+        let asset = AVURLAsset(url: compressed)
+        let other = originalURL.map { AVURLAsset(url: $0) }
+        let deadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            // Even when another file has opened, release this attempt's pending asset reads.
+            asset.cancelLoading()
+            other?.cancelLoading()
+            guard let self, move == lastMove, preparing else { return }
+            lastMove = nextRequest()
+            failed = true
+            preparing = false
+            clearItems()
+        }
+        Task {
+            await open(asset, other, move)
+            if move == lastMove && preparing {
+                failed = true
+                preparing = false
+            }
+            deadline.cancel()
+        }
+    }
+
+    private func clearItems() {
+        main.replaceCurrentItem(with: nil)
+        original.replaceCurrentItem(with: nil)
+        readiness = []
+        for waiting in loading.values { waiting.resume(returning: false) }
+        loading = [:]
     }
 
     /// The episode's length comes from its playlist alone, and each side is asked for the opening moment before it
@@ -819,6 +843,8 @@ final class ComparePlayers {
     private func itemChanged(_ player: AVPlayer, status: AVPlayerItem.Status, size: CGSize) {
         if status != .unknown { loading.removeValue(forKey: ObjectIdentifier(player))?.resume(returning: status == .readyToPlay) }
         if status == .failed {
+            lastMove = nextRequest()
+            clearItems()
             failed = true
             preparing = false
         } else if status == .readyToPlay, player === main {

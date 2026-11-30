@@ -1340,6 +1340,8 @@ extension Words {
     }
 
     static func fileState(_ file: ItemFacts.File) -> String {
+        if file.pictureCheck?.state == "damaged" { return "Damaged original" }
+        if file.checkingPicture { return "Checking original" }
         if file.replacement == "searched" { return "Waiting for a new copy" }
         if file.replacement != nil { return waitingReason(file) }
         return switch file.stage {
@@ -1366,6 +1368,13 @@ extension Words {
 
     static func waitingReason(_ file: ItemFacts.File) -> String {
         if let replacement = file.replacement { return replacementProblem(replacement) }
+        if file.checkingPicture { return "Checking the original for damage." }
+        if let check = file.pictureCheck, check.state == "damaged" {
+            guard let end = check.stopsAt, let duration = check.duration else { return "The original file is damaged." }
+            let format = Duration.UnitsFormatStyle(allowedUnits: end < 60 ? [.minutes, .seconds] : [.hours, .minutes], width: .wide,
+                                                   fractionalPart: .hide(rounded: .down))
+            return "The original file is damaged. Its picture stops at \(Duration.seconds(end).formatted(format)) of \(Duration.seconds(duration).formatted(format))."
+        }
         var reasons: [String] = []
         if let question = file.sizeQuestion {
             reasons.append("To look right it needs \(size(question.smallestQualitySafeBytes)), more than its \(size(question.goalBytes)) goal.")
@@ -1376,9 +1385,15 @@ extension Words {
         return reasons.joined(separator: " ")
     }
 
+    static func replacementAction(_ state: String?) -> String {
+        ["deleted", "searched"].contains(state) ? "Search again" : "Replace…"
+    }
+
     static func replacementProblem(_ state: String) -> String {
         switch state {
+        case "searched": "Waiting for a new copy to arrive."
         case "returned_damaged": "The same damaged copy came back. Choose a different release in the service or try Replace again."
+        case "prepared": "The original is damaged. Choose Replace to finish replacing it."
         case "deleted": "The original was removed. Search again for a new copy."
         default: "The replacement was interrupted. Choose Replace to continue."
         }

@@ -7,6 +7,7 @@ player streams each file a few seconds at a time; see player_stream.
 
 import json
 import re
+from dataclasses import asdict
 from time import time
 from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
@@ -21,6 +22,7 @@ from mediaforce.core.db_tables import library_items, motion_keep_decisions, stag
 from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
+from mediaforce.library.picture_damage import current_picture_check
 from mediaforce.library.media_scopes import MediaScope, resolve_media_scope
 from mediaforce.library.replacement_state import replacement_requests, replacement_state
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
@@ -74,7 +76,8 @@ def item_payload(
                  if scope.kind in {"movie_title", "movie_file"} and load_calibration_state is not None else None)
         sources = {row.id: row for row in connection.execute(select(
             library_items.c.id, library_items.c.size_bytes, library_item_source_sql().label("fingerprint"),
-            library_items.c.discovered_at,
+            library_items.c.discovered_at, library_items.c.source_path, library_items.c.duration_seconds,
+            library_items.c.fingerprint.label("stat_fingerprint"),
         ).where(library_items.c.id.in_(ids)))}
         stages = {
             int(row["library_item_id"]): row
@@ -145,6 +148,9 @@ def item_payload(
         check_original = (wait_reason or {}).get("code") == NO_QUALITY_SAFE_CANDIDATE
         can_replace = (scope.domain in {"tv", "movie"} and can_compress and not stage
                        and check_original and not episode.get("additional_wait_reasons"))
+        source = sources[item.item_id]
+        picture = (current_picture_check(Path(source.source_path), source.duration_seconds or 0, source.stat_fingerprint, fingerprint)
+                   if can_replace and not replacement else None)
         files.append({
             "library_item_id": item.item_id,
             "rel_path": item.rel_path,
@@ -164,6 +170,7 @@ def item_payload(
             "bytes": sources[item.item_id].size_bytes,
             "replace_fingerprint": fingerprint if can_replace or replacement else None,
             "replacement": replacement,
+            "picture_check": asdict(picture) if picture else None,
             "original_bytes": int(stage.get("source_size_bytes") or 0) if replaced else None,
             "original_backup": replaced and bool(stage.get("archived_source_path")) and item.item_id not in removed,
             "held_copy": _held_copy_facts(config, stage),

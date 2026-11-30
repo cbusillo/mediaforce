@@ -50,6 +50,21 @@ final class ItemTests: XCTestCase {
         XCTAssertTrue(season.files[1].opensPlayerAutomatically)
     }
 
+    @MainActor
+    func testReturnedDamagedFileOpensReplacementFromNeedsYouWithoutPlayback() throws {
+        let season = try facts([file(13, stage: "needs_you", bytes: 500)])
+        var damaged = season.files[0]
+        damaged.replacement = "returned_damaged"
+        damaged.replaceFingerprint = "original"
+        XCTAssertFalse(damaged.canPlayOriginal)
+        let ask = NeedsYouItem.fileAsk(damaged, season: season.prefix)
+        XCTAssertNil(ask.look)
+        guard case .open(.item(season.prefix, file: damaged.id)) = ask.answers.first?.action else {
+            return XCTFail("Needs you should open the selected damaged file.")
+        }
+        XCTAssertEqual(ask.answers.first?.title, "Replace…")
+    }
+
     func testEachFileSaysWhyInPlainWords() throws {
         let season = try facts([
             file(3, stage: "kept_original", bytes: 500, kept: "put_back"),
