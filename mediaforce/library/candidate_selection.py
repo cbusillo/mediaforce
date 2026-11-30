@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
-from sqlalchemy import or_, outerjoin, select
+from sqlalchemy import outerjoin, select
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
@@ -22,7 +22,6 @@ from mediaforce.library.media_scopes import (
     normalize_scope_prefix,
     path_matches_scope,
     resolve_media_scopes,
-    scope_rel_path_filter,
 )
 from mediaforce.library.movie_workflow import classify_movie_path, movie_item_included
 from mediaforce.library.other_profiles import (
@@ -31,7 +30,7 @@ from mediaforce.library.other_profiles import (
     other_item_profile_blocker,
 )
 from mediaforce.library.planner import build_manifest_item
-from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, EncodeEligibility, derive_item_workflow_state
+from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, EncodeEligibility, derive_item_workflow_state, rows_for_scopes
 from mediaforce.tuning.stream_budget import (
     StreamBudgetLedger,
     StreamBudgetProjectionBlocker,
@@ -758,6 +757,7 @@ def workflow_eligibility(
                 or (decision.hold_reasons[0].detail if decision.hold_reasons else None)
             ),
             blocked=decision.profile_blocker is not None or decision.target_size_blocker is not None,
+            target_size_blocker=decision.target_size_blocker.code if decision.target_size_blocker else None,
         )
         for decision in decisions
     }
@@ -1011,11 +1011,8 @@ def _load_rows(
         .select_from(joined)
         .where(LIBRARY_ITEM_PRESENT)
     )
-    if scopes:
-        query = query.where(
-            or_(*(scope_rel_path_filter(library_items.c.rel_path, scope) for scope in scopes))
-        )
-    return [object_dict(row) for row in connection.execute(query).mappings().fetchall()]
+    rows = rows_for_scopes(connection, query, scopes) if scopes else connection.execute(query).mappings()
+    return [object_dict(row) for row in rows]
 
 
 def _hold_reasons(

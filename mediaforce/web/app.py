@@ -10,7 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from time import monotonic, time as wall_time
 from typing import Any, NamedTuple
@@ -74,7 +74,7 @@ from mediaforce.library.other_profiles import OTHER_FOLDER_SCOPE_MAX_ITEMS
 from mediaforce.library.planner import build_manifest_item
 from mediaforce.library.representatives import RepresentativeSelection, load_representative_selection, \
     public_representative_item
-from mediaforce.library.candidate_selection import CandidateDecision, encode_candidate_decisions, project_candidates, \
+from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, encode_candidate_decisions, project_candidates, \
     scope_lifecycle_payload_from_decisions, workflow_eligibility
 from mediaforce.library.motion_holds import queue_motion_holds
 from mediaforce.hosts.types import HostSetupResult
@@ -126,7 +126,7 @@ from mediaforce.library.metadata_sync import cached_poster, metadata_configurati
 from mediaforce.reviewing.clips import review_file_from_url
 from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, SamplePreparations, SampleStartWait, approve_sample, make_sample, sample_facts, \
     prepare_waiting_samples, samples_to_remake, start_compressing, with_first_sample_question
-from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, movies_payload, other_media_payload, tv_shows_payload
+from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, library_questions, movies_payload, other_media_payload, tv_shows_payload
 from mediaforce.web.runtime.release_work import ReleaseWorkSnapshot, release_work_payload
 from mediaforce.web.runtime.title_choice import set_title_choice
 from mediaforce.web.runtime.season_redo import cartoon_redo_approval, keep_unavailable_redo, stop_redo_season
@@ -695,6 +695,9 @@ def create_app(
     app.state.config = config
     app.state.evidence_runner = evidence_runner
     library_calculations = LibraryCalculations()
+    file_calculations = LibraryCalculations()
+    movie_calculations = LibraryCalculations()
+    other_calculations = LibraryCalculations()
 
     from mediaforce.ops.runtime_install import update_hold_reason
 
@@ -730,8 +733,11 @@ def create_app(
         with open_db(config.paths.db_path) as connection:
             return _load_scan_status(connection, config, prefix=None)
 
-    def _dashboard_movie_library_details_payload() -> dict[str, Any]:
-        with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
+    def _movie_library(
+            connection: DBClient, *, decisions: list[CandidateDecision] | None = None, motion: MotionHolds | None = None,
+    ) -> dict[str, Any]:
+        summary = decisions is not None
+        with movie_calculations.request(connection):
             movie_roots = {
                 root
                 for root, library_type in config.library_type_map.items()
@@ -744,7 +750,8 @@ def create_app(
                     include_details=True,
                     candidate_decisions=[],
                 )
-            decisions = project_candidates(connection, config, prefixes=sorted(movie_roots))
+            if decisions is None:
+                decisions = project_candidates(connection, config, prefixes=sorted(movie_roots))
             cards = _folder_cards_for_group(
                 config,
                 connection,
@@ -757,17 +764,25 @@ def create_app(
                 candidate_decisions=decisions,
                 include_lifecycle=False,
                 include_workflow_states=False,
+                window_summary=summary,
+                summary_review_badges=True,
             )
             return load_movie_library_payload(
                 connection,
                 config,
                 include_details=True,
                 metrics_by_prefix={card.prefix: asdict(card) for card in cards},
+                catalog_destinations=True,
+                include_estimates=not summary,
+                motion_holds=motion,
                 candidate_decisions=decisions,
             )
 
-    def _dashboard_other_library_details_payload() -> dict[str, Any]:
-        with open_db(config.paths.db_path) as connection:
+    def _other_library(
+            connection: DBClient, *, decisions: list[CandidateDecision] | None = None, motion: MotionHolds | None = None,
+    ) -> dict[str, Any]:
+        summary = decisions is not None
+        with other_calculations.request(connection):
             other_roots = {
                 root
                 for root, library_type in config.library_type_map.items()
@@ -780,22 +795,26 @@ def create_app(
                     include_details=True,
                     candidate_decisions=[],
                 )
-            structure = load_other_library_payload(
-                connection,
-                config,
-                include_details=False,
-            )
-            work_unit_prefixes = [
-                str(unit.get("prefix") or "")
-                for unit in structure["work_units"]
-                if str(unit.get("prefix") or "")
-                and int(unit.get("item_count") or 0) <= OTHER_FOLDER_SCOPE_MAX_ITEMS
-            ]
-            decisions = (
-                project_candidates(connection, config, prefixes=work_unit_prefixes)
-                if work_unit_prefixes
-                else []
-            )
+            if decisions is None:
+                structure = load_other_library_payload(
+                    connection,
+                    config,
+                    include_details=False,
+                )
+                work_unit_prefixes = [
+                    str(unit.get("prefix") or "")
+                    for unit in structure["work_units"]
+                    if str(unit.get("prefix") or "")
+                    and int(unit.get("item_count") or 0) <= OTHER_FOLDER_SCOPE_MAX_ITEMS
+                ]
+                work_unit_prefixes = [scope.prefix for scope in resolve_media_scopes(
+                    connection, work_unit_prefixes, library_types=config.library_type_map, omit_ambiguous=True,
+                )]
+                decisions = (
+                    project_candidates(connection, config, prefixes=work_unit_prefixes)
+                    if work_unit_prefixes
+                    else []
+                )
             cards = _folder_cards_for_group(
                 config,
                 connection,
@@ -810,14 +829,23 @@ def create_app(
                 restrict_to_candidate_items=True,
                 include_lifecycle=False,
                 include_workflow_states=False,
-            )
+            ) if not summary else []
             return load_other_library_payload(
                 connection,
                 config,
                 include_details=True,
                 metrics_by_prefix={card.prefix: asdict(card) for card in cards},
+                motion_holds=motion,
                 candidate_decisions=decisions,
             )
+
+    def _mac_movies() -> dict[str, Any]:
+        with open_db(config.paths.db_path) as connection, kind_snapshot(connection, config, _load_calibration_state):
+            return movies_payload(_movie_library(connection)["titles"])
+
+    def _mac_other() -> dict[str, Any]:
+        with open_db(config.paths.db_path) as connection:
+            return other_media_payload(_other_library(connection))
 
     def _dashboard_api_payload(preview_limit: int | None = None) -> dict[str, Any]:
         metric_support = _metric_support()
@@ -1219,6 +1247,15 @@ def create_app(
 
     from mediaforce.library.original_registration import list_original_previews
 
+    def _catalog_title_rows(connection: DBClient, decisions: list[CandidateDecision], motion: MotionHolds) -> list[dict[str, Any]]:
+        movies = _movie_library(connection, decisions=[d for d in decisions if d.media_domain == "movie"], motion=motion)
+        other = _other_library(connection, decisions=[d for d in decisions if d.media_domain == "other"], motion=motion)
+        return movies_payload(movies["titles"])["movies"] + other_media_payload(other)["items"]
+
+    def _remaking_samples(connection: DBClient, cards: list[dict[str, Any]]) -> list[str]:
+        return samples_to_remake(cards, lambda prefix: sample_failures_in_a_row(connection, prefix, limit=SAMPLE_REMAKE_LIMIT),
+                                 start_waits=sample_start_waits)
+
     def _main_window_payload() -> dict[str, Any]:
         observed_at = datetime.now(UTC)
         with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
@@ -1230,11 +1267,9 @@ def create_app(
                 production_roots=config.source_root_map.keys(),
                 library_types=config.library_type_map,
                 season_cards=cards,
+                library_questions=partial(library_questions, connection, config, file_calculations, partial(_catalog_title_rows, connection)),
                 file_sample_cards=lambda paths: library_file_sample_cards(connection, config, _page_state_sources(), paths),
-                remaking_samples=samples_to_remake(
-                    cards, lambda prefix: sample_failures_in_a_row(connection, prefix, limit=SAMPLE_REMAKE_LIMIT),
-                    start_waits=sample_start_waits,
-                ),
+                remaking_samples=_remaking_samples(connection, cards),
                 computers=_cached_computers(connection, config),
                 controller_storage=controller_storage_recovery_snapshot(config),
                 storage_admits_work=controller_storage_admission_issue(config, None) is None,
@@ -1266,11 +1301,9 @@ def create_app(
 
     def _tv_shows_payload() -> dict[str, Any]:
         with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
-            return tv_shows_payload(
-                connection,
-                library_types=config.library_type_map,
-                season_cards=[asdict(card) for card in _list_library_detail_cards(config, connection)],
-            )
+            cards = [asdict(card) for card in _list_library_detail_cards(config, connection)]
+            return tv_shows_payload(connection, library_types=config.library_type_map, season_cards=cards,
+                                    remaking_samples=_remaking_samples(connection, cards))
 
     register_dashboard_routes(
         app,
@@ -2397,8 +2430,8 @@ def create_app(
         activity_payload=_activity_payload,
         computers_payload=_computers_payload,
         tv_shows_payload=_tv_shows_payload,
-        movies_payload=lambda: movies_payload(_dashboard_movie_library_details_payload()["titles"]),
-        other_media_payload=lambda: other_media_payload(_dashboard_other_library_details_payload()),
+        movies_payload=_mac_movies,
+        other_media_payload=_mac_other,
         sample_payload=_app_sample_payload,
         approve_sample_action=lambda prefix, confirm, draft_hash, scope: approve_sample(
             prefix, confirm, draft_hash,
@@ -2704,6 +2737,7 @@ def _folder_cards_for_group(
         include_lifecycle: bool = True,
         include_workflow_states: bool = True,
         window_summary: bool = False,
+        summary_review_badges: bool = False,
 ) -> list[FolderCard]:
     needs_attention_badges: dict[str, dict[str, str | None]] | None = None
     calibration_job_badges: dict[str, dict[str, str | None]] | None = None
@@ -2713,13 +2747,16 @@ def _folder_cards_for_group(
         if needs_attention_badges is None:
             needs_attention_badges = _folder_needs_attention_badges(connection)
         if calibration_job_badges is None:
-            calibration_job_badges = _folder_calibration_job_badges(connection)
-        return _folder_review_badge(
+            calibration_job_badges = _folder_calibration_job_badges(connection, include_source=True)
+        badge = _folder_review_badge(
             config,
             prefix,
             needs_attention_badges=needs_attention_badges,
             calibration_job_badges=calibration_job_badges,
         )
+        if prefix in needs_attention_badges:
+            return badge
+        return {"source": "sample_review", **badge}
 
     cards = list_folder_cards(
         connection,
@@ -2736,8 +2773,11 @@ def _folder_cards_for_group(
         include_lifecycle=include_lifecycle,
         include_workflow_states=include_workflow_states,
         window_summary=window_summary,
+        summary_review_badges=summary_review_badges,
         approved_output_bytes=approved_output_sizes(config, _load_calibration_state),
     )
+    if not include_workflow_states and not include_lifecycle:
+        return cards
     return _attach_page_states(connection, config, _attach_media_scopes(connection, config, cards))
 
 
@@ -3050,7 +3090,7 @@ def _folder_needs_attention_badges(connection: DBClient) -> dict[str, dict[str, 
     return badges
 
 
-def _folder_calibration_job_badges(connection: DBClient) -> dict[str, dict[str, str | None]]:
+def _folder_calibration_job_badges(connection: DBClient, *, include_source: bool = False) -> dict[str, dict[str, str | None]]:
     rows = connection.execute(
         select(
             calibration_jobs_table.c.prefix,
@@ -3077,6 +3117,8 @@ def _folder_calibration_job_badges(connection: DBClient) -> dict[str, dict[str, 
             error=row["error"],
         )
         if badge is not None:
+            if include_source and row["status"] in {"queued", "running"}:
+                badge["source"] = "automatic_sample"
             badges[prefix] = badge
     return badges
 

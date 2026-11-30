@@ -195,6 +195,7 @@ def resolve_media_scopes(
         prefixes: list[str],
         *,
         library_types: Mapping[str, str] | None = None,
+        omit_ambiguous: bool = False,
 ) -> list[MediaScope]:
     normalized_prefixes = [normalize_scope_prefix(prefix) for prefix in prefixes]
     if not normalized_prefixes:
@@ -232,6 +233,8 @@ def resolve_media_scopes(
         exact_rows = exact_presence.get(prefix, [])
         active_exact_count = sum(exact_rows)
         active_descendant_match = prefix in active_descendant_prefixes
+        if omit_ambiguous and (active_exact_count > 1 or (active_exact_count and active_descendant_match)):
+            continue
         if active_exact_count > 1:
             raise MediaScopeConflict(
                 f"Media scope {prefix!r} is ambiguous because multiple active items share that path."
@@ -246,7 +249,7 @@ def resolve_media_scopes(
             match="exact_item" if exact_match else "descendants",
             library_types=library_types,
         )
-    return [scopes_by_prefix[prefix] for prefix in normalized_prefixes]
+    return [scopes_by_prefix[prefix] for prefix in normalized_prefixes if prefix in scopes_by_prefix]
 
 
 def scope_rel_path_filter(column: Any, scope: MediaScope | str) -> Any:

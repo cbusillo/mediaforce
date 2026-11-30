@@ -397,7 +397,7 @@ extension Words {
         try? Date(iso, strategy: .iso8601)
     }
 
-    private static func fileName(_ relPath: String) -> String {
+    static func fileName(_ relPath: String) -> String {
         URL(fileURLWithPath: relPath).deletingPathExtension().lastPathComponent
     }
 
@@ -830,6 +830,7 @@ extension Words {
         case "finished": "Finished"
         case "cannot_start": "Can't start"
         case "needs_file_choice": "Needs a file choice"
+        case "needs_motion_choice": "Needs a motion decision"
         case "motion_held": "Stays original"
         case "needs_attention": "Needs attention"
         case "compressing": "Compressing"
@@ -1835,6 +1836,7 @@ extension Words {
     static let chooseDetail = "Choose detail"
     static let chooseAnotherShow = "Choose another title"
     static let openSample = "Open sample"
+    static let showFile = "Show file"
     static let showSeason = "Show season"
     static let showComputer = "Show computer"
     static let reviewFileList = "Review file list"

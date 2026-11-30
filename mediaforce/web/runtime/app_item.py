@@ -136,8 +136,6 @@ def item_payload(
         held_reason = "motion_pattern" if item.motion_held else None
         movie = movie_decisions.get(item.item_id)
         if movie is not None:
-            if wait_reason == {"code": "settings_block"} and movie.target_size_blocker is not None:
-                wait_reason = {"code": movie.target_size_blocker.code}
             if episode.get("stage") == "held" and not movie.production_included:
                 held_reason = f"movie_{movie.media_role}" if can_compress else "browse_only"
         request = requests.get(item.item_id)
@@ -163,6 +161,7 @@ def item_payload(
             "validation": episode.get("validation"),
             "wait_reason": wait_reason,
             "additional_wait_reasons": episode.get("additional_wait_reasons", []),
+            "needs_file_decision": replacement != "searched" if replacement else bool(episode.get("owner_action")),
             "kept_reason": "title" if title_kept and item.state == "kept_original" else kept.get(item.item_id),
             "can_compress_as_is": not title_kept and item.item_id in motion_choices,
             "held_reason": held_reason,

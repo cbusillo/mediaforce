@@ -42,6 +42,7 @@ class FolderCard:
     review_badge_label: str | None = None
     review_badge_tone: str | None = None
     review_badge_detail: str | None = None
+    review_badge_source: str | None = None
     workflow_state: WorkflowPayload | None = None
     lifecycle: dict[str, object] | None = None
     media_scope: dict[str, object] | None = None
@@ -221,6 +222,7 @@ def list_folder_cards(
         include_lifecycle: bool = True,
         include_workflow_states: bool = True,
         window_summary: bool = False,
+        summary_review_badges: bool = False,
         approved_output_bytes: ApprovedOutputBytes = lambda _rel_path, _runtime, _size: None,
 ) -> list[FolderCard]:
     decisions = (
@@ -232,7 +234,8 @@ def list_folder_cards(
     )
     decisions_by_item = {decision.item_id: decision for decision in decisions}
     # Read once: the estimate, lifecycle and workflow state all leave out files held for their motion pattern.
-    motion_holds = queue_motion_holds(connection, decisions)
+    motion_holds = (NO_MOTION_HOLDS if window_summary and not include_workflow_states and not include_lifecycle
+                    else queue_motion_holds(connection, decisions))
     folder_history, codec_history = ({}, {}) if window_summary else _load_savings_history(
         connection,
         folder_group=folder_group,
@@ -368,7 +371,7 @@ def list_folder_cards(
         _apply_lifecycle(cards, decisions, motion_holds)
     if include_workflow_states:
         _apply_folder_workflow_states(connection, cards, decisions, motion_holds, config=config)
-    if not window_summary:
+    if not window_summary or summary_review_badges:
         _apply_folder_review_badges(cards, review_badge_for_prefix)
     return sorted(
         cards,
@@ -416,6 +419,7 @@ def _apply_folder_review_badges(cards: list[FolderCard], review_badge_for_prefix
         card.review_badge_label = badge["label"]
         card.review_badge_tone = badge["tone"]
         card.review_badge_detail = badge.get("detail")
+        card.review_badge_source = badge.get("source")
 
 
 def _apply_folder_workflow_states(

@@ -7,8 +7,7 @@ struct NeedsYouPage: View {
     let posters: PosterStore
     let model: MainWindowModel
     let open: (Place) -> Void
-    // Each waiting season's files, read from its page so its row can answer in place, and each waiting sample's season size.
-    @State private var seasonFiles: [String: ItemFacts] = [:]
+    @State private var itemDetails: [String: ItemFacts] = [:]
     @State private var samples: [String: SampleFacts] = [:]
     @State private var working: Set<String> = []
     @State private var reads = 0
@@ -16,7 +15,7 @@ struct NeedsYouPage: View {
     @State private var releasing: HeldFile?
 
     var body: some View {
-        let items = NeedsYouItem.items(facts, kinds: model.kinds, files: seasonFiles, samples: samples)
+        let items = NeedsYouItem.items(facts, kinds: model.kinds, files: itemDetails, samples: samples)
         PageFrame(title: Words.needsYou, subtitle: Words.needsYouCount(items.count)) {
             if items.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -59,20 +58,24 @@ struct NeedsYouPage: View {
     // Read again when what waits changes or another file finishes somewhere.
     private var readKey: [String] {
         facts.work.seasonsNeedingYou.map { "\($0.prefix):\($0.state ?? ""):\($0.action ?? "")" }
-            + NeedsYouItem.sampleReads(facts) + ["\(facts.lastChange?.id ?? 0)", "\(reads)"]
+            + facts.work.filesNeedingYou.map(\.prefix) + NeedsYouItem.sampleReads(facts) + ["\(facts.lastChange?.id ?? 0)", "\(reads)"]
     }
 
     private func readDetails() async {
         var files: [String: ItemFacts] = [:]
-        for season in facts.work.seasonsNeedingYou {
-            files[season.prefix] = try? await model.client.item(season.prefix)
+        let prefixes = facts.work.seasonsNeedingYou.map(\.prefix) + facts.work.filesNeedingYou.map(\.showPrefix)
+        for prefix in Set(prefixes).sorted() {
+            guard !Task.isCancelled else { return }
+            files[prefix] = try? await model.client.item(prefix)
+            guard !Task.isCancelled else { return }
+            itemDetails[prefix] = files[prefix]
         }
         var read: [String: SampleFacts] = [:]
         for prefix in NeedsYouItem.sampleReads(facts) {
             read[prefix] = try? await model.client.sample(prefix)
         }
         guard !Task.isCancelled else { return }
-        seasonFiles = files
+        itemDetails = files
         samples = read
         while !Task.isCancelled {
             let checking = files.filter { $0.value.files.contains(where: \.checkingPicture) }
@@ -83,7 +86,7 @@ struct NeedsYouPage: View {
                 guard !Task.isCancelled else { return }
                 if let latest {
                     files[prefix] = latest
-                    seasonFiles[prefix] = latest
+                    itemDetails[prefix] = latest
                 }
             }
         }
@@ -221,6 +224,25 @@ extension NeedsYouItem {
         if let season = facts.work.seasonsNeedingYou.first(where: { notice.opens == .item($0.prefix) }) {
             return seasonItem(notice, season, files: files[season.prefix])
         }
+        if let file = facts.work.filesNeedingYou.first(where: { notice.opens == $0.place }) {
+            let details = files[file.showPrefix]?.selectingFile(at: file.prefix)
+            let asks = fileAsks(details)
+            let open = NeedsYouAnswer(title: Words.showFile, action: .open(file.place))
+            return NeedsYouItem(id: notice.id, title: file.show, bytes: details?.files.first?.bytes,
+                                picture: .posters([file.showPrefix]),
+                                asks: asks.isEmpty ? [NeedsYouAsk(line: Words.fileName(file.prefix), answers: [open])] : asks,
+                                opens: notice.opens)
+        }
+        if let title = facts.work.titlesNeedingYou.first(where: { notice.id == $0.noticeID }) {
+            let choices = (title.fileChoices ?? []).map { path in
+                NeedsYouAnswer(title: Words.folderName(path), action: .open(.item(path)))
+            }
+            let open = NeedsYouAnswer(title: Words.openItem, action: .open(.item(title.prefix)))
+            let ask = NeedsYouAsk(line: choices.isEmpty ? notice.body : "Choose a file to review.",
+                                  answers: choices.isEmpty ? [open] : choices)
+            return NeedsYouItem(id: notice.id, title: title.title, bytes: title.bytes,
+                                picture: .posters([title.prefix]), asks: [ask], opens: notice.opens)
+        }
         if let computer = facts.computers.first(where: { notice.id.hasPrefix("computer:\($0.key):") }) {
             return NeedsYouItem(id: notice.id, title: computer.name ?? computer.key, picture: .symbol(Words.computerSymbol(computer)),
                                 asks: [NeedsYouAsk(line: Words.computerAsk(computer),
@@ -325,13 +347,7 @@ extension NeedsYouItem {
 
     private static func seasonItem(_ notice: AttentionNotice, _ season: TVShowsFacts.Season, files: ItemFacts?) -> NeedsYouItem {
         let waiting = files?.waiting ?? []
-        var asks = waiting.map { fileAsk($0, season: season.prefix) }
-        if let files, files.motionFiles.contains(where: \.needsMotionChoice) {
-            asks.insert(NeedsYouAsk(line: files.motionQuestion, answers: [
-                NeedsYouAnswer(title: Words.compressAsIs, action: .motion(files, compress: true)),
-                NeedsYouAnswer(title: Words.keepTheOriginal, action: .motion(files, compress: false)),
-            ]), at: 0)
-        }
+        var asks = fileAsks(files)
         if asks.isEmpty {
             asks = [NeedsYouAsk(line: Words.sampleFailure(season.failure) ?? Words.tvSeasonState(season),
                            answers: [NeedsYouAnswer(title: Words.showSeason, action: .open(.item(season.prefix)))])]
@@ -341,33 +357,50 @@ extension NeedsYouItem {
                             picture: .posters([MediaPoster.titlePrefix(season.prefix)]), asks: asks, opens: .item(season.prefix))
     }
 
+    private static func fileAsks(_ files: ItemFacts?) -> [NeedsYouAsk] {
+        guard let files else { return [] }
+        var asks = files.waiting.filter { $0.needsFileDecision != false }.map { fileAsk($0, season: files.prefix) }
+        if files.motionFiles.contains(where: \.needsMotionChoice) {
+            asks.insert(NeedsYouAsk(line: files.motionQuestion, answers: [
+                NeedsYouAnswer(title: Words.compressAsIs, action: .motion(files, compress: true)),
+                NeedsYouAnswer(title: Words.keepTheOriginal, action: .motion(files, compress: false)),
+            ]), at: 0)
+        }
+        return asks
+    }
+
     /// One file's question, answered on the page where Mediaforce takes the answer for that file. A file the Director
     /// judges can be watched first, in the season's player beside the same answers.
     static func fileAsk(_ file: ItemFacts.File, season: String) -> NeedsYouAsk {
-        if file.leadsWithReplacement {
-            return NeedsYouAsk(line: "\(Words.fileName(file)): \(Words.waitingReason(file))",
-                               answers: [NeedsYouAnswer(title: Words.replacementAction(file.replacement),
-                                                        action: .open(.item(season, file: file.id)))])
+        let place = Place.item(season, file: file.id)
+        let watch = NeedsYouAnswer(title: Words.watchIt, action: .open(place))
+        var answers: [NeedsYouAnswer] = []
+        var line = "\(Words.fileName(file)): \(Words.waitingReason(file))"
+        var look: NeedsYouAnswer?
+        if file.replaceFingerprint != nil && !file.checkingPicture {
+            answers.append(NeedsYouAnswer(title: Words.replacementAction(file.replacement), action: .open(place)))
         }
-        let watch = NeedsYouAnswer(title: Words.watchIt, action: .open(.item(season, file: file.id)))
         if let question = file.sizeQuestion {
-            return NeedsYouAsk(line: Words.sizeQuestionAsk(file, question), look: watch, answers: [
+            line = Words.sizeQuestionAsk(file, question)
+            look = watch
+            answers += [
                 NeedsYouAnswer(title: Words.keepTheOriginal, action: .file(.keepOriginal, prefix: season, file: file)),
                 NeedsYouAnswer(title: Words.allowLarger(question), action: .file(.allowLarger, prefix: season, file: file)),
-            ])
-        }
-        if file.validation == "size_held" {
-            return NeedsYouAsk(line: Words.sizeHeldAsk(file), look: watch, answers: [
+            ]
+        } else if file.validation == "size_held" {
+            line = Words.sizeHeldAsk(file)
+            look = watch
+            answers += [
                 NeedsYouAnswer(title: Words.keepThisCopy, action: .file(.keepThisCopy, prefix: season, file: file)),
                 NeedsYouAnswer(title: Words.makeItAgain, action: .file(.makeAgain, prefix: season, file: file)),
-            ])
+            ]
         }
         if file.heldForUnconfirmedStop {
-            return NeedsYouAsk(line: Words.heldFileAsk(file),
-                               answers: [NeedsYouAnswer(title: Words.tryHeldFileAgain, action: .file(.releaseHold, prefix: season, file: file))])
+            line = answers.isEmpty ? Words.heldFileAsk(file) : "\(line) \(Words.heldFileAsk(file))"
+            answers.append(NeedsYouAnswer(title: Words.tryHeldFileAgain, action: .file(.releaseHold, prefix: season, file: file)))
         }
-        return NeedsYouAsk(line: "\(Words.fileName(file)): \(Words.fileState(file)).",
-                           answers: [NeedsYouAnswer(title: Words.showSeason, action: .open(.item(season)))])
+        if answers.isEmpty { answers.append(NeedsYouAnswer(title: Words.showFile, action: .open(place))) }
+        return NeedsYouAsk(line: line, look: look, answers: answers)
     }
 }
 

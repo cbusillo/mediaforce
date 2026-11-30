@@ -1,5 +1,6 @@
 import json
 from collections import Counter
+from itertools import batched
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple
 
@@ -15,7 +16,7 @@ from mediaforce.encoding.encode_queue import DISPLAY_ENCODE_JOB_KINDS, encode_ru
 from mediaforce.encoding.plain_failure import no_reachable_quality_setting, plain_failure_summary
 from mediaforce.library.replacement_state import replaced_sources
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND
-from mediaforce.library.item_presence import library_item_is_missing
+from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT, library_item_is_missing
 from mediaforce.library.motion_keep_state import kept_original_clause
 from mediaforce.library.media_scopes import MediaScope, MediaScopeConflict, media_scope_from_prefix, normalize_scope_prefix, \
     path_matches_scope, resolve_media_scope, resolve_media_scopes, scope_prefix_overlap_filter, scope_rel_path_filter, scopes_overlap
@@ -97,6 +98,7 @@ class EncodeEligibility:
     motion_held: bool = False
     # Kept original by the owner's choice for its motion pattern.
     kept_original: bool = False
+    target_size_blocker: str | None = None
 
 
 class ScopeJobLane(NamedTuple):
@@ -135,6 +137,10 @@ class ItemWorkflowState:
     blocker: str | None = None
     motion_held: bool = False
     publish_stopped: bool = False
+    target_size_blocker: str | None = None
+
+    def needs_motion_choice(self, as_is: frozenset[int]) -> bool:
+        return self.motion_held and self.item_id in as_is
 
     def to_payload(self) -> WorkflowPayload:
         return {
@@ -166,6 +172,9 @@ class FolderWorkflowState:
     # The encode run whose state set the lane, when a job did.
     source_job_id: str | None = None
     needs_owner: bool = False
+
+    def needs_motion_choice(self, as_is: frozenset[int]) -> bool:
+        return any(item.needs_motion_choice(as_is) for item in self.items)
 
     def to_payload(self) -> WorkflowPayload:
         return {
@@ -275,6 +284,7 @@ def derive_item_workflow_state(
         encode_blocked: bool = False,
         motion_held: bool = False,
         kept_original: bool = False,
+        target_size_blocker: str | None = None,
 ) -> ItemWorkflowState:
     status = str(row["status"] or "idle")
     # A remake that already removed its finished copy waits to be queued, not on that copy's old check.
@@ -345,6 +355,7 @@ def derive_item_workflow_state(
         has_staged_output=has_staged_output,
         blocker=blocker,
         motion_held=held_for_motion,
+        target_size_blocker=target_size_blocker,
         publish_stopped=(
             has_staged_output and status in {"encoded", "validated"} and state not in SETTLED_ITEM_STATES
             and stopped_publish_state(row.get("validation_json")) is not None
@@ -368,7 +379,21 @@ def _derive_item_workflow_state(
         encode_blocked=eligibility.blocked,
         motion_held=eligibility.motion_held,
         kept_original=eligibility.kept_original,
+        target_size_blocker=eligibility.target_size_blocker,
     )
+
+
+def unfinished_file_states(
+        connection: DBClient, item_ids: Iterable[int], eligibility: Mapping[int, EncodeEligibility],
+) -> list[ItemWorkflowState]:
+    items = []
+    for batch in batched(item_ids, PREFIX_QUERY_BATCH_SIZE):
+        query = _item_rows_query().where(LIBRARY_ITEM_PRESENT, library_items.c.id.in_(batch))
+        for row in connection.execute(query).mappings():
+            item = _derive_item_workflow_state(row, eligibility)
+            if item.state != "complete":
+                items.append(item)
+    return items
 
 
 def _item_rows_query() -> Select[Any]:
@@ -401,18 +426,18 @@ def _load_item_rows(connection: DBClient, scope: MediaScope) -> list[DBRow]:
 
 
 def _load_item_rows_for_scopes(connection: DBClient, scopes: list[MediaScope]) -> list[DBRow]:
+    return rows_for_scopes(connection, _item_rows_query(), scopes)
+
+
+def rows_for_scopes(connection: DBClient, query: Select[Any], scopes: list[MediaScope]) -> list[DBRow]:
     if len(scopes) <= PREFIX_QUERY_BATCH_SIZE:
-        query = _item_rows_query().where(
-            or_(*(scope_rel_path_filter(library_items.c.rel_path, scope) for scope in scopes))
-        )
-        return list(connection.execute(query).mappings().fetchall())
-    # SQLite tests every row against every range in a long OR, so many scopes read their library roots
-    # once and keep the rows a scope holds.
-    query = _item_rows_query().where(
-        or_(*(scope_rel_path_filter(library_items.c.rel_path, root) for root in sorted({scope.root for scope in scopes})))
-    )
-    in_scopes = _rel_path_in_scopes(scopes)
-    return [row for row in connection.execute(query).mappings() if in_scopes(str(row["rel_path"]))]
+        query = query.where(or_(*(scope_rel_path_filter(library_items.c.rel_path, scope) for scope in scopes)))
+        return list(connection.execute(query).mappings())
+    roots = sorted({scope.root for scope in scopes})
+    if len(roots) <= PREFIX_QUERY_BATCH_SIZE:
+        query = query.where(or_(*(scope_rel_path_filter(library_items.c.rel_path, root) for root in roots)))
+    matches = _rel_path_in_scopes(scopes)
+    return [row for row in connection.execute(query).mappings() if matches(str(row["rel_path"]))]
 
 
 def _rel_path_in_scopes(scopes: list[MediaScope]) -> Callable[[str], bool]:

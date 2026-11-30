@@ -11,9 +11,10 @@ struct MoviesFacts: Decodable, Sendable {
         let bytes: Int64
         let estimatedSavedBytes: Int64?
         let state: String
+        var needsYou: Bool? = nil
         var id: String { prefix }
 
-        var stateGroup: LibraryStateGroup { LibraryStateGroup(movieState: state) }
+        var stateGroup: LibraryStateGroup { LibraryStateGroup(movieState: state, needsYou: needsYou) }
         var stateRank: Int { stateGroup.rawValue }
         var estimatedSavedSortBytes: Int64 { estimatedSavedBytes ?? -1 }
 
@@ -25,9 +26,12 @@ struct MoviesFacts: Decodable, Sendable {
 
 extension LibraryStateGroup {
     // Groups the server's movie state codes the way the web library groups movies.
-    init(movieState code: String) {
+    init(movieState code: String, needsYou: Bool? = nil) {
+        if needsYou ?? ["cannot_start", "needs_file_choice", "needs_attention"].contains(code) {
+            self = .needsYou
+            return
+        }
         switch code {
-        case "cannot_start", "needs_file_choice", "needs_attention": self = .needsYou
         case "compressing": self = .inProgress
         case "ready": self = .readyToCompress
         default: self = .noActiveWork
