@@ -53,6 +53,7 @@ struct ItemFacts: Decodable, Sendable {
         let originalBytes: Int64?
         var replaceFingerprint: String?
         var replacement: String?
+        var pictureCheck: PictureCheck?
         var redoWait: String?
         let originalBackup: Bool
         let heldCopy: HeldCopy?
@@ -62,7 +63,7 @@ struct ItemFacts: Decodable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case libraryItemId, relPath, name, season, episode, stage, validation, waitReason, additionalWaitReasons, keptReason, heldReason
-            case canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement
+            case canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement, pictureCheck
         }
 
         /// What the player shows: a held copy against the file as it is, a compressed file against its backup, or the
@@ -73,7 +74,9 @@ struct ItemFacts: Decodable, Sendable {
             return (.original, nil)
         }
 
-        var canPlayOriginal: Bool { replacement == nil || replacement == "returned_damaged" }
+        var checkingPicture: Bool { pictureCheck?.state == "checking" }
+        var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" }
+        var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil }
 
         var opensPlayerAutomatically: Bool { waitReason?.code != "no_quality_safe_candidate" || playerSides.comparedWith != nil }
 
@@ -85,6 +88,12 @@ struct ItemFacts: Decodable, Sendable {
         var heldForUnconfirmedStop: Bool { unconfirmedStop != nil }
         var needsMotionChoice: Bool { heldReason == "motion_pattern" && keptReason == nil && canCompressAsIs == true }
         var needsYou: Bool { stage == "needs_you" || !(additionalWaitReasons ?? []).isEmpty }
+    }
+
+    struct PictureCheck: Decodable, Sendable, Equatable {
+        let state: String
+        let stopsAt: Double?
+        let duration: Double?
     }
 
     /// Why a file waits on the Director, as a code with any values its words need.
@@ -139,6 +148,7 @@ struct ItemFacts: Decodable, Sendable {
 
     func selectedFile(_ id: File.ID?) -> File? {
         files.first { $0.id == id }
+            ?? files.first { $0.needsYou && $0.leadsWithReplacement }
             ?? files.first { $0.needsYou }
             ?? files.first { $0.originalBackup }
             ?? files.first { $0.compressed }

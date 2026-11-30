@@ -99,9 +99,9 @@ through Apple's `security` tool. Settings only learns whether a key is set and
 accepted. `MEDIAFORCE_PLEX_TOKEN` and `MEDIAFORCE_TMDB_TOKEN` in the
 environment or `.env` still work until a key is entered in Settings.
 
-Set the Sonarr address and key for episodes, or Radarr for movies. On a file
-marked **Check the original**, **Replace** asks for confirmation. Mediaforce
-checks the original, then asks the service to remove the file and search for
+Set the Sonarr address and key for episodes, or Radarr for movies. When an eligible original fails its picture quality check, Mediaforce checks the file for damage in the background.
+A damaged file shows **Replace** in place of its player. Needs you opens that file.
+**Replace** asks for confirmation. Mediaforce verifies the original, then asks the service to remove the file and search for
 another copy. If the search fails after removal, **Search again** resumes it.
 A library scan picks up the new copy. If the same damaged download returns,
 the file asks for a different release. A search can be requested again while the file is missing.

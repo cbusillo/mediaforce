@@ -5,6 +5,33 @@ import XCTest
 
 @MainActor
 final class ComparePlayerTests: XCTestCase {
+    func testAPlaylistThatNeverAnswersStopsPreparing() async throws {
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(socket, 0)
+        defer { close(socket) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(address.sin_len)
+        try withUnsafeMutablePointer(to: &address) { pointer in
+            try pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                guard Darwin.bind(socket, $0, length) == 0, listen(socket, 1) == 0,
+                      getsockname(socket, $0, &length) == 0 else { throw POSIXError(.EADDRNOTAVAIL) }
+            }
+        }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(UInt16(bigEndian: address.sin_port))/silent.m3u8"))
+        let players = ComparePlayers()
+        players.load(compressed: url, original: nil)
+        let limit = ContinuousClock.now + .seconds(9)
+        while players.preparing && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(players.preparing)
+        XCTAssertTrue(players.failed)
+        players.retry()
+        XCTAssertTrue(players.preparing)
+        XCTAssertFalse(players.failed)
+    }
+
     func testScrollingEitherPictureReachesThePageWithoutSeeking() async throws {
         let url = try await clip()
         defer { try? FileManager.default.removeItem(at: url) }
