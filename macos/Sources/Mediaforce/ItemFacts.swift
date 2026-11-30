@@ -45,6 +45,7 @@ struct ItemFacts: Decodable, Sendable {
         let validation: String?
         let waitReason: WaitReason?
         let additionalWaitReasons: [WaitReason]?
+        var needsFileDecision: Bool?
         let keptReason: String?
         let heldReason: String?
         var canCompressAsIs: Bool?
@@ -64,7 +65,7 @@ struct ItemFacts: Decodable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case libraryItemId, relPath, name, season, episode, stage, validation, waitReason, additionalWaitReasons, keptReason, heldReason
-            case canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement, pictureCheck
+            case needsFileDecision, canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement, pictureCheck
         }
 
         /// What the player shows: a held copy against the file as it is, a compressed file against its backup, or the
@@ -167,6 +168,13 @@ struct ItemFacts: Decodable, Sendable {
         }
         return line
     }
+    func selectingFile(at path: String) -> Self? {
+        guard let file = files.first(where: { $0.relPath == path }) else { return nil }
+        var page = self
+        page.files = [file]
+        return page
+    }
+
     var waiting: [File] { files.filter(\.needsYou) }
     var compressedCount: Int { files.filter(\.compressed).count }
     var keptCount: Int { files.filter { $0.stage == "kept_original" || ($0.stage == "held" && $0.heldReason != "motion_pattern") }.count }

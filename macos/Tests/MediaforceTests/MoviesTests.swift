@@ -25,11 +25,11 @@ final class MoviesTests: XCTestCase {
         {"movies": [{"prefix": "movies/Heat (1995)", "title": "Heat (1995)", "library": "Movies", "file_count": 2,
                      "bytes": 9000000000, "estimated_saved_bytes": 6000000000, "state": "ready"},
                     {"prefix": "movies/Up (2009)", "title": "Up (2009)", "library": null, "file_count": 1,
-                     "bytes": 500, "estimated_saved_bytes": null, "state": "no_work"}]}
+                     "bytes": 500, "estimated_saved_bytes": null, "state": "needs_motion_choice", "needs_you": true}]}
         """)
         XCTAssertEqual(decoded.map(\.id), ["movies/Heat (1995)", "movies/Up (2009)"])
         XCTAssertEqual(decoded.map(\.estimatedSavedBytes), [6_000_000_000, nil])
-        XCTAssertEqual(decoded.map(\.stateGroup), [.readyToCompress, .noActiveWork])
+        XCTAssertEqual(decoded.map(\.stateGroup), [.readyToCompress, .needsYou])
         XCTAssertTrue(decoded[0].matches("heat"))
         XCTAssertFalse(decoded[0].matches("alien"))
     }

@@ -1,19 +1,29 @@
+import asyncio
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from unittest.mock import patch
+
 import pytest
 from sqlalchemy import select, update
+from test_movie_workflow import _mixed_cadence_summary
+from mediaforce.encoding.cadence import reclassify_cadence_summary
+from test_web_route_security import _json_request, _route_endpoint
 
+from mediaforce.core.config import MediaforceConfig, load_config
+from mediaforce.web.app import create_app
 from mediaforce.core.db import DBClient, open_db
 from mediaforce.core.db_tables import evidence_queue_state, encode_jobs, item_events, library_item_evidence_state, library_items, \
     motion_keep_decisions, staged_artifacts
 from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, save_queue_state
 from mediaforce.library.background_work import background_work_is_paused, set_background_work_paused
+from mediaforce.library.evidence_hosts import ControllerDigestWindow
 from mediaforce.library.evidence_queue import evidence_queue_summary
+from mediaforce.library.replacement_state import record_replacement
 from mediaforce.web.runtime import host_status
 from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, samples_to_remake
 from mediaforce.web.runtime.app_window import app_window_payload, tv_shows_payload
@@ -764,3 +774,165 @@ def test_storage_wait_preserves_a_separate_computer_recovery_action(connection: 
     [computer] = _payload(connection, computers=[row])["computers"]
     assert computer["state"] == "recovery_required"
     assert computer["attention_reason"] == row["recovery"]["reason"]
+
+
+@pytest.fixture
+def window_config(tmp_path: Path) -> MediaforceConfig:
+    config_path = tmp_path / "config" / "defaults.toml"
+    config_path.parent.mkdir()
+    config_path.write_bytes(Path(__file__).with_name("fixtures").joinpath("defaults.toml").read_bytes())
+    return load_config(config_path)
+
+
+def _size_question_job(db: DBClient, path: str, file_id: int, manifest: Path) -> None:
+    _encode_job(db, path, status="needs_attention")
+    manifest.write_text(json.dumps({"items": [{"library_item_id": file_id, "rel_path": path}]}), encoding="utf-8")
+    db.execute(encode_jobs.update().values(manifest_path=str(manifest), progress_json=json.dumps({"failure_analysis": {
+        "kind": "quality_floor_size_conflict", "retry_strategy": "needs_operator_approval",
+        "target_size_bytes": 1200, "proposed_target_size_bytes": 1800, "item_rel_path": path,
+    }})))
+
+
+@pytest.mark.parametrize("root", ["movies", "other"])
+def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settled(
+        tmp_path: Path, window_config: MediaforceConfig, root: str,
+) -> None:
+    config = window_config
+    path = f"{root}/Concert/feature.mkv"
+    with open_db(config.paths.db_path) as db:
+        file_id = _item(db, path)
+        _item(db, "other/Ambiguous.mkv")
+        _item(db, "other/Ambiguous.mkv/part.mkv")
+        _replaced(db, f"{root}/Concert/bonus.mkv", saved=500, at=NOW)
+        _size_question_job(db, path, file_id, tmp_path / "run.json")
+    app = create_app(config.paths.config_path)
+    window = _route_endpoint(app, "/api/app/main-window", "GET")
+    assert [file["prefix"] for file in json.loads(window().body)["work"].get("files_needing_you", [])] == [path]
+
+    detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(path)
+    question = json.loads(detail.body)["files"][0]["size_question"]
+    decide = _route_endpoint(app, "/api/encode-queue/size-decision", "POST")
+    answer = asyncio.run(decide(_json_request({"job_id": question["job_id"], "allow": False})))
+    assert json.loads(answer.body)["ok"]
+    assert not json.loads(window().body)["work"]["files_needing_you"]
+
+    with open_db(config.paths.db_path) as db:
+        db.execute(encode_jobs.update().values(status="needs_attention", progress_json=json.dumps({
+            "failure_analysis": {"kind": "no_quality_safe_candidate", "item_rel_path": path},
+        })))
+    assert [row["prefix"] for row in json.loads(window().body)["work"]["files_needing_you"]] == [path]
+    with open_db(config.paths.db_path) as db:
+        record_replacement(db, file_id, {"fingerprint": f"fp-{path}"}, "prepared")
+    work = json.loads(window().body)["work"]
+    assert [problem["path"] for problem in work["replacement_problems"]] == [path]
+    assert not work["files_needing_you"]
+
+
+def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_config: MediaforceConfig) -> None:
+    movie = "movies/Concert/feature.mkv"
+    with open_db(window_config.paths.db_path) as db:
+        file_id = _item(db, movie, status="encoded")
+        db.execute(staged_artifacts.insert().values(library_item_id=file_id, staging_path="/staging/feature.mkv",
+                                                     encode_origin="queue", updated_at=NOW))
+        _item(db, "other/Clips/clip.mkv")
+    app = create_app(window_config.paths.config_path)
+    with patch("mediaforce.web.runtime.episode_progress.controller_work_schedule", return_value=ControllerDigestWindow(admitted=False)), \
+            patch("mediaforce.web.runtime.episode_progress.controller_storage_admission_issue", return_value="storage offline"):
+        detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(movie)
+        file = json.loads(detail.body)["files"][0]
+        assert file["stage"] == "waiting" and file["additional_wait_reasons"] and not file["needs_file_decision"]
+        other = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")("other/Clips")
+        [clip] = json.loads(other.body)["files"]
+        assert clip["wait_reason"] == {"code": "settings_block"} and not clip["needs_file_decision"]
+        window = _route_endpoint(app, "/api/app/main-window", "GET")()
+        assert not json.loads(window.body)["work"]["files_needing_you"]
+
+
+def test_real_window_includes_decisions_from_each_library(window_config: MediaforceConfig) -> None:
+    tv = "tv/Series/Season 1"
+    choice = "movies/Concert"
+    motion_title = "movies/Unclear Motion"
+    quiet_title = "movies/Mixed Motion"
+    other_motion = "other/Unclear Motion"
+    other = "other/Festival"
+    budget = "movies/Small Budget"
+    concert = "movies/Long Feature"
+
+    window_config.paths.runtime_settings_path.parent.mkdir(parents=True, exist_ok=True)
+    window_config.paths.runtime_settings_path.write_text(json.dumps({"media": {"libraries": [
+        {"key": key, "type": kind, "path": str(window_config.paths.project_root / key), "availability": "production"}
+        for key, kind in LIBRARY_TYPES.items()
+    ]}}))
+    with open_db(window_config.paths.db_path) as db:
+        _item(db, f"{tv}/Series.S01E01.mkv", status="encoded")
+        _item(db, f"{choice}/Extras/Bonus.mkv")
+        other_file = _item(db, f"{other}/Set.mkv", status="encoded")
+        db.execute(library_items.update().where(library_items.c.id == other_file).values(duration_seconds=240, width=1920, height=1080))
+        budget_id = _item(db, f"{budget}/Feature.mkv", size=360_000_000)
+        db.execute(library_items.update().where(library_items.c.id == budget_id).values(duration_seconds=5520))
+        concert_file = f"{concert}/Feature.mkv"
+        concert_id = _item(db, concert_file, size=4_000_000_000)
+        _size_question_job(db, concert_file, concert_id, window_config.paths.project_root / "concert.json")
+        for title in (motion_title, quiet_title, other_motion):
+            file_id = _item(db, f"{title}/Feature.mkv", size=4_000_000_000)
+            summary = _mixed_cadence_summary()
+            if title != quiet_title:
+                summary["analysis"].update(progressive_frames=450, undetermined_frames=153, tff_frames=0)
+            db.execute(library_items.update().where(library_items.c.id == file_id).values(
+                cadence_summary_json=json.dumps(reclassify_cadence_summary(summary)), duration_seconds=7200, width=1920, height=1080,
+            ))
+
+    app = create_app(window_config.paths.config_path)
+
+    def read(page: str) -> dict[str, Any]:
+        return json.loads(_route_endpoint(app, f"/api/app/{page}", "GET")().body)
+
+    work = read("main-window")["work"]
+    tv_rows = [season for show in read("tv-shows")["shows"] for season in show["seasons"] if season["needs_you"]]
+    movies = {row["prefix"]: row for row in read("movies")["movies"]}
+    others = read("other")["items"]
+    assert [row["prefix"] for row in tv_rows] == [tv]
+    assert movies[choice]["state"] == "needs_file_choice"
+    assert movies[choice]["file_choices"] == [f"{choice}/Extras/Bonus.mkv"]
+    assert movies[budget]["state"] == "cannot_start"
+    budget_file = json.loads(
+        _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(budget).body
+    )["files"][0]
+    assert budget_file["wait_reason"]["code"] == "target_lower_bound_exceeds_source_relative_cap"
+    assert movies[concert]["needs_you"]
+    assert movies[motion_title]["state"] == "needs_motion_choice"
+    assert movies[quiet_title]["state"] == "motion_held"
+    assert next(row["state"] for row in others if row["prefix"] == other_motion) == "needs_motion_choice"
+    library_waits = {row["prefix"] for row in [*tv_rows, *movies.values(), *others] if row["needs_you"]}
+    assert library_waits == {tv, choice, motion_title, other_motion, other, budget, concert}
+    counted = [row["prefix"] for row in work["seasons_needing_you"] + work["titles_needing_you"]]
+    counted.extend(row["show_prefix"] for row in work["files_needing_you"])
+    assert sorted(counted) == sorted(library_waits)
+
+    keep = _route_endpoint(app, "/api/folders/{prefix:path}/keep-title", "POST")
+    assert json.loads(asyncio.run(keep(choice, _json_request({"keep": True}))).body)["ok"]
+    kept_window = read("main-window")["work"]
+    assert choice not in {row["prefix"] for row in kept_window["titles_needing_you"]}
+    assert motion_title in {row["show_prefix"] for row in kept_window["files_needing_you"]}
+    assert json.loads(asyncio.run(keep(choice, _json_request({"keep": False}))).body)["ok"]
+    assert choice in {row["prefix"] for row in read("main-window")["work"]["titles_needing_you"]}
+
+
+def test_replacement_keeps_an_independent_title_destination_conflict_visible(window_config: MediaforceConfig) -> None:
+    title = "movies/Two Cuts"
+    original = f"{title}/Film.mp4"
+    with open_db(window_config.paths.db_path) as db:
+        file_id = _item(db, original, status="encoded")
+        _item(db, f"{title}/Film.mkv", status="promoted")
+        db.execute(staged_artifacts.insert().values(library_item_id=file_id, staging_path="/staging/Film.mkv", updated_at=NOW))
+        record_replacement(db, file_id, {"fingerprint": f"fp-{original}"}, "prepared")
+    app = create_app(window_config.paths.config_path)
+    with patch("mediaforce.library.movie_library.probe_media_path", side_effect=AssertionError("probed shared media")):
+        window = _route_endpoint(app, "/api/app/main-window", "GET")()
+        movies = _route_endpoint(app, "/api/app/movies", "GET")()
+    work = json.loads(window.body)["work"]
+    assert [row["path"] for row in work["replacement_problems"]] == [original]
+    [waiting] = work["titles_needing_you"]
+    [movie] = json.loads(movies.body)["movies"]
+    assert waiting["prefix"] == movie["prefix"] == title and movie["needs_you"]
+    assert waiting["reason"] == "destination_conflict"
