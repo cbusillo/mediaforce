@@ -60,6 +60,7 @@ has to look up is a defect.
   Majority states should use quiet text-and-dot treatment; reserve tinted pills,
   fills, and strong color for selection, recommendation, risk, blockers, and
   exceptional readiness.
+- Build mixed-library counts and descriptions from the same items the screen displays. Use each item’s library type for its label, and exercise the view with a TV season, a movie, and a VR or 3D title when applicable.
 - Share the shell and state-summary implementation. Keep media-specific row
   cells, policy controls, file membership, and selected-detail content
   specialized.

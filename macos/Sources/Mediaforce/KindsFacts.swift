@@ -4,7 +4,7 @@ import Foundation
 /// and codes; the app words them.
 struct KindsFacts: Decodable, Sendable, Equatable {
     let kinds: [Kind]
-    let leftOut: [LeftOutSeason]
+    let leftOut: [UnmeasuredItem]
     // The library's tallest picture; 0 when every original keeps its height, so there is no 4K choice to make.
     var tallestPicture: Int? = nil
 
@@ -127,11 +127,15 @@ struct KindsFacts: Decodable, Sendable, Equatable {
         }
     }
 
-    struct LeftOutSeason: Decodable, Sendable, Equatable {
-        let season: String
-        // "unmeasured" until its originals are measured.
-        let kind: String
+    struct UnmeasuredItem: Decodable, Sendable, Equatable {
+        let prefix: String
+        let mediaType: String?
         let waitingBytes: Int64
+
+        private enum CodingKeys: String, CodingKey {
+            case prefix = "season"
+            case mediaType, waitingBytes
+        }
     }
 }
 

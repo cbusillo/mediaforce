@@ -783,7 +783,8 @@ def kinds_payload(
             "sample_status": object_dict(contents.samples.get(kind)).get("status") or "not_started",
             "needs_you": approvals[kind] is None and any(show["sample_season"] for show in shows[kind].values()),
         } for kind in APPROVABLE_KINDS],
-        "left_out": [{"season": row["season"], "kind": row["kind"], "waiting_bytes": int(row["waiting_bytes"])}
+        "left_out": [{"season": row["season"], "media_type": library_types[row["season"].partition("/")[0]],
+                      "kind": row["kind"], "waiting_bytes": int(row["waiting_bytes"])}
                      for row in report["seasons"] if row["kind"] in LEFT_OUT_KINDS],
         "unmeasured_seasons": int(object_dict(totals.get("unmeasured")).get("seasons") or 0),
         "folder_approved_seasons": int(object_dict(totals.get("folder_approved")).get("seasons") or 0),

@@ -5,23 +5,44 @@ import SwiftUI
 /// leads with its sizes and what it can save.
 struct MediaPage: View {
     let model: MainWindowModel
-    // Only these seasons, one row each, when the page opens from the seasons no kind of content covers.
-    var onlySeasons: [KindsFacts.LeftOutSeason]?
+    enum Scope {
+        case library(MediaKind), unmeasured([KindsFacts.UnmeasuredItem])
+
+        var kind: MediaKind {
+            if case .library(let kind) = self { return kind }
+            return .everything
+        }
+
+        var title: String {
+            switch self {
+            case .library(let kind): kind == .everything ? Words.library : Words.mediaKind(kind)
+            case .unmeasured: Words.notMeasuredTitle
+            }
+        }
+
+        func rows(in library: [MediaRow]) -> [MediaRow] {
+            switch self {
+            case .library(let kind): kind.rows(in: library)
+            case .unmeasured(let items): MediaRow.unmeasured(items, library: library)
+            }
+        }
+    }
+
+    var scope = Scope.library(.everything)
     var showEverything: () -> Void = {}
     @AppStorage("mediaPageView") private var view = MediaView.table
     @State private var search = ""
     @State private var listing = MediaListing()
-    var kind = MediaKind.everything
     @State var stateGroup: LibraryStateGroup?
     let openItem: (String) -> Void
 
     var body: some View {
-        let rows = listing.hasLoaded ? listed(listing.rows) : []
+        let rows = scope.rows(in: listing.rows)
         let visible = visibleRows(rows)
-        PageFrame(title: onlySeasons == nil ? (kind == .everything ? Words.library : Words.mediaKind(kind)) : Words.seasonsWithoutKindTitle,
-                  subtitle: listing.hasLoaded ? Words.shown(visible.count, of: rows.count, onlySeasons == nil ? "item" : "season") : "",
+        PageFrame(title: scope.title,
+                  subtitle: listing.hasLoaded || !rows.isEmpty ? Words.shown(visible.count, of: rows.count, "item") : "",
                   scrolls: view != .table) {
-            if onlySeasons == nil, kind != .everything, let facts = model.facts {
+            if case .library(let kind) = scope, kind != .everything, let facts = model.facts {
                 StorageBar(facts: facts, kind: kind, listing: listing)
             }
             if rows.contains(where: { $0.state == .cannotCompressYet }) {
@@ -49,7 +70,7 @@ struct MediaPage: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            if onlySeasons != nil {
+            if case .unmeasured = scope {
                 Button(Words.showEverything, action: showEverything).buttonStyle(QuietLinkStyle()).font(.callout)
             }
             if listing.truncated {
@@ -68,11 +89,7 @@ struct MediaPage: View {
                 MediaTable(rows: visible, posters: model.posters, open: openItem)
             }
         }
-        .task { await listing.watch(model.client, kind: kind) }
-    }
-
-    private func listed(_ loaded: [MediaRow]) -> [MediaRow] {
-        kind.rows(in: onlySeasons.map { MediaRow.seasons($0, shows: loaded) } ?? loaded)
+        .task(id: scope.kind) { await listing.watch(model.client, kind: scope.kind) }
     }
 
     private func visibleRows(_ rows: [MediaRow]) -> [MediaRow] {
@@ -89,10 +106,10 @@ enum MediaKind: String, CaseIterable, Identifiable, Sendable {
     case everything, tv, movies, other
     var id: String { rawValue }
 
-    init(libraryType: String?) {
+    init(libraryType: String) {
         switch libraryType {
         case "movie": self = .movies
-        case nil, "tv": self = .tv
+        case "tv": self = .tv
         default: self = .other
         }
     }
@@ -227,17 +244,21 @@ struct MediaRow: Identifiable, Sendable {
     var estimateKnown: Bool { saved != nil }
     var stateRank: Int { state.rawValue }
 
-    /// One row per season, named with its show, in the show's state, biggest first.
-    static func seasons(_ seasons: [KindsFacts.LeftOutSeason], shows: [MediaRow]) -> [MediaRow] {
-        let byShow = Dictionary(shows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return seasons.map { season in
-            let parts = season.season.split(separator: "/").map(String.init)
-            let show = byShow[parts.prefix(2).joined(separator: "/")]
-            return MediaRow(id: season.season, name: "\(show?.name ?? parts.dropLast().last ?? ""), \(parts.last ?? "")",
-                            kind: .tv, detail: Words.leftOutReason, bytes: season.waitingBytes, saved: nil,
-                            state: show?.state ?? .readyToCompress, posterPrefix: parts.prefix(2).joined(separator: "/"))
+    static func unmeasured(_ items: [KindsFacts.UnmeasuredItem], library: [MediaRow]) -> [MediaRow] {
+        let titles = Dictionary(library.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return items.map { item in
+            let prefix = item.prefix
+            let titlePrefix = MediaPoster.titlePrefix(prefix)
+            let title = titles[prefix] ?? titles[titlePrefix]
+            // Older servers returned only the look's scope: a title folder or a season inside one.
+            let kind = item.mediaType.map(MediaKind.init(libraryType:)) ?? title?.kind ?? (prefix == titlePrefix ? .movies : .tv)
+            let isSeason = kind == .tv && prefix != titlePrefix
+            let name = title?.name ?? Words.lastFolder(isSeason ? titlePrefix : prefix)
+            return MediaRow(id: prefix, name: isSeason ? "\(name), \(Words.lastFolder(prefix))" : name,
+                            kind: kind, detail: Words.leftOutReason, bytes: item.waitingBytes, saved: nil,
+                            state: title?.state ?? .readyToCompress, posterPrefix: isSeason ? titlePrefix : nil)
         }
-        .sorted { $0.bytes > $1.bytes }
+        .sorted { $0.bytes == $1.bytes ? $0.id < $1.id : $0.bytes > $1.bytes }
     }
 
     struct Loaded: Sendable {

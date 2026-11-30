@@ -37,12 +37,12 @@ def run_command(command: list[str], *, cwd: Path | None = None, include_stderr: 
         detail = result.stderr or result.stdout
         print(detail[-2000:], file=sys.stderr)
         if Path(command[0]).name == "brew":
-            raise ToolUpdateError(homebrew_failure(command[1:], detail))
+            raise homebrew_failure(command[1:], detail)
         raise ToolUpdateError(f"{Path(command[0]).name} could not finish preparing the media tools.")
     return (result.stdout + (result.stderr if include_stderr else "")).strip()
 
 
-def homebrew_failure(arguments: list[str], detail: str) -> str:
+def homebrew_failure(arguments: list[str], detail: str) -> ToolUpdateError:
     action = arguments[0]
     formulae = ", ".join(argument for argument in arguments[1:] if not argument.startswith("-"))
     step = {
@@ -54,9 +54,11 @@ def homebrew_failure(arguments: list[str], detail: str) -> str:
         "install": f"install {formulae}",
     }.get(action, f"finish the {action} step")
     reason = f"Homebrew could not {step}."
-    if "Command Line Tools (CLT) does not support macOS" in detail:
-        reason += " Update the Command Line Tools for this version of macOS in Software Update, then choose Retry connection."
-    return reason
+    advice = (" Open Software Update on this computer and update the Command Line Tools."
+              if "Command Line Tools (CLT) does not support macOS" in detail else "")
+    if action == "info":
+        return ToolUpdateError(f"Mediaforce couldn’t check for tool updates.{advice}", detail=reason)
+    return ToolUpdateError(reason + advice)
 
 
 def install_mac(
@@ -91,7 +93,7 @@ def install_mac(
         if available.keys() != formulae.keys():
             raise ValueError
     except (ValueError, KeyError, TypeError) as error:
-        raise ToolUpdateError("Homebrew could not report the versions of the requested media tools.") from error
+        raise homebrew_failure(["info", *formulae], "") from error
     for formula, version in available.items():
         if version != formulae[formula]:
             name = "ffmpeg" if formula == "ffmpeg-full" else formula
@@ -358,7 +360,9 @@ def update(target: dict[str, str], sources: dict[str, dict[str, str]], quality: 
                 shutil.rmtree(prefix)
 
 
-def report_update_error(message: str) -> int:
+def report_update_error(message: str | ToolUpdateError) -> int:
+    if isinstance(message, ToolUpdateError) and message.detail:
+        print(f"{ToolUpdateError.detail_prefix}{message.detail}")
     print(f"{ToolUpdateError.prefix}{message}")
     return 65
 
@@ -370,7 +374,7 @@ if __name__ == "__main__":
     except BlockingIOError:
         sys.exit(75)
     except ToolUpdateError as failure:
-        sys.exit(report_update_error(str(failure)))
+        sys.exit(report_update_error(failure))
     except OSError as failure:
         if failure.errno == errno.ENOSPC:
             sys.exit(report_update_error("This computer ran out of space while preparing the new tools."))
