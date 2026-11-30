@@ -62,23 +62,29 @@ final class SpaceSavedTests: XCTestCase {
         XCTAssertNil(history.finish(remaining: nil, at: now))
     }
 
-    func testSeasonsWithBackupsBecomeOneTilePerShow() throws {
+    func testBackupsGroupTVSeasonsAndKeepMovieAndOtherTitlesDistinct() throws {
         let completed = try JSONDecoder.mediaforce.decode(SpaceSavedFacts.Completed.self, from: Data("""
         {"folders": [
-          {"prefix": "tv/Futurama/Season 3", "title": "Futurama · Season 3", "subtitle": "Futurama",
+          {"prefix": "tv/Futurama/Season 3", "title": "Futurama · Season 3", "subtitle": "Futurama", "scope_label": "Season",
            "archived_backup_count": 15, "archived_backup_size_bytes": 6000, "total_bytes_saved": 4000},
-          {"prefix": "tv/House/Season 3", "title": "House · Season 3", "subtitle": "House",
+          {"prefix": "tv/House/Season 3", "title": "House · Season 3", "subtitle": "House", "scope_label": "Season",
            "archived_backup_count": 1, "archived_backup_size_bytes": 300, "total_bytes_saved": 100},
-          {"prefix": "tv/Futurama/Season 2", "title": "Futurama · Season 2", "subtitle": "Futurama",
+          {"prefix": "tv/Futurama/Season 2", "title": "Futurama · Season 2", "subtitle": "Futurama", "scope_label": "Season",
            "archived_backup_count": 19, "archived_backup_size_bytes": 7000, "total_bytes_saved": 5000},
-          {"prefix": "tv/Lost/Season 1", "title": "Lost · Season 1", "subtitle": "Lost",
-           "archived_backup_count": 0, "archived_backup_size_bytes": 0, "total_bytes_saved": 9000}],
+          {"prefix": "tv/Lost/Season 1", "title": "Lost · Season 1", "subtitle": "Lost", "scope_label": "Season",
+           "archived_backup_count": 0, "archived_backup_size_bytes": 0, "total_bytes_saved": 9000},
+          {"prefix": "cinema/The Martian", "title": "The Martian", "subtitle": "Movies", "scope_label": "Title",
+           "archived_backup_count": 1, "archived_backup_size_bytes": 500},
+          {"prefix": "home/Trips/Winter", "title": "Winter", "subtitle": "Trips", "scope_label": "Folder",
+           "archived_backup_count": 2, "archived_backup_size_bytes": 700}],
          "completed_count": 4,
          "archive_cleanup": {"archive_root": "/x", "file_count": 35, "total_size_bytes": 13300, "has_cleanup": true}}
         """.utf8))
         let shows = SpaceSavedFacts.shows(completed.folders)
-        XCTAssertEqual(shows.map(\.prefix), ["tv/Futurama", "tv/House"])
-        XCTAssertEqual(shows.first?.seasonPrefixes, ["tv/Futurama/Season 3", "tv/Futurama/Season 2"])
+        XCTAssertEqual(shows.map(\.prefix), ["tv/Futurama", "tv/House", "cinema/The Martian", "home/Trips/Winter"])
+        XCTAssertEqual(shows.map(\.name), ["Futurama", "House", "The Martian", "Winter"])
+        XCTAssertEqual(shows.map(\.backupCount), [34, 1, 1, 2])
+        XCTAssertEqual(shows.first?.prefixes, ["tv/Futurama/Season 3", "tv/Futurama/Season 2"])
         XCTAssertEqual(shows.first?.backupBytes, 13000)
     }
 

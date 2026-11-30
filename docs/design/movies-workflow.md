@@ -42,6 +42,8 @@ second encode path.
   falls outside title-wide compression, and when its size limits conflict.
   An approved title shows a paused or busy queue and, during a retry wait,
   the reason its last attempt could not start.
+- A movie can supply the first sample for its kind. Failed samples follow the same retry rules as TV samples. Movies use the default sound setting.
+- Space saved lists a movie by title and counts its original backups. Settings scales its size goal by runtime.
 - Movie scopes reuse the existing folder APIs, calibration, manifests, queue,
   validation, promotion, and recovery machinery.
 - The route selects movie or TV presentation from `media_scope.domain`.

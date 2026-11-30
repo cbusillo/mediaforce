@@ -66,7 +66,7 @@ from mediaforce.tuning.calibration_jobs import list_queue_summary, load_job, \
     load_latest_failed_target_size_sample_job, sample_failures_in_a_row, save_job, update_job_telemetry
 from mediaforce.tuning.compression_intent import CompressionIntentV1
 from mediaforce.tuning.target_size_search import TargetSizeSearchError
-from mediaforce.web.app import _build_multimodal_review_pack, _build_seed_policy_payload, _maybe_seed_baseline_policy, _build_tuning_runtime_toolbelt, _folder_display_policy, _request_triggers_periodic_cleanup, _run_periodic_cleanup, _multimodal_review_pack_public_view, _operator_requested_experiment, _planned_audio_review_context, _review_pack_dir, _upsert_override
+from mediaforce.web.app import _build_multimodal_review_pack, _maybe_seed_baseline_policy, _build_tuning_runtime_toolbelt, _folder_display_policy, _request_triggers_periodic_cleanup, _run_periodic_cleanup, _multimodal_review_pack_public_view, _operator_requested_experiment, _planned_audio_review_context, _review_pack_dir, _upsert_override
 from mediaforce.web.runtime.archive_cleanup import BackupDeletion, archive_cleanup_summary, clear_archive_cleanup_action
 from mediaforce.web.runtime.calibration_runtime import CalibrationRunDeps, calibration_completion_status, \
     run_calibration_job
@@ -88,6 +88,7 @@ from mediaforce.web.runtime.folder_ai_tuning import (
     folder_ai_tune_preview_action,
 )
 from mediaforce.web.runtime.folder_tuning_advice import (
+    build_seed_policy_payload,
     audio_tradeoff_hint,
     operator_request_from_intent,
     operator_request_signature,
@@ -6245,7 +6246,8 @@ class TuningRuntimeTests(unittest.TestCase):
         note_parser.assert_not_called()
 
     def test_build_seed_policy_payload_carries_requested_experiment(self) -> None:
-        payload = _build_seed_policy_payload(
+        payload = build_seed_policy_payload(
+            library_type="tv",
             prefix="tv/House/Season 2",
             user_note="Can we try to target 85 VMAF instead? Will that help?",
             base_policy={"video": {"target_vmaf": 90.0, "min_target_vmaf": 88.0}},
@@ -6270,7 +6272,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 "audio_codecs": {"eac3:6": 24},
                 "seasons": ["Season 2"],
             },
-            metric_support={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
+            metric_support_payload={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
         )
 
         request = payload["requested_experiment"]
@@ -6288,7 +6290,8 @@ class TuningRuntimeTests(unittest.TestCase):
             "policy": {"video": {"target_vmaf": 97.0, "max_encoded_percent": 14}},
         }
 
-        payload = _build_seed_policy_payload(
+        payload = build_seed_policy_payload(
+            library_type="tv",
             prefix="tv/Sanctuary",
             user_note="What can we do about the failure?",
             base_policy={"video": {"target_vmaf": 95.0, "max_encoded_percent": 30}},
@@ -6313,14 +6316,15 @@ class TuningRuntimeTests(unittest.TestCase):
                 "audio_codecs": {"aac:2": 13},
                 "seasons": ["Season 1"],
             },
-            metric_support={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
+            metric_support_payload={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
             latest_failed_sample_job=failed_job,
         )
 
         self.assertEqual(payload["latest_failed_sample_job"], failed_job)
 
     def test_build_seed_policy_payload_marks_repeated_operator_confirmation(self) -> None:
-        payload = _build_seed_policy_payload(
+        payload = build_seed_policy_payload(
+            library_type="tv",
             prefix="tv/House/Season 5",
             user_note="I really want 200MB and VMAF of around 85.",
             base_policy={"video": {"target_vmaf": 94.5, "min_target_vmaf": 93.0, "max_encoded_percent": 75}},
@@ -6346,7 +6350,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 "audio_codecs": {"eac3:6": 24},
                 "seasons": ["Season 5"],
             },
-            metric_support={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
+            metric_support_payload={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
             recent_sessions_payload=[
                 {
                     "note": "Try to hit around 200MB an episode. VMAF of around 85.",
@@ -6391,7 +6395,8 @@ class TuningRuntimeTests(unittest.TestCase):
         assert current_request is not None
 
         with patch("mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse", return_value=None):
-            payload = _build_seed_policy_payload(
+            payload = build_seed_policy_payload(
+                library_type="tv",
                 prefix="tv/House/Season 5",
                 user_note="I really want 200MB and VMAF of around 85.",
                 base_policy={"video": {"target_vmaf": 94.5, "min_target_vmaf": 93.0, "max_encoded_percent": 75}},
@@ -6404,7 +6409,7 @@ class TuningRuntimeTests(unittest.TestCase):
                     "audio_codecs": {"eac3:6": 24},
                     "seasons": ["Season 5"],
                 },
-                metric_support={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
+                metric_support_payload={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
                 recent_sessions_payload=[
                     {
                         "note": "Try to hit around 200MB an episode. VMAF of around 85.",
@@ -6797,6 +6802,7 @@ class TuningRuntimeTests(unittest.TestCase):
             self.assertIsNotNone(artifact)
             context = retrieve_learning_context(
                 connection,
+                library_types=self.config.library_type_map,
                 prefix="tv/suits/season-8",
                 sample_item=sample_item,
                 note="Need slightly smaller output.",
@@ -6834,6 +6840,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
             context = retrieve_learning_context(
                 connection,
+                library_types=self.config.library_type_map,
                 prefix="tv/House/Season 2",
                 sample_item=sample_item,
                 note="Need a smaller approved draft.",
@@ -6897,6 +6904,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
             context = retrieve_learning_context(
                 connection,
+                library_types=self.config.library_type_map,
                 prefix="tv/House/Season 3",
                 sample_item={
                     "rel_path": "tv/House/Season 3/Episode.mkv",
@@ -7056,6 +7064,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
             context = retrieve_learning_context(
                 connection,
+                library_types=self.config.library_type_map,
                 prefix="tv/Suits/Season 5",
                 sample_item={
                     "rel_path": "tv/Suits/Season 5/Episode.mkv",
@@ -7073,7 +7082,7 @@ class TuningRuntimeTests(unittest.TestCase):
         with open_db(self.config.paths.db_path) as connection:
             session_s1 = record_tuning_session(
                 connection,
-                prefix="tv/Suits/Season 1",
+                prefix="Broadcast/Suits/Season 1",
                 note="Season 1 note",
                 response={"summary": "Season 1", "confidence": "high", "raw": "{}"},
                 applied_policy={"video": {"target_xpsnr": 35.0}},
@@ -7082,7 +7091,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
             session_s3 = record_tuning_session(
                 connection,
-                prefix="tv/Suits/Season 3",
+                prefix="Broadcast/Suits/Season 3",
                 note="Season 3 note",
                 response={"summary": "Season 3", "confidence": "high", "raw": "{}"},
                 applied_policy={"video": {"target_xpsnr": 35.0}},
@@ -7091,7 +7100,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
             session_s2 = record_tuning_session(
                 connection,
-                prefix="tv/Suits/Season 2",
+                prefix="Broadcast/Suits/Season 2",
                 note="Season 2 note",
                 response={"summary": "Season 2", "confidence": "high", "raw": "{}"},
                 applied_policy={"video": {"target_xpsnr": 35.0}},
@@ -7100,7 +7109,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
             session_s4 = record_tuning_session(
                 connection,
-                prefix="tv/Suits/Season 4",
+                prefix="Broadcast/Suits/Season 4",
                 note="Season 4 note",
                 response={"summary": "Season 4", "confidence": "high", "raw": "{}"},
                 applied_policy={"video": {"target_xpsnr": 35.0}},
@@ -7109,7 +7118,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
             session_house = record_tuning_session(
                 connection,
-                prefix="tv/House/Season 1",
+                prefix="Broadcast/House/Season 1",
                 note="House note",
                 response={"summary": "House", "confidence": "high", "raw": "{}"},
                 applied_policy={"video": {"target_xpsnr": 35.0}},
@@ -7120,7 +7129,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 learning_artifacts.insert().values(
                     artifact_id="artifact-s1",
                     session_id=session_s1,
-                    prefix="tv/Suits/Season 1",
+                    prefix="Broadcast/Suits/Season 1",
                     title="Season 1 approval",
                     artifact_path=str(self.root / "learned-memory" / "season-1.md"),
                     summary="Season 1 accepted",
@@ -7133,7 +7142,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 learning_artifacts.insert().values(
                     artifact_id="artifact-s3",
                     session_id=session_s3,
-                    prefix="tv/Suits/Season 3",
+                    prefix="Broadcast/Suits/Season 3",
                     title="Season 3 approval",
                     artifact_path=str(self.root / "learned-memory" / "season-3.md"),
                     summary="Season 3 accepted",
@@ -7146,7 +7155,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 learning_artifacts.insert().values(
                     artifact_id="artifact-s2",
                     session_id=session_s2,
-                    prefix="tv/Suits/Season 2",
+                    prefix="Broadcast/Suits/Season 2",
                     title="Season 2 approval",
                     artifact_path=str(self.root / "learned-memory" / "season-2.md"),
                     summary="Current season accepted",
@@ -7159,7 +7168,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 learning_artifacts.insert().values(
                     artifact_id="artifact-s4-unapproved",
                     session_id=session_s4,
-                    prefix="tv/Suits/Season 4",
+                    prefix="Broadcast/Suits/Season 4",
                     title="Season 4 draft",
                     artifact_path=str(self.root / "learned-memory" / "season-4.md"),
                     summary="Not approved",
@@ -7172,7 +7181,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 learning_artifacts.insert().values(
                     artifact_id="artifact-house",
                     session_id=session_house,
-                    prefix="tv/House/Season 1",
+                    prefix="Broadcast/House/Season 1",
                     title="House approval",
                     artifact_path=str(self.root / "learned-memory" / "house-season-1.md"),
                     summary="Different show",
@@ -7182,13 +7191,13 @@ class TuningRuntimeTests(unittest.TestCase):
                 )
             )
 
-            shortcut = sibling_approved_season_memory(connection, prefix="tv/Suits/Season 2")
+            shortcut = sibling_approved_season_memory(connection, library_types={"Broadcast": "tv"}, prefix="Broadcast/Suits/Season 2")
 
         assert shortcut is not None
-        self.assertEqual(shortcut["root_prefix"], "tv/Suits")
+        self.assertEqual(shortcut["root_prefix"], "Broadcast/Suits")
         self.assertEqual(shortcut["count"], 2)
         self.assertEqual(shortcut["season_labels"], ["Season 1", "Season 3"])
-        self.assertEqual(shortcut["season_prefixes"], ["tv/Suits/Season 1", "tv/Suits/Season 3"])
+        self.assertEqual(shortcut["season_prefixes"], ["Broadcast/Suits/Season 1", "Broadcast/Suits/Season 3"])
         self.assertIn("approved Suits seasons", shortcut["suggested_note"])
 
     def test_sibling_approved_season_memory_escapes_sql_wildcards(self) -> None:
@@ -7238,7 +7247,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 )
             )
 
-            shortcut = sibling_approved_season_memory(connection, prefix="tv/100%_Real/Season 2")
+            shortcut = sibling_approved_season_memory(connection, library_types=self.config.library_type_map, prefix="tv/100%_Real/Season 2")
 
         assert shortcut is not None
         self.assertEqual(shortcut["season_prefixes"], ["tv/100%_Real/Season 1"])
@@ -7268,7 +7277,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 )
             )
 
-            shortcut = sibling_approved_season_memory(connection, prefix="tv/Suits")
+            shortcut = sibling_approved_season_memory(connection, library_types=self.config.library_type_map, prefix="tv/Suits")
 
         assert shortcut is not None
         self.assertEqual(shortcut["root_prefix"], "tv/Suits")
@@ -7323,7 +7332,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 )
             )
 
-            shortcut = sibling_approved_season_memory(connection, prefix="tv/Suits/Season 2")
+            shortcut = sibling_approved_season_memory(connection, library_types=self.config.library_type_map, prefix="tv/Suits/Season 2")
 
         assert shortcut is not None
         self.assertEqual(shortcut["season_prefixes"], ["tv/Suits/Season 1"])
@@ -9054,8 +9063,9 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertIsNone(request.get("audio_tradeoff_hint"))
 
     def test_build_seed_policy_payload_surfaces_class_signals(self) -> None:
-        payload = _build_seed_policy_payload(
-            prefix="tv/House/Season 5",
+        payload = build_seed_policy_payload(
+            library_type="tv",
+            prefix="Broadcast/House/Season 5",
             user_note="",
             base_policy={
                 "video": {
@@ -9108,7 +9118,7 @@ class TuningRuntimeTests(unittest.TestCase):
                     ],
                 },
             },
-            metric_support={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
+            metric_support_payload={"vmaf": True, "xpsnr": True, "ssim": True, "psnr": True},
         )
 
         self.assertEqual(payload["sample_item"]["resolution_tier"], "1080p")

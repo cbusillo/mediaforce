@@ -1850,7 +1850,7 @@ def test_library_lists_an_approved_non_tv_sample_until_its_file_is_finished(tmp_
         def window() -> dict[str, Any]:
             return app_window_payload(connection, library_types=config.library_type_map, season_cards=[], computers=[],
                                       controller_storage={}, storage_admits_work=True, observed_at=datetime.now(UTC),
-                                      file_sample_cards=lambda paths: library_file_sample_cards(connection, config, sources, paths))
+                                      file_sample_cards=lambda titles: library_file_sample_cards(connection, config, sources, titles))
 
         listed = window()["samples"]["approved_not_started"]
         assert [(entry["prefix"], entry["show"], entry.get("season")) for entry in listed] == [(path, "Coast", None)]
@@ -1858,6 +1858,11 @@ def test_library_lists_an_approved_non_tv_sample_until_its_file_is_finished(tmp_
         pending = window()
         assert [entry["prefix"] for entry in pending["samples"]["waiting_on_you"]] == [path]
         assert [row["waiting_sample_prefix"] for row in pending["biggest_not_started"]] == ([path] if kind == "movie" else [])
+
+        config.raw["media"]["libraries"][-1]["availability"] = "browse_only"
+        assert not window()["samples"]["waiting_on_you"]
+        config.raw["media"]["libraries"][-1]["availability"] = "production"
+        assert [entry["prefix"] for entry in window()["samples"]["waiting_on_you"]] == [path]
 
         connection.execute(calibration_jobs.update().where(calibration_jobs.c.prefix == path).values(status="running"))
         assert [row["show"] for row in window()["biggest_not_started"]] == (["River"] if kind == "movie" else [])
