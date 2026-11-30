@@ -19,7 +19,7 @@ final class NeedsYouTests: XCTestCase {
 
     /// The shared main-window facts (a sample to make again, a computer needing its password, 46 backups), with two groups
     /// of shows and a season whose files need the Director added.
-    private func facts(askGenreSound: Bool = false) throws -> MainWindowFacts {
+    private func facts(askGenreSound: Bool = false, waitingFile: String? = nil) throws -> MainWindowFacts {
         var value = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(MainWindowTests.facts.utf8)) as? [String: Any])
         var work = try XCTUnwrap(value["work"] as? [String: Any])
         work["needs_genre_sound_decision"] = askGenreSound
@@ -33,6 +33,9 @@ final class NeedsYouTests: XCTestCase {
             "prefix": "tv/Suits/Season 6", "season": 6, "state": "needs_help", "action": "review_files",
             "tone": "attention", "episode_count": 16, "bytes": 7000000000, "needs_you": true,
         ]]
+        if let waitingFile {
+            work["files_needing_you"] = [["prefix": waitingFile, "show_prefix": "movies/Concert", "show": "Concert"]]
+        }
         value["work"] = work
         return try JSONDecoder.mediaforce.decode(MainWindowFacts.self, from: JSONSerialization.data(withJSONObject: value))
     }
@@ -129,6 +132,26 @@ final class NeedsYouTests: XCTestCase {
         XCTAssertEqual(answers.count, 1)
         guard case .open(let place) = try XCTUnwrap(answers.first).action else { return XCTFail("Not opened") }
         XCTAssertEqual(place, .sample("tv/Futurama/Season 3"))
+    }
+
+    func testMovieSizeQuestionCountsOnceAndAnswersForThatFile() throws {
+        let path = "movies/Concert/feature.mkv"
+        let before = Attention.waitingOnYou(try facts())
+        let window = try facts(waitingFile: path)
+        let detail = try JSONDecoder.mediaforce.decode(ItemFacts.self, from: Data("""
+        {"prefix":"\(path)","domain":"movie","kind":"media_file","title":"Concert","files":[
+          {"library_item_id":42,"rel_path":"\(path)","name":"feature.mkv","stage":"needs_you","bytes":4000,"original_backup":false,
+           "size_question":{"job_id":"concert-job","goal_bytes":1200,"smallest_quality_safe_bytes":1800}}]}
+        """.utf8))
+        let rows = NeedsYouItem.items(window, kinds: nil, files: [path: detail]).filter { $0.opens == .item(path) }
+        XCTAssertEqual(Attention.waitingOnYou(window), before + 1)
+        XCTAssertEqual(rows.count, 1)
+        let ask = try XCTUnwrap(rows.first?.asks.first)
+        XCTAssertEqual(answers(ask), [.keepOriginal, .allowLarger])
+        for answer in ask.answers {
+            guard case .file(_, path, let file) = answer.action else { return XCTFail("Answer targets another file") }
+            XCTAssertEqual(file.sizeQuestion?.jobId, detail.files.first?.sizeQuestion?.jobId)
+        }
     }
 
     func testEachFileQuestionIsAnsweredOnItsRow() throws {

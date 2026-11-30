@@ -1,12 +1,16 @@
+import asyncio
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from test_web_route_security import _json_request, _route_endpoint
 from typing import Any
 
 import pytest
 from sqlalchemy import select, update
 
+from mediaforce.core.config import load_config
+from mediaforce.web.app import create_app
 from mediaforce.core.db import DBClient, open_db
 from mediaforce.core.db_tables import evidence_queue_state, encode_jobs, item_events, library_item_evidence_state, library_items, \
     motion_keep_decisions, staged_artifacts
@@ -764,3 +768,32 @@ def test_storage_wait_preserves_a_separate_computer_recovery_action(connection: 
     [computer] = _payload(connection, computers=[row])["computers"]
     assert computer["state"] == "recovery_required"
     assert computer["attention_reason"] == row["recovery"]["reason"]
+
+
+@pytest.mark.parametrize("root", ["movies", "other"])
+def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settled(tmp_path: Path, root: str) -> None:
+    config_path = tmp_path / "config" / "defaults.toml"
+    config_path.parent.mkdir()
+    config_path.write_bytes(Path(__file__).with_name("fixtures").joinpath("defaults.toml").read_bytes())
+    config = load_config(config_path)
+    path = f"{root}/Concert/feature.mkv"
+    with open_db(config.paths.db_path) as db:
+        file_id = _item(db, path)
+        _replaced(db, f"{root}/Concert/bonus.mkv", saved=500, at=NOW)
+        _encode_job(db, path, status="needs_attention")
+        manifest = tmp_path / "run.json"
+        manifest.write_text(json.dumps({"items": [{"library_item_id": file_id, "rel_path": path}]}))
+        db.execute(encode_jobs.update().values(manifest_path=str(manifest), progress_json=json.dumps({"failure_analysis": {
+            "kind": "quality_floor_size_conflict", "retry_strategy": "needs_operator_approval",
+            "target_size_bytes": 1200, "proposed_target_size_bytes": 1800, "item_rel_path": path,
+        }})))
+    app = create_app(config_path)
+    window = _route_endpoint(app, "/api/app/main-window", "GET")
+    assert [file["prefix"] for file in json.loads(window().body)["work"].get("files_needing_you", [])] == [path]
+
+    detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(path)
+    question = json.loads(detail.body)["files"][0]["size_question"]
+    decide = _route_endpoint(app, "/api/encode-queue/size-decision", "POST")
+    answer = asyncio.run(decide(_json_request({"job_id": question["job_id"], "allow": False})))
+    assert json.loads(answer.body)["ok"]
+    assert not json.loads(window().body)["work"]["files_needing_you"]

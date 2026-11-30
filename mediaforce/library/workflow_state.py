@@ -1,5 +1,6 @@
 import json
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple
 
@@ -15,7 +16,7 @@ from mediaforce.encoding.encode_queue import DISPLAY_ENCODE_JOB_KINDS, encode_ru
 from mediaforce.encoding.plain_failure import no_reachable_quality_setting, plain_failure_summary
 from mediaforce.library.replacement_state import replaced_sources
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND
-from mediaforce.library.item_presence import library_item_is_missing
+from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT, library_item_is_missing
 from mediaforce.library.motion_keep_state import kept_original_clause
 from mediaforce.library.media_scopes import MediaScope, MediaScopeConflict, media_scope_from_prefix, normalize_scope_prefix, \
     path_matches_scope, resolve_media_scope, resolve_media_scopes, scope_prefix_overlap_filter, scope_rel_path_filter, scopes_overlap
@@ -369,6 +370,14 @@ def _derive_item_workflow_state(
         motion_held=eligibility.motion_held,
         kept_original=eligibility.kept_original,
     )
+
+
+def unfinished_file_states(
+        connection: DBClient, roots: Collection[str], eligibility: Mapping[int, EncodeEligibility],
+) -> list[ItemWorkflowState]:
+    query = _item_rows_query().where(LIBRARY_ITEM_PRESENT, library_items.c.media_root.in_(roots))
+    return [item for row in connection.execute(query).mappings()
+            if (item := _derive_item_workflow_state(row, eligibility)).state != "complete"]
 
 
 def _item_rows_query() -> Select[Any]:

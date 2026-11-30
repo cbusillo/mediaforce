@@ -33,7 +33,11 @@ and keeps the last facts and their timestamp until a refresh succeeds.
   `paused_by_owner`, and `stop_reasons`.
   `seasons_needing_you` carries non-sample season decisions for the badge and
   notifications, using the TV season facts below; sample decisions remain under
-  `samples.waiting_on_you` so they count once.
+  `samples.waiting_on_you` so they count once. `files_needing_you` names each
+  waiting movie or Other file by its exact path. The window uses the same file
+  progress and motion choices as the item page. The Mac reads that file's
+  page for the answers and counts it once in Needs you and the Dock badge.
+  A replacement already listed in `replacement_problems` keeps its own row.
 - `library`: per kind (`tv`, `movies`, `other`), counts of present files and
   `total_bytes`, plus `original_bytes`, the size still in original form.
 - `space_saved`: bytes saved by replaced files, the replaced file and episode

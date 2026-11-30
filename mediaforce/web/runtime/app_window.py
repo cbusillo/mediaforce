@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -23,13 +24,16 @@ from mediaforce.encoding.encode_queue import (
     RUNNABLE_ENCODE_JOB_KINDS, count_pending_encode_work, list_encode_jobs, load_queue_state,
 )
 from mediaforce.library.calculation_reuse import reuse_library_calculation
-from mediaforce.library.candidate_selection import SEASON_PATTERN
+from mediaforce.library.candidate_selection import SEASON_PATTERN, encode_candidate_decisions, workflow_eligibility
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import original_check_wait_reasons, paused_check_folders
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import media_scope_from_prefix
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
-from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes
+from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes, unfinished_file_states
+from mediaforce.library.other_profiles import other_group_scope_for_rel_path
+from mediaforce.library.motion_holds import queue_motion_holds
+from mediaforce.web.runtime.episode_progress import load_season_episode_progress
 from mediaforce.library.motion_keep_state import library_item_source_sql
 from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
@@ -696,6 +700,40 @@ def _biggest_not_started(
         }
         rows.append(row)
     return sorted(rows, key=lambda entry: (-entry["bytes"], entry["show_prefix"]))[:BIGGEST_TITLE_LIMIT]
+
+
+def files_needing_you(connection: DBClient, config: MediaforceConfig, replacements: list[dict[str, str]]) -> list[dict[str, Any]]:
+    types = config.library_type_map
+    tv_roots = [root for root, kind in types.items() if kind == "tv"]
+    paths = connection.execute(select(library_items.c.media_root, library_items.c.rel_path).where(
+        LIBRARY_ITEM_PRESENT, library_items.c.media_root.not_in(tv_roots), library_items.c.status != PROMOTED,
+    ))
+    roots: set[str] = set()
+    prefixes: set[str] = set()
+    production_roots = config.source_root_map
+    for root, path in paths:
+        roots.add(root)
+        if root in production_roots:
+            group = other_group_scope_for_rel_path(path, config) if types.get(root) == "other" else None
+            prefixes.add(group.prefix if group else root)
+    if not roots:
+        return []
+    decisions = [decision for group in batched(sorted(prefixes), 200)
+                 for decision in encode_candidate_decisions(connection, config, prefixes=list(group))]
+    motion = queue_motion_holds(connection, decisions)
+    items = unfinished_file_states(connection, roots, workflow_eligibility(decisions, motion))
+    motion_choices = {item.rel_path for item in items if item.motion_held and item.item_id in motion.as_is}
+    replacing = {problem["path"] for problem in replacements}
+    waiting = []
+    for file in load_season_episode_progress(connection, items, config=config):
+        path = file["rel_path"]
+        if path in replacing or not (file["stage"] == "needs_you" or file["additional_wait_reasons"] or path in motion_choices):
+            continue
+        parts = PurePosixPath(path).parts
+        kind = types.get(parts[0], "other")
+        title = parts[1] if kind == "movie" and len(parts) > 2 else PurePosixPath(path).stem
+        waiting.append(file_identity(path, title, kind))
+    return waiting
 
 
 def library_file_sample_cards(

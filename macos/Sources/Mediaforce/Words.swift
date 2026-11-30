@@ -397,7 +397,7 @@ extension Words {
         try? Date(iso, strategy: .iso8601)
     }
 
-    private static func fileName(_ relPath: String) -> String {
+    static func fileName(_ relPath: String) -> String {
         URL(fileURLWithPath: relPath).deletingPathExtension().lastPathComponent
     }
 
@@ -1834,6 +1834,7 @@ extension Words {
     static let chooseDetail = "Choose detail"
     static let chooseAnotherShow = "Choose another title"
     static let openSample = "Open sample"
+    static let showFile = "Show file"
     static let showSeason = "Show season"
     static let showComputer = "Show computer"
     static let reviewFileList = "Review file list"

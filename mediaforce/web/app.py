@@ -126,7 +126,7 @@ from mediaforce.library.metadata_sync import cached_poster, metadata_configurati
 from mediaforce.reviewing.clips import review_file_from_url
 from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, SamplePreparations, SampleStartWait, approve_sample, make_sample, sample_facts, \
     prepare_waiting_samples, samples_to_remake, start_compressing, with_first_sample_question
-from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, movies_payload, other_media_payload, tv_shows_payload
+from mediaforce.web.runtime.app_window import app_window_payload, files_needing_you, library_file_sample_cards, movies_payload, other_media_payload, tv_shows_payload
 from mediaforce.web.runtime.release_work import ReleaseWorkSnapshot, release_work_payload
 from mediaforce.web.runtime.season_redo import cartoon_redo_approval, keep_unavailable_redo, stop_redo_season
 from mediaforce.web.runtime.archive_cleanup import BackupDeletion
@@ -1240,6 +1240,7 @@ def create_app(
                 observed_at=observed_at,
                 kinds=_sample_start_status(kinds_payload(connection, config, load_calibration_state=_load_calibration_state)["kinds"]),
             )
+            payload["work"]["files_needing_you"] = files_needing_you(connection, config, payload["work"]["replacement_problems"])
             payload["work"]["needs_genre_sound_decision"] = config.needs_genre_sound_decision
             payload["original_previews"] = list_original_previews(config)
             return payload
