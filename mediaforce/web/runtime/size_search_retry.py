@@ -102,8 +102,9 @@ def prepare_changed_search(
             continue
         if not measured and _method_changed(trace, recorded_at):
             return fields
-        if key := str(event.get("encode_host_key") or ""):
-            measured.setdefault(key, str(event.get("size_search_tools") or "") or None)
+        computer_key = str(event.get("encode_host_key") or "")
+        if computer_key:
+            measured.setdefault(computer_key, str(event.get("size_search_tools") or "") or None)
     if not measured:
         return None
     tried = {**object_dict(previous.get("size_search_computers")), **measured}
