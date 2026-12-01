@@ -670,7 +670,7 @@ def sample_failure(job: Mapping[str, Any]) -> FailureKind:
 def _stopped_season_action(failure: FailureKind, children: Sequence[Mapping[str, Any]]) -> PageAction:
     if failure == NO_QUALITY_SAFE_CANDIDATE or any(
             unfinished_child_reason(child)[0] == NO_QUALITY_SAFE_CANDIDATE for child in children if child.get("status") in OWNER_CHILD_STATUSES):
-        return "review_files"
+        return "retry_encode" if _season_retry_would_remake_a_file(children) else "review_files"
     if failure in SIZE_GOAL_FAILURES:
         return "review_files" if any(map(size_exception_question, children)) else "choose_size"
     if failure == CONTAINMENT_UNPROVEN_FAILURE_KIND and not _season_retry_would_remake_a_file(children):
@@ -680,8 +680,8 @@ def _stopped_season_action(failure: FailureKind, children: Sequence[Mapping[str,
 
 def _season_retry_would_remake_a_file(children: Sequence[Mapping[str, Any]]) -> bool:
     retryable = (unfinished_child_reason(run) for run in children
-                 if run.get("status") in OWNER_CHILD_STATUSES and not _held_for_an_unconfirmed_stop(run))
-    return any(needs_owner and reason != "final_size_target_miss" for reason, _label, needs_owner in retryable)
+                 if run.get("status") in OWNER_CHILD_STATUSES and not _held_for_an_unconfirmed_stop(run) and not size_exception_question(run))
+    return any(needs_owner and reason not in {"final_size_target_miss", NO_QUALITY_SAFE_CANDIDATE} for reason, _label, needs_owner in retryable)
 
 
 def _held_for_an_unconfirmed_stop(run: Mapping[str, Any]) -> bool:

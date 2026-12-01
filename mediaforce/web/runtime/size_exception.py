@@ -172,7 +172,7 @@ def _decide(
         "job_id": child["job_id"],
         "rel_path": rel_path,
         "message": (
-            f"{name} will be made again at the larger size."
+            f"{name} is queued with the larger size goal."
             if allow
             else f"{name} keeps its original file."
         ),

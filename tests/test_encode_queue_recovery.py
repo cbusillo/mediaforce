@@ -59,7 +59,7 @@ from mediaforce.core.evidence import stable_policy_hash, stable_source_id
 from mediaforce.hosts.status_helpers import FOLDERS_MISSING_MESSAGE, SOURCE_ROOT_UNREADABLE_MESSAGE, \
     STAGING_ROOT_UNWRITABLE_MESSAGE, computer_check_failure_copy
 from mediaforce.web.runtime.size_exception import decide_size_exception
-from mediaforce.web.runtime.size_search_retry import retry_changed_size_searches
+from mediaforce.web.runtime.size_search_retry import prepare_changed_search, retry_changed_size_searches
 from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
 from mediaforce.web.runtime.folder_tuning_advice import review_gate
 from mediaforce.web.runtime.production_approval import effective_production_approval, production_approval_contract, \
@@ -2343,10 +2343,29 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             after = json.loads(path.read_text())["items"][0]
             self.assertGreater(after["stream_budget_ledger"]["totals"]["total_target_bytes"],
                                before["resolved_policy"]["video"]["target_size_bytes"])
+            self.assertEqual(self._existing_job(connection, job["job_id"])["status"], "queued")
+            self.assertEqual(after["stream_budget_ledger"]["totals"]["total_target_bytes"], goal)
             self.assertEqual(after["compression_intent"], before["compression_intent"])
             self.assertEqual(after["compression_escalation"]["evidence"]["kind"], "operator_override")
             self.assertIsNone(after["compression_escalation"]["evidence"]["observed_bytes"])
             self.assertFalse(self._decide_size(connection, job["job_id"], allow=False)["ok"])
+
+    def test_a_file_size_exception_does_not_count_as_changed_approval(self) -> None:
+        with open_db(self.config.paths.db_path) as db:
+            job, path = self._quality_floor_conflict_job(db, "exception", best_reachable_bytes=400_000_000)
+            assert job is not None
+            original = json.loads(path.read_text())["items"][0]
+            self.assertTrue(self._decide_size(db, job["job_id"], allow=True)["ok"])
+            larger = json.loads(path.read_text())["items"][0]
+            file = encode_runtime.stopped_size_search_file(job)
+            assert file is not None
+            with patch.object(MediaforceConfig, "resolve_policy", return_value=original["resolved_policy"]):
+                self.assertIsNone(prepare_changed_search(db, file, job, larger, self.config, []))
+                larger.pop("size_search_base_policy")
+                self.assertIsNone(prepare_changed_search(db, file, job, larger, self.config, []))
+            changed = {**original["resolved_policy"], "video": {**original["resolved_policy"]["video"], "target_size_bytes": 350_000_000}}
+            with patch.object(MediaforceConfig, "resolve_policy", return_value=changed):
+                self.assertEqual(prepare_changed_search(db, file, job, larger, self.config, []), {})
 
     def test_quality_floor_conflict_retries_at_smallest_quality_safe_size(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
@@ -29087,13 +29106,13 @@ raise SystemExit(0)
         ids, _ = self._stopped_season_on_two_computers(queue_config, [{}])
         first = ids["Episode 1.mkv"]
         path = "tv/show/Season 1/Episode 1.mkv"
-        hosts = [{**self._encode_host_row(key, schedule_closes_at=None, priority=priority), "queue_active": True}
-                 for key, priority in [("old", 90), ("new", 10)]]
+        hosts = [{**self._encode_host_row(key, schedule_closes_at=None, priority=priority), "queue_active": True,
+                  "size_search_tools": tools} for key, priority, tools in [("old", 90, "v1"), ("same", 80, "v1"), ("new", 10, "v2")]]
         with open_db(self.config.paths.db_path) as db:
             db.execute(update(library_items).where(library_items.c.id == first).values(status="planned"))
             save_encode_job(db, {**self._existing_job(db, "stopped-0"), "status": "needs_attention", "error": "no_quality_safe_candidate"})
             db.execute(item_events.insert().values(library_item_id=first, event_type="encoding_needs_review", created_at=web_app._now_iso(),
-                                                   details_json=json.dumps({"encode_job_id": "stopped-0", "encode_host_key": "old",
+                                                   details_json=json.dumps({"encode_job_id": "stopped-0", "encode_host_key": "old", "size_search_tools": "v1",
                                                                             "target_size_trace": {"selection_reason": "no_quality_safe_candidate"}})))
         season_retry = self._retry_stopped_season(queue_config)
         self.assertFalse(season_retry["ok"], season_retry)
@@ -29105,8 +29124,14 @@ raise SystemExit(0)
         self.assertEqual(result.get("queued_library_item_ids"), [first], result)
         with open_db(self.config.paths.db_path) as db:
             child, = list_child_encode_jobs(db, result["job"]["job_id"])
-            selected, _ = encode_runtime.select_encode_host(db, queue_config, child, web_app._encode_queue_runtime_deps(), host_rows=hosts)
-        self.assertEqual((selected or {}).get("key"), "new")
+            deps = web_app._encode_queue_runtime_deps()
+            selected, _ = encode_runtime.select_encode_host(db, queue_config, child, deps, host_rows=hosts)
+            self.assertEqual((selected or {}).get("key"), "new")
+            deps.host_runtime_rows = Mock(return_value=hosts[:2])
+            self.assertIsNone(encode_runtime.load_next_runnable_encode_job(db, queue_config, deps))
+            stopped = self._existing_job(db, child["job_id"])
+            self.assertEqual(stopped["status"], "needs_attention")
+            self.assertIsNotNone(encode_runtime.stopped_size_search_file(stopped))
 
     def test_retrying_one_size_search_leaves_its_running_sibling_alone_and_expires_the_old_keep(self) -> None:
         queue_config = self._complete_queue_config()

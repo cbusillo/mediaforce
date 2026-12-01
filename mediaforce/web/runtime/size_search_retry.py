@@ -1,21 +1,25 @@
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-import json
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
-from mediaforce.core.db import DBClient, open_readonly_db
 from mediaforce.core.config import MediaforceConfig
-from mediaforce.core.db_tables import encode_jobs, item_events
+from mediaforce.core.db import DBClient, open_readonly_db
+from mediaforce.core.db_tables import encode_jobs, item_events, library_items
+from mediaforce.core.evidence import stable_policy_hash, stable_source_id
 from mediaforce.core.type_defs import object_dict
-from mediaforce.core.evidence import stable_policy_hash
-from mediaforce.encoding.encode_queue import EncodeRunFile, RUNNABLE_ENCODE_JOB_KINDS, load_encode_job
+from mediaforce.encoding.cadence import cadence_manifest_payload
+from mediaforce.encoding.encode_queue import EncodeRunFile, RUNNABLE_ENCODE_JOB_KINDS, load_encode_job, untried_size_search_computer
 from mediaforce.encoding.quality import quality_timing_args
+from mediaforce.library.evidence_state import parse_evidence_summary
 from mediaforce.tuning.target_size_search import SIZE_SEARCH_METHOD_VERSION
 from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
 from mediaforce.web.runtime.encode_runtime import stopped_size_search_file
 
+LOGGER = logging.getLogger(__name__)
 _NATIVE_TIMING_FIX = datetime(2026, 12, 1, 14, 21, tzinfo=UTC)
 
 
@@ -32,60 +36,79 @@ def retry_changed_size_searches(config: MediaforceConfig, queue: Callable[[str, 
         outcomes = file_encode_outcomes(connection, files, config=config)
     for outcome in outcomes.values():
         if file := outcome.size_search_file:
-            queue(file.rel_path, outcome.job["job_id"])
+            try:
+                queue(file.rel_path, outcome.job["job_id"])
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, SQLAlchemyError):
+                LOGGER.exception("Could not reconsider the size search for %s", file.rel_path)
+
+
+def _method_changed(trace: dict[str, Any], recorded_at: str) -> bool:
+    video_filter = object_dict(trace.get("transform_plan")).get("video_filter")
+    metric = str(object_dict(trace.get("quality_floor")).get("metric") or "").lower()
+    timing = quality_timing_args(video_filter, metric)
+    if "measurement_timing" in trace:
+        return timing != trace["measurement_timing"] or trace.get("search_method") != SIZE_SEARCH_METHOD_VERSION
+    if not timing:
+        return False
+    try:
+        date = datetime.fromisoformat(recorded_at)
+    except ValueError:
+        return False
+    return date.tzinfo is not None and date < _NATIVE_TIMING_FIX
 
 
 def prepare_changed_search(
         connection: DBClient, file: EncodeRunFile, job: Mapping[str, Any], previous: Mapping[str, Any],
-        current: dict[str, Any], computers: Sequence[dict[str, Any]],
-) -> bool:
+        config: MediaforceConfig, computers: Sequence[dict[str, Any]],
+) -> dict[str, Any] | None:
+    source = connection.execute(select(library_items.c.fingerprint, library_items.c.cadence_summary_json)
+                                .where(library_items.c.id == file.library_item_id)).one_or_none()
+    if source is None:
+        return None
+    if previous.get("source_fingerprint") and source.fingerprint and source.fingerprint != previous["source_fingerprint"]:
+        return {}
+    fresh = config.resolve_policy(file.rel_path)
     policy = object_dict(previous.get("resolved_policy"))
-    baseline = previous.get("size_search_base_policy") or stable_policy_hash(policy)
-    if policy and baseline != stable_policy_hash(current.get("resolved_policy")):
-        return True
-    if previous.get("source_fingerprint") and current.get("source_fingerprint") and current["source_fingerprint"] != previous["source_fingerprint"]:
-        return True
-    if previous.get("size_search_base_policy"):
-        current.update({field: previous[field] for field in ("size_search_base_policy", "resolved_policy", "stream_budget_ledger",
-                                                             "compression_escalation")})
-    if previous.get("cadence_decision") and current.get("cadence_decision") and (
-            previous["cadence_decision"].get("transform") != current["cadence_decision"].get("transform")):
-        return True
-    tried = dict(object_dict(previous.get("size_search_computers")))
+    escalation = object_dict(previous.get("compression_escalation"))
+    baseline = previous.get("size_search_base_policy") or object_dict(escalation.get("evidence")).get("policy_hash")
+    if baseline:
+        comparable = {key: fresh.get(key) for key in policy}
+        if "planning" in comparable:
+            comparable["planning"] = policy["planning"]
+        if baseline != stable_policy_hash(comparable):
+            return {}
+    elif any(part in policy and policy[part] != fresh.get(part) for part in ("video", "audio", "subtitle")):
+        return {}
+    fields = ({key: previous[key] for key in ("resolved_policy", "compression_escalation", "stream_budget_ledger")}
+              if escalation and previous.get("stream_budget_ledger") else {})
+    if fields:
+        fields["size_search_base_policy"] = baseline
+    _, cadence = cadence_manifest_payload(parse_evidence_summary(source.cadence_summary_json),
+                                          source_id=stable_source_id(previous), source_fingerprint=source.fingerprint)
+    transform = object_dict(previous.get("cadence_decision")).get("transform")
+    if transform and cadence.get("transform") and transform != cadence["transform"]:
+        return fields
+    evidence_job = (previous.get("size_search_evidence_job") if not job.get("attempt_count") else None) or job["job_id"]
     events = connection.execute(select(item_events.c.details_json, item_events.c.created_at).where(
         item_events.c.library_item_id == file.library_item_id, item_events.c.event_type == "encoding_needs_review",
     ).order_by(item_events.c.id.desc()))
     measured: dict[str, str | None] = {}
     for details, recorded_at in events:
-        event = json.loads(details)
+        event = parse_evidence_summary(details) or {}
         trace = object_dict(event.get("target_size_trace"))
-        if not trace or event.get("encode_job_id") != job["job_id"]:
+        if not trace or event.get("encode_job_id") != evidence_job:
             continue
         if event.get("search_policy_hash") and event["search_policy_hash"] != stable_policy_hash(policy):
             continue
-        video_filter = object_dict(trace.get("transform_plan")).get("video_filter")
-        metric = str(object_dict(trace.get("quality_floor")).get("metric") or "").lower()
-        timing = quality_timing_args(video_filter, metric)
-        previous_timing = trace.get("measurement_timing")
-        if previous_timing is None and timing and datetime.fromisoformat(recorded_at).astimezone(UTC) < _NATIVE_TIMING_FIX:
-            previous_timing = []
-        if not measured and (previous_timing is not None and previous_timing != timing or
-                             trace.get("search_method", SIZE_SEARCH_METHOD_VERSION) != SIZE_SEARCH_METHOD_VERSION):
-            return True
-        if key := event.get("encode_host_key"):
-            measured.setdefault(key, event.get("size_search_tools"))
-    tried.update(measured)
+        if not measured and _method_changed(trace, recorded_at):
+            return fields
+        if key := str(event.get("encode_host_key") or ""):
+            measured.setdefault(key, str(event.get("size_search_tools") or "") or None)
     if not measured:
-        return False
+        return None
+    tried = {**object_dict(previous.get("size_search_computers")), **measured}
     library = file.rel_path.partition("/")[0]
-    for computer in computers:
-        key = computer.get("key")
-        if (not key or not computer.get("queue_active") or
-                computer.get("allowed_libraries") and library not in computer["allowed_libraries"]):
-            continue
-        tools = computer.get("size_search_tools")
-        if key not in tried or (tools and tried[key] and tools != tried[key]):
-            current["size_search_computers"] = tried
-            current["size_search_computer"] = key
-            return True
-    return False
+    if any(computer.get("queue_active") and (not computer.get("allowed_libraries") or library in computer["allowed_libraries"])
+           and untried_size_search_computer(computer, tried) for computer in computers):
+        return {**fields, "size_search_computers": tried, "size_search_evidence_job": evidence_job}
+    return None

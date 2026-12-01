@@ -230,6 +230,14 @@ def available_encode_indexes(connection: DBClient, files: Sequence["EncodeRunFil
     return [index for index in indexes if files[index].library_item_id not in kept_ids and files[index].rel_path not in kept_paths]
 
 
+def untried_size_search_computer(computer: Mapping[str, Any], tried: Mapping[str, Any]) -> bool:
+    key = str(computer.get("key") or "")
+    tools = computer.get("size_search_tools")
+    if not key or (tools and tools in tried.values()):
+        return False
+    return key not in tried or bool(tools and tried[key] and tools != tried[key])
+
+
 def persisted_encode_host_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     host_payload = payload if isinstance(payload, dict) else {}
     persisted: dict[str, Any] = {}

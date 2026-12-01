@@ -43,7 +43,7 @@ from mediaforce.core.db_tables import staged_artifacts
 from mediaforce.core.evidence import stable_json_hash, stable_policy_hash, stable_source_id
 from mediaforce.library.season_redo import backup_encode_host
 from mediaforce.core.db_tables import season_redos
-from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, remove_kept_encode_files, ensure_queue_state, \
+from mediaforce.encoding.encode_queue import untried_size_search_computer, ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, remove_kept_encode_files, ensure_queue_state, \
     EncodeRunFile, encode_run_manifest_files, encode_run_manifest_indexes, list_child_encode_jobs, load_encode_job, load_queue_state, persisted_encode_host_payload, save_encode_job, save_queue_state, size_answer_keeps_original
 from mediaforce.core.process_control import (
     ManagedProcessController,
@@ -1891,6 +1891,9 @@ def stopped_size_search_file(child: Mapping[str, Any]) -> EncodeRunFile | None:
 
 
 def larger_search_goal(item: Mapping[str, Any]) -> int | None:
+    if object_dict(object_dict(item.get("compression_escalation")).get("evidence")).get("observed_bytes") is None and (
+            item.get("size_search_base_policy") and object_dict(object_dict(item.get("resolved_policy")).get("video")).get("min_crf") == 0):
+        return None
     goal = item_output_size_goal(item)
     target = int_value(goal.get("target_size_bytes"))
     extra = int_value(goal.get("normalized_track_extra_bytes"))
@@ -2953,6 +2956,8 @@ def _apply_auto_quality_policy_retry(job: dict[str, Any], analysis: dict[str, An
             policy = object_dict(item.get("resolved_policy"))
             video_policy = dict(object_dict(policy.get("video")))
             proposed_cap = cap_by_index[index]
+            item.setdefault("size_search_base_policy", stable_policy_hash(policy))
+            item.pop("size_search_computers", None)
             video_policy["max_encoded_percent"] = proposed_cap
             policy["video"] = video_policy
             item["resolved_policy"] = policy
@@ -3096,9 +3101,9 @@ def apply_quality_floor_size_exception(
         )
         runtime_seconds = float_value(item.get("duration_seconds")) or None
         video_policy.update(exception_goal.policy_fragment(item_runtime_seconds=runtime_seconds)["video"])
+        item.setdefault("size_search_base_policy", policy_hash)
+        item.pop("size_search_computers", None)
         if exploring_larger:
-            item.setdefault("size_search_base_policy", policy_hash)
-            item.pop("size_search_computers", None)
             video_policy["min_crf"] = 0
         policy["video"] = video_policy
         item["resolved_policy"] = policy
@@ -3346,8 +3351,9 @@ def select_encode_host(
     )
     if library_key:
         host_rows = [host for host in host_rows if _host_allows_library(host, library_key)]
-    if computer := object_dict(job.get("progress")).get("size_search_computer"):
-        host_rows = [host for host in host_rows if host.get("key") == computer]
+    tried = object_dict(object_dict(job.get("progress")).get("size_search_computers"))
+    if tried:
+        host_rows = [host for host in host_rows if untried_size_search_computer(host, tried)]
     bypass_schedule = bool(job.get("bypass_schedule"))
 
     def _schedule_open(host: dict[str, Any]) -> bool:
@@ -4741,7 +4747,17 @@ def load_next_runnable_encode_job(
             eligible_hosts = [host for host in host_rows if estimate_for_host(host).fits_before(window.finish, now)]
             if not eligible_hosts:
                 continue
-        selection_key = (*_encode_host_selection_key(job), str(object_dict(job.get("progress")).get("size_search_computer") or ""),
+        tried = object_dict(object_dict(job.get("progress")).get("size_search_computers"))
+        if tried and not any(host.get("queue_active") and _host_allows_library(host, library_key)
+                             and untried_size_search_computer(host, tried) for host in host_rows):
+            progress = dict(object_dict(job["progress"]))
+            progress.pop("size_search_computers")
+            job.update(status="needs_attention", progress=progress, waiting_reason=None,
+                       finished_at=deps.now_iso(), updated_at=deps.now_iso())
+            save_encode_job(connection, job)
+            defer_parent_sync(job)
+            continue
+        selection_key = (*_encode_host_selection_key(job), json.dumps(tried, sort_keys=True) if tried else "",
                          best_fit_host_selection, admission_key, scratch_source_size)
         selection = None if window is not None else host_selection_cache.get(selection_key)
         if selection is None:

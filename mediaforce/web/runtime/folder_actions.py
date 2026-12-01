@@ -53,7 +53,7 @@ from mediaforce.web.runtime.decision_evidence import CadenceSafetyPartition, cad
 from mediaforce.web.runtime.file_encode_outcomes import current_size_search_file, file_encode_outcomes, stopped_search_item
 from mediaforce.web.runtime.size_search_retry import prepare_changed_search
 from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
-from mediaforce.web.runtime.production_holds import queue_mode, record_holds, release_holds
+from mediaforce.web.runtime.production_holds import MODE_OLDER_SEASONS, MODE_SEASON_OVERRIDE, queue_mode, record_holds, release_holds
 from mediaforce.web.runtime.production_approval import NEARER_APPROVAL_CODE, approval_needs_fresh_sample_response, \
     cached_calibration_loader, effective_production_approval, governed_by, nearer_approval_reason, \
     policy_with_owner_settings, production_approval_contract, production_approval_identity, with_kind_picture_height, \
@@ -906,6 +906,11 @@ def queue_folder_encode_action(
                 return {"ok": False, "message": "This file is no longer waiting for this size search."}
             only_library_item_ids = [search_file.library_item_id]
             retry_parent = stopped.get("parent_job_id")
+            saved_selection = object_dict(_folder_manifest(stopped).get("selection"))
+            if (scope.domain == "tv" and saved_selection.get("production_approval_contract") == queued_contract
+                    and saved_selection.get("queue_mode") in {MODE_SEASON_OVERRIDE, MODE_OLDER_SEASONS}):
+                manual_override_prefix = scope.parent_prefix
+                hold_mode = MODE_SEASON_OVERRIDE
         joining_held_files = only_library_item_ids is not None
         only_item_ids = {int(item_id) for item_id in only_library_item_ids or ()}
         calibration_video = object_dict(calibration_policy.get("video"))
@@ -937,6 +942,15 @@ def queue_folder_encode_action(
             policy_with_owner_settings(calibration_policy, config, approval_prefix), calibration_payload, config,
         )
         preflight_config = with_folder_policy_override(config, approval_prefix, production_policy)
+        retry_fields: ActionPayload = {}
+        if stopped and search_file:
+            _, previous_item = stopped_search_item(stopped, search_file)
+            computers = size_search_computers(connection, config) if size_search_computers else []
+            changes = prepare_changed_search(connection, search_file, stopped, previous_item, preflight_config, computers)
+            if changes is None:
+                return {"ok": False, "code": "size_search_unchanged",
+                        "message": "Keep the original or try a larger size goal for this file."}
+            retry_fields = changes
         left_out, target_size_refusal = _target_size_left_out(connection, preflight_config, normalized_prefix)
         if target_size_refusal is not None and not season_redo:
             return target_size_refusal
@@ -1267,13 +1281,8 @@ def queue_folder_encode_action(
         finally:
             if preview_transaction is not None:
                 preview_transaction.rollback()
-        if stopped and search_file and manifest["items"]:
-            _, previous_item = stopped_search_item(stopped, search_file)
-            candidate = manifest["items"][0]
-            computers = size_search_computers(connection, config) if size_search_computers else []
-            if not prepare_changed_search(connection, search_file, stopped, previous_item, candidate, computers):
-                return {"ok": False, "code": "size_search_unchanged",
-                        "message": "Keep the original or choose a larger size goal for this file."}
+        if retry_fields and manifest["items"]:
+            manifest["items"][0].update(retry_fields)
         if season_redo:
             archived_items, missing_originals = archived_redo_items(connection, preflight_config, normalized_prefix,
                                                                {key: value for key, value in remaining.items() if int(key) in only_item_ids})
@@ -1293,9 +1302,9 @@ def queue_folder_encode_action(
             for item in manifest["items"]:
                 item["redo_season"] = normalized_prefix
         else:
-            stopped = set(connection.execute(select(season_redos.c.prefix).where(season_redos.c.state.in_(("stopped", "running")))).scalars())
+            stopped_seasons = set(connection.execute(select(season_redos.c.prefix).where(season_redos.c.state.in_(("stopped", "running")))).scalars())
             left_out.extend(LeftOutFile(item["library_item_id"], item["rel_path"], "season_stopped", "This season is stopped for a redo.")
-                            for item in manifest["items"] if any(item["rel_path"].startswith(prefix + "/") for prefix in stopped))
+                            for item in manifest["items"] if any(item["rel_path"].startswith(prefix + "/") for prefix in stopped_seasons))
         provenance_blocked = [
             (item, blocker)
             for item in manifest["items"]
@@ -1538,8 +1547,11 @@ def queue_folder_encode_action(
                 waiting_for_computer[item_id] for item in shard_items
                 if (item_id := int(item.get("library_item_id") or 0)) in waiting_for_computer
             ), None)
-            if len(shard_items) == 1 and (computer := shard_items[0].get("size_search_computer")):
-                shard["progress"] = {"size_search_computer": computer}
+            if stopped and retry_fields.get("size_search_computers"):
+                progress = dict(object_dict(stopped.get("progress")))
+                if analysis := object_dict(progress.get("failure_analysis")):
+                    progress["failure_analysis"] = {**analysis, "manifest_index": 0, "manifest_indexes": [0]}
+                shard.update(error=stopped.get("error"), progress={**progress, "size_search_computers": retry_fields["size_search_computers"]})
             if waiting_host is not None:
                 shard.update(owner_retry_waiting_for_computer_fields(waiting_host, now_iso=created_at))
                 waiting_notes.extend(
@@ -2274,7 +2286,7 @@ def _queue_holds(scope: MediaScope, held_jobs: dict[int, tuple[str, list[JobPayl
                 continue
             files[item_id] = LeftOutFile(item_id, rel_path, CONTAINMENT_UNPROVEN_FAILURE_KIND, _UNCONFIRMED_STOP_REASON)
         else:
-            files[item_id] = LeftOutFile(item_id, rel_path, "size_decision", "Choose whether to keep the original or allow a larger file.")
+            files[item_id] = LeftOutFile(item_id, rel_path, "size_decision", "Keep the original or try a larger size goal for this file.")
         job_ids.update(str(job_id) for job in holds for job_id in (job["job_id"], job["parent_job_id"]) if job_id)
     return _QueueHolds(files, frozenset(job_ids))
 
