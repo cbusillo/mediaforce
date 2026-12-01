@@ -1884,10 +1884,21 @@ def unfinished_child_reason(child: Mapping[str, Any]) -> tuple[str, str, bool]:
 
 def stopped_size_search_file(child: Mapping[str, Any]) -> EncodeRunFile | None:
     if (child.get("status") not in {"failed", "needs_attention"} or child.get("job_kind") not in {"single", "shard"}
-            or unfinished_child_reason(child)[0] != NO_QUALITY_SAFE_CANDIDATE):
+            or (unfinished_child_reason(child)[0] != NO_QUALITY_SAFE_CANDIDATE and size_exception_question(child) is None)):
         return None
     files = encode_run_manifest_files(child, strict_indexes=True)
     return files[0] if len(files) == 1 and files[0].library_item_id > 0 and files[0].rel_path else None
+
+
+def larger_search_goal(item: Mapping[str, Any]) -> int | None:
+    goal = item_output_size_goal(item)
+    target = int_value(goal.get("target_size_bytes"))
+    extra = int_value(goal.get("normalized_track_extra_bytes"))
+    ledger = object_dict(item.get("stream_budget_ledger"))
+    limit = int_value(object_dict(ledger.get("source_relative_cap")).get("total_cap_bytes"))
+    source = int_value(item.get("source_size_bytes"))
+    proposed = min(round((target - extra) * QUALITY_FLOOR_EXCEPTION_MAX_GROWTH) + extra, limit or source, source - 1)
+    return proposed if 0 < target < proposed else None
 
 
 def size_exception_question(child: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -2985,7 +2996,8 @@ def apply_quality_floor_size_exception(
     proposed_bytes = int_value(analysis.get("proposed_target_size_bytes"))
     current_bytes = int_value(analysis.get("target_size_bytes"))
     manifest_path = Path(str(job.get("manifest_path") or "").strip())
-    floor_violated = str(analysis.get("reason") or "") != QUALITY_SAFE_BRACKET_MISS_REASON
+    exploring_larger = analysis.get("reason") == NO_QUALITY_SAFE_CANDIDATE
+    floor_violated = not exploring_larger and analysis.get("reason") != QUALITY_SAFE_BRACKET_MISS_REASON
     if index < 0 or proposed_bytes <= current_bytes or not manifest_path.exists():
         return False
     if not floor_violated and not owner_approved:
@@ -3022,7 +3034,7 @@ def apply_quality_floor_size_exception(
             kind=evidence_kind,
             evidence_id=f"ce1_{stable_json_hash(evidence_identity)[:32]}",
             intent_id=intent.semantic_id,
-            observed_bytes=proposed_bytes,
+            observed_bytes=None if exploring_larger else proposed_bytes,
             source_id=source_id,
             policy_hash=policy_hash,
             job_id=job_id,
@@ -3084,6 +3096,10 @@ def apply_quality_floor_size_exception(
         )
         runtime_seconds = float_value(item.get("duration_seconds")) or None
         video_policy.update(exception_goal.policy_fragment(item_runtime_seconds=runtime_seconds)["video"])
+        if exploring_larger:
+            item.setdefault("size_search_base_policy", policy_hash)
+            item.pop("size_search_computers", None)
+            video_policy["min_crf"] = 0
         policy["video"] = video_policy
         item["resolved_policy"] = policy
         item["compression_escalation"] = {
@@ -3330,6 +3346,8 @@ def select_encode_host(
     )
     if library_key:
         host_rows = [host for host in host_rows if _host_allows_library(host, library_key)]
+    if computer := object_dict(job.get("progress")).get("size_search_computer"):
+        host_rows = [host for host in host_rows if host.get("key") == computer]
     bypass_schedule = bool(job.get("bypass_schedule"))
 
     def _schedule_open(host: dict[str, Any]) -> bool:
@@ -4493,7 +4511,7 @@ def load_next_runnable_encode_job(
         capacity_cache=shared_capacity_cache,
     )
     host_selection_cache: dict[
-        tuple[str, bool, str, str, bool, tuple[tuple[str, int, bool], ...] | None, int | None],
+        tuple[str, bool, str, str, str, bool, tuple[tuple[str, int, bool], ...] | None, int | None],
         tuple[dict[str, Any] | None, str | None],
     ] = {}
     scratch_relevant = any(_uses_staged_scratch(host) for host in host_rows)
@@ -4723,7 +4741,8 @@ def load_next_runnable_encode_job(
             eligible_hosts = [host for host in host_rows if estimate_for_host(host).fits_before(window.finish, now)]
             if not eligible_hosts:
                 continue
-        selection_key = (*_encode_host_selection_key(job), best_fit_host_selection, admission_key, scratch_source_size)
+        selection_key = (*_encode_host_selection_key(job), str(object_dict(job.get("progress")).get("size_search_computer") or ""),
+                         best_fit_host_selection, admission_key, scratch_source_size)
         selection = None if window is not None else host_selection_cache.get(selection_key)
         if selection is None:
             selection = select_encode_host(
@@ -5642,8 +5661,6 @@ def _classify_encode_failure(exc: Exception, job: dict[str, Any]) -> str:
         return "storage_io"
     if is_database_busy_failure(message):
         return "controller_database_busy"
-    if isinstance(exc, TargetSizeSearchError) and exc.trace.get("selection_reason") == NO_QUALITY_SAFE_CANDIDATE:
-        return "unknown"
     if isinstance(exc, CERTAIN_ENCODE_FAILURES) or _encode_failure_has_measured_evidence(str(exc)):
         return "deterministic"
     if _encode_failure_is_ssh_transport(message, host_payload):

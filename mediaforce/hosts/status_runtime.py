@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Callable
 
 from mediaforce.core.config import MediaforceConfig
+from mediaforce.core.evidence import stable_json_hash
 from mediaforce.core.media_storage import MediaPathProbe, probe_media_path
 from mediaforce.core.type_defs import object_dict
 from mediaforce.hosts.config import _host_capabilities, _host_priority, _parse_utc_offset_minutes, \
@@ -410,6 +411,7 @@ def _remote_host_status(
         status.tool_message = "Could not finish checking this computer’s media tools. Mediaforce will try again."
     else:
         target = managed_tools.controller_versions()
+        status.size_search_tools = _search_tools(record["versions"])
         issue = managed_tools.version_issue(target, record["versions"])
         required = ["ffmpeg_picture_sound", "ffmpeg_libvmaf_usable", "ffmpeg_xpsnr", "ffmpeg_libsvtav1"]
         if platform_name == "macos":
@@ -521,6 +523,7 @@ def _current_machine_host_status(
         setup_supported=_host_setup_supported(platform_name),
         require_paths=require_paths,
     )
+    status.size_search_tools = _search_tools(managed_tools.controller_versions())
     if storage_issues:
         access_required = any(issue.needs_action for issue in storage_issues)
         status.check_failure = "controller_media_access" if access_required else "controller_storage_unavailable"
@@ -530,6 +533,11 @@ def _current_machine_host_status(
             reasons.append(status.message)
         status.message = " ".join(reasons)
     return status
+
+
+def _search_tools(versions: dict[str, str]) -> str | None:
+    tools = [versions.get(name) for name in ("ab-av1", "ffmpeg", "svt-av1", "libvmaf")]
+    return stable_json_hash(tools) if all(tools) else None
 
 
 def _local_path_access(path: Path, probe: MediaPathProbe, *, check_write: bool) -> dict[str, bool]:

@@ -1536,6 +1536,10 @@ extension Words {
     static let genreSoundQuestion = "Use Speech-heavy for reality and talk shows?"
     static let keepTheOriginal = "Keep the original"
 
+    static func tryLargerGoal(_ bytes: Int64) -> String {
+        "Try a larger goal of \(size(bytes))"
+    }
+
     static func allowLarger(_ question: ItemFacts.SizeQuestion) -> String {
         "Allow \(size(question.smallestQualitySafeBytes))"
     }
@@ -1554,7 +1558,7 @@ extension Words {
         case .allowLarger: "The larger size was not allowed"
         case .keepOriginal: "Not kept original"
         case .compressAsIs: "Compression didn’t start"
-        case .retryFile, .releaseHold: "Not tried again"
+        case .releaseHold: "Not tried again"
         }
     }
 
@@ -1664,7 +1668,7 @@ extension Words {
         case .checkFiles: "Check New Files"
         case .reviewFiles: "Review Files"
         case .replaceOriginals: "Replace Originals…"
-        case .retryUnfinished: "Retry Unfinished Files"
+        case .retryUnfinished: "Queue unfinished files again"
         case .decideMotion: "Review Motion"
         }
     }

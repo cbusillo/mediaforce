@@ -87,7 +87,7 @@ struct ItemFacts: Decodable, Sendable {
         var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" }
         var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil && extraFingerprint == nil }
 
-        var canRetrySizeSearch: Bool {
+        var canAnswerSizeSearch: Bool {
             waitReason?.sizeSearchJob != nil && canPlayOriginal && !checkingPicture && sizeQuestion == nil
         }
 
@@ -117,6 +117,7 @@ struct ItemFacts: Decodable, Sendable {
         /// Why a failed copy could not be made again.
         let blockers: [String]?
         var sizeSearchJob: String?
+        var largerGoalBytes: Int64?
     }
 
     /// A copy held for the Director because it came out far smaller than expected: its size, and whether it is still
@@ -182,7 +183,7 @@ struct ItemFacts: Decodable, Sendable {
     }
     mutating func settleSizeQuestion(_ file: File, allowLarger: Bool) -> Bool {
         guard let index = files.firstIndex(where: { $0.id == file.id && $0.sizeQuestion == file.sizeQuestion && $0.waitReason == file.waitReason }),
-              file.sizeQuestion != nil || (!allowLarger && file.waitReason?.sizeSearchJob != nil) else { return false }
+              file.sizeQuestion != nil || (file.canAnswerSizeSearch && (!allowLarger || file.waitReason?.largerGoalBytes != nil)) else { return false }
         files[index].sizeQuestion = nil
         let remaining = files[index].additionalWaitReasons ?? []
         let stillWaiting = (files[index].replacement != nil && files[index].replacement != "searched") || !remaining.isEmpty
@@ -269,14 +270,9 @@ extension MediaforceClient {
         case .makeAgain: try await makeAgain(prefix, file.libraryItemId)
         case .keepThisCopy: try await keepThisCopy(prefix, file.libraryItemId)
         case .putOriginalBack: try await putOriginalBack(prefix, file.libraryItemId)
-        case .allowLarger: try await decideSize(file.sizeQuestion?.jobId ?? "", allow: true)
+        case .allowLarger: try await decideSize(file.sizeQuestion?.jobId ?? file.waitReason?.sizeSearchJob ?? "",
+                                               allow: true, largerGoal: file.waitReason?.largerGoalBytes)
         case .keepOriginal: try await decideSize(file.sizeQuestion?.jobId ?? file.waitReason?.sizeSearchJob ?? "", allow: false)
-        case .retryFile:
-            if let job = file.waitReason?.sizeSearchJob {
-                try await folderAction(file.relPath, "queue-encode", body: ["size_search_job": job])
-            } else {
-                .refused("This file is no longer waiting for this size search.")
-            }
         case .releaseHold: try await releaseHold(file)
         }
     }
@@ -297,10 +293,12 @@ extension MediaforceClient {
         try await folderAction(prefix, "size-held-decision", body: ["library_item_id": libraryItemId, "keep": true])
     }
 
-    func decideSize(_ jobId: String, allow: Bool) async throws -> ItemActionResult {
+    func decideSize(_ jobId: String, allow: Bool, largerGoal: Int64? = nil) async throws -> ItemActionResult {
         var request = URLRequest(url: baseURL.appending(path: "api/encode-queue/size-decision"))
         request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["job_id": jobId, "allow": allow])
+        var answer: [String: Any] = ["job_id": jobId, "allow": allow]
+        answer["larger_goal_bytes"] = largerGoal
+        request.httpBody = try JSONSerialization.data(withJSONObject: answer)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await session.data(for: request)
         guard [200, 409].contains((response as? HTTPURLResponse)?.statusCode) else {

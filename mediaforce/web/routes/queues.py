@@ -78,7 +78,7 @@ def register_child_recovery_routes(
 def register_size_decision_routes(
     app: FastAPI,
     *,
-    decide_size_exception_action: Callable[[str, bool], dict[str, Any]],
+    decide_size_exception_action: Callable[[str, bool, int | None], dict[str, Any]],
 ) -> None:
 
     @app.post(SIZE_DECISION_PATH)
@@ -88,7 +88,10 @@ def register_size_decision_routes(
         allow = body.get("allow")
         if not isinstance(job_id, str) or not job_id.strip() or not isinstance(allow, bool):
             raise HTTPException(status_code=400, detail="Name one file's job and whether to allow the larger size.")
-        result = await run_in_threadpool(decide_size_exception_action, job_id.strip(), allow)
+        goal = body.get("larger_goal_bytes")
+        if goal is not None and (type(goal) is not int or goal <= 0):
+            raise HTTPException(status_code=400, detail="Choose the larger size shown for this file.")
+        result = await run_in_threadpool(decide_size_exception_action, job_id.strip(), allow, goal)
         return JSONResponse(result, status_code=200 if result.get("ok") else 409)
 
 

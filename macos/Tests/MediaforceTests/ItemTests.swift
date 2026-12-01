@@ -51,22 +51,22 @@ final class ItemTests: XCTestCase {
     }
 
     @MainActor
-    func testSameSizeSearchStopOffersRetryOrReplaceAccordingToThePictureCheck() throws {
-        let season = try facts([file(14, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate","size_search_job":"job-14"}"#)])
+    func testSizeSearchOffersALargerGoalOnlyForTheIdentifiedHealthyFile() throws {
+        let season = try facts([file(14, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate","size_search_job":"job-14","larger_goal_bytes":350}"#)])
         var episode = season.files[0]
         episode.replaceFingerprint = "original"
         episode.pictureCheck = .init(state: "checked", stopsAt: nil, duration: nil)
         let healthy = NeedsYouItem.fileAsk(episode, season: season.prefix)
-        XCTAssertEqual(healthy.answers.map(\.title), [Words.tryAgain, Words.keepTheOriginal])
-        guard case .file(.retryFile, _, let retry) = healthy.answers.first?.action else {
-            return XCTFail("A healthy file should offer its own size search again.")
+        guard case .file(.keepOriginal, _, _) = healthy.answers.first?.action,
+              case .file(.allowLarger, _, let retry) = healthy.answers.last?.action else {
+            return XCTFail("A healthy file should offer keeping the original or a larger goal.")
         }
         XCTAssertEqual(retry.relPath, episode.relPath)
         episode.pictureCheck = nil
         XCTAssertEqual(NeedsYouItem.fileAsk(episode, season: season.prefix).answers.map(\.title), healthy.answers.map(\.title))
         let job = episode.waitReason?.sizeSearchJob
         episode.waitReason?.sizeSearchJob = nil
-        XCTAssertFalse(episode.canRetrySizeSearch)
+        XCTAssertFalse(episode.canAnswerSizeSearch)
         episode.waitReason?.sizeSearchJob = job
         episode.pictureCheck = .init(state: "unavailable", stopsAt: nil, duration: nil)
         let unchecked = NeedsYouItem.fileAsk(episode, season: season.prefix)

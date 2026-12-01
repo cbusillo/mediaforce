@@ -3,6 +3,7 @@
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import literal_column, select
@@ -11,8 +12,9 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import encode_jobs
 from mediaforce.library.replacement_state import replaced_sources
-from mediaforce.core.type_defs import object_dict
-from mediaforce.encoding.encode_queue import EncodeRunFile, ACTIVE_ENCODE_JOB_STATUSES, RECENT_ENCODE_JOB_STATUSES, encode_run_manifest_files, encode_run_rel_paths
+from mediaforce.core.type_defs import object_dict, object_list
+from mediaforce.web.runtime.manifest_reads import read_manifest
+from mediaforce.encoding.encode_queue import encode_run_manifest_indexes, EncodeRunFile, ACTIVE_ENCODE_JOB_STATUSES, RECENT_ENCODE_JOB_STATUSES, encode_run_manifest_files, encode_run_rel_paths
 from mediaforce.library.media_scopes import path_matches_scope
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.web.runtime.encode_runtime import encode_writer_cleanup_pending, retained_encode_writer_filter, stopped_size_search_file, unfinished_child_reason
@@ -32,6 +34,17 @@ class FileEncodeOutcome:
         if any(hold["writer_cleanup_pending"] for hold in self.hold_jobs):
             return None
         return stopped_size_search_file(self.job)
+
+
+def stopped_search_item(job: Mapping[str, Any], file: EncodeRunFile) -> tuple[int, dict[str, Any]]:
+    manifest = read_manifest(Path(str(job.get("manifest_path") or ""))) or {}
+    items = object_list(manifest.get("items"))
+    indexes = encode_run_manifest_indexes(job, len(items), strict_indexes=True)
+    if len(indexes) == 1:
+        item = object_dict(items[indexes[0]])
+        if (item.get("library_item_id"), item.get("rel_path")) == file:
+            return indexes[0], item
+    return -1, {}
 
 
 def current_size_search_file(connection: DBClient, job: Mapping[str, Any]) -> EncodeRunFile | None:

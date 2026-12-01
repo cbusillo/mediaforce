@@ -53,6 +53,7 @@ _PERSISTED_ENCODE_HOST_KEYS = (
     "schedule_timezone",
     "scratch_root",
     "scratch_admission_started",
+    "size_search_tools",
     "source_roots",
     "staging_root",
     "start_command",

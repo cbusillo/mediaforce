@@ -37,6 +37,7 @@ from mediaforce.library.candidate_selection import MOTION_HELD_DETAIL, OlderSeas
     restrict_older_season_override_selection, scope_lifecycle_payload_from_decisions, scope_target_size_partition, \
     workflow_eligibility
 from mediaforce.tuning.production_lineage import attach_target_lineage
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.tuning.quality_risk import build_quality_risk_contract
 from mediaforce.tuning.quality_risk import append_quality_risk_record
 from mediaforce.tuning.compression_intent import compression_intent_from_item, compression_intent_from_policy
@@ -49,7 +50,8 @@ from mediaforce.web.runtime.season_redo import archived_redo_items, cartoon_redo
 from mediaforce.web.runtime.manifest_reads import ManifestReader, read_manifest
 from mediaforce.web.runtime.decision_evidence import CadenceSafetyPartition, cadence_queue_partition, \
     cadence_safety_partition, older_season_cadence_payload
-from mediaforce.web.runtime.file_encode_outcomes import current_size_search_file, file_encode_outcomes
+from mediaforce.web.runtime.file_encode_outcomes import current_size_search_file, file_encode_outcomes, stopped_search_item
+from mediaforce.web.runtime.size_search_retry import prepare_changed_search
 from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
 from mediaforce.web.runtime.production_holds import queue_mode, record_holds, release_holds
 from mediaforce.web.runtime.production_approval import NEARER_APPROVAL_CODE, approval_needs_fresh_sample_response, \
@@ -61,7 +63,7 @@ from mediaforce.web.runtime.left_out_files import LeftOutFile, cadence_left_out_
 from mediaforce.web.runtime.encode_runtime import (
     EncodeRetryWaitsForComputerError, encode_retry_waiting_for_computer_reason,
     owner_retry_waiting_for_computer_fields, remove_stale_staging_path, staged_output_cleanup_blocker,
-    staged_output_cleanup_target,
+    staged_output_cleanup_target, unfinished_child_reason, size_exception_question,
 )
 from mediaforce.web.runtime.folder_tuning_helpers import (
     allows_measured_size_quality_tradeoff,
@@ -776,6 +778,7 @@ def queue_folder_encode_action(
         load_latest_failed_target_size_job_state: LoadJobStateFn | None = None,
         validate_scope_action: ValidateScopeActionFn | None = None,
         reserve_preflight: Callable[..., Any] = encode_reserve_preflight,
+        size_search_computers: Callable[[DBClient, MediaforceConfig], list[JobPayload]] | None = None,
         only_library_item_ids: Collection[int] | None = None,
         expected_approval_contract: ActionPayload | None = None,
         release_hold: bool = False,
@@ -834,7 +837,8 @@ def queue_folder_encode_action(
         elif redo and redo["state"] in {"stopped", "running"}:
             return {"ok": False, "message": "This season is reserved for its cartoon redo."}
         # Trying a file held for an unconfirmed stop again is the owner's release of that one file, and only that.
-        released_run = _unconfirmed_stop_of_file(connection, config, scope)
+        held_jobs = _held_queue_jobs(connection, config, scope)
+        released_run = _unconfirmed_stop_of_file(connection, scope, held_jobs)
         if release_hold and released_run is None:
             return {"ok": False, "code": "not_held", "queued_count": 0}
         if released_run is not None and not release_hold:
@@ -893,12 +897,14 @@ def queue_folder_encode_action(
         )
         hold_approval = production_approval_identity(calibration_payload)
         retry_parent = None
+        stopped = None
+        search_file = None
         if size_search_job:
             stopped = load_encode_job(connection, size_search_job)
-            file = current_size_search_file(connection, stopped) if stopped else None
-            if file is None or file.rel_path != normalized_prefix or stopped is None:
+            search_file = current_size_search_file(connection, stopped) if stopped else None
+            if search_file is None or search_file.rel_path != normalized_prefix or stopped is None:
                 return {"ok": False, "message": "This file is no longer waiting for this size search."}
-            only_library_item_ids = [file.library_item_id]
+            only_library_item_ids = [search_file.library_item_id]
             retry_parent = stopped.get("parent_job_id")
         joining_held_files = only_library_item_ids is not None
         only_item_ids = {int(item_id) for item_id in only_library_item_ids or ()}
@@ -975,7 +981,7 @@ def queue_folder_encode_action(
         if queued_contract is None:
             # Publishing could never accept files made under it, so the supported way on is a fresh sample.
             return approval_needs_fresh_sample_response()
-        unconfirmed_stops = _unconfirmed_stop_holds(connection, config, scope)
+        queue_holds = _queue_holds(scope, held_jobs, answered_job=size_search_job)
         if joining_held_files:
             # Held files join as their own run beside the scope's running one, minus any it is making.
             parent_ids = [job["job_id"] for job in load_active_encode_jobs_for_prefix(connection, normalized_prefix)
@@ -1011,7 +1017,7 @@ def queue_folder_encode_action(
                         scope,
                         active_encode_job,
                         recovery_plan,
-                        unconfirmed_stops,
+                        queue_holds,
                     )
                     recovery_left_out.extend(partition_left_out)
                     if recovery_plan is None:
@@ -1237,7 +1243,7 @@ def queue_folder_encode_action(
         if joining_held_files and older_season_selection is None:
             manifest_kwargs["include_library_item_ids"] = only_item_ids
         preview_transaction = None
-        if terminal_job_needs_requeue:
+        if terminal_job_needs_requeue or size_search_job:
             stale_rows = _stale_prefix_encoding_rows_for_requeue(
                 connection,
                 config,
@@ -1261,6 +1267,13 @@ def queue_folder_encode_action(
         finally:
             if preview_transaction is not None:
                 preview_transaction.rollback()
+        if stopped and search_file and manifest["items"]:
+            _, previous_item = stopped_search_item(stopped, search_file)
+            candidate = manifest["items"][0]
+            computers = size_search_computers(connection, config) if size_search_computers else []
+            if not prepare_changed_search(connection, search_file, stopped, previous_item, candidate, computers):
+                return {"ok": False, "code": "size_search_unchanged",
+                        "message": "Keep the original or choose a larger size goal for this file."}
         if season_redo:
             archived_items, missing_originals = archived_redo_items(connection, preflight_config, normalized_prefix,
                                                                {key: value for key, value in remaining.items() if int(key) in only_item_ids})
@@ -1365,7 +1378,7 @@ def queue_folder_encode_action(
             return admission_refusal
         left_out_ids = {file.library_item_id for file in left_out}
         left_out.extend(file for file in refused if file.library_item_id not in left_out_ids)
-        left_out = _with_unconfirmed_stops_left_out(left_out, manifest["items"], unconfirmed_stops)
+        left_out = _with_queue_holds_left_out(left_out, manifest["items"], queue_holds)
         selection = object_dict(manifest.get("selection"))
         # Files accepted later can join this run under the same mode; see ambiguous_motion.
         selection["queue_mode"] = hold_mode
@@ -1447,7 +1460,7 @@ def queue_folder_encode_action(
                 connection,
                 latest_encode_job,
                 set(retry_outside_policy) | set(final_size_miss_indexes)
-                | _manifest_indexes_of(latest_encode_job, unconfirmed_stops.files.keys()),
+                | _manifest_indexes_of(latest_encode_job, queue_holds.files.keys()),
                 prepare_terminal_encode_job_for_requeue_fn,
             )
             queued_item_ids = {int(item.get("library_item_id") or 0) for item in manifest["items"]}
@@ -1456,7 +1469,7 @@ def queue_folder_encode_action(
                 raise EncodeRetryWaitsForComputerError(waiting_for_computer[min(unplanned)])
             # A file waiting for its computer keeps its unfinished file until that computer confirms it.
             _reset_stale_prefix_encoding_items_for_requeue(connection, config, normalized_prefix, now_iso=now_iso,
-                                                           keep_item_ids=waiting_for_computer.keys() | unconfirmed_stops.files.keys())
+                                                           keep_item_ids=waiting_for_computer.keys() | queue_holds.files.keys())
         attach_target_lineage(
             connection, manifest=manifest, calibration=calibration_payload,
             advice_state=advice_state, approval_contract=queued_contract,
@@ -1469,7 +1482,7 @@ def queue_folder_encode_action(
         if manifest_path is None:
             manifest_path = write_manifest(connection, refreshed_config, manifest)
         if not joining_held_files:
-            clear_terminal_encode_jobs_for_prefix_fn(connection, normalized_prefix, unconfirmed_stops.job_ids)
+            clear_terminal_encode_jobs_for_prefix_fn(connection, normalized_prefix, queue_holds.job_ids)
         created_at = now_iso()
         parent_job_id = uuid.uuid4().hex[:12]
         queue_job: JobPayload = {
@@ -1525,6 +1538,8 @@ def queue_folder_encode_action(
                 waiting_for_computer[item_id] for item in shard_items
                 if (item_id := int(item.get("library_item_id") or 0)) in waiting_for_computer
             ), None)
+            if len(shard_items) == 1 and (computer := shard_items[0].get("size_search_computer")):
+                shard["progress"] = {"size_search_computer": computer}
             if waiting_host is not None:
                 shard.update(owner_retry_waiting_for_computer_fields(waiting_host, now_iso=created_at))
                 waiting_notes.extend(
@@ -2223,15 +2238,15 @@ def _recover_active_folder_encode_job(
 
 
 @dataclass(frozen=True, slots=True)
-class _UnconfirmedStopHolds:
+class _QueueHolds:
     files: dict[int, LeftOutFile]
     job_ids: frozenset[str]
 
 
-def _unconfirmed_stop_jobs(
+def _held_queue_jobs(
         connection: DBClient, config: MediaforceConfig, scope: MediaScope,
 ) -> dict[int, tuple[str, list[JobPayload]]]:
-    """Each file in the scope held for an unconfirmed stop, with its path and the runs holding it."""
+    """Each file with a current owner decision, and the runs holding it."""
     rel_paths = {
         int(row["id"]): str(row["rel_path"])
         for row in connection.execute(
@@ -2240,24 +2255,31 @@ def _unconfirmed_stop_jobs(
     }
     held: dict[int, tuple[str, list[JobPayload]]] = {}
     for item_id, outcome in file_encode_outcomes(connection, rel_paths, config=config).items():
-        holds = [job for job in outcome.hold_jobs if job.get("last_failure_kind") == CONTAINMENT_UNPROVEN_FAILURE_KIND]
+        holds = [job for job in outcome.hold_jobs if job.get("last_failure_kind") == CONTAINMENT_UNPROVEN_FAILURE_KIND
+                 or unfinished_child_reason(job)[0] == NO_QUALITY_SAFE_CANDIDATE or size_exception_question(job)]
         if holds:
             held[item_id] = (rel_paths[item_id], holds)
     return held
 
 
-def _unconfirmed_stop_holds(connection: DBClient, config: MediaforceConfig, scope: MediaScope) -> _UnconfirmedStopHolds:
-    if scope.kind == "media_file":
-        return _UnconfirmedStopHolds({}, frozenset())
+def _queue_holds(scope: MediaScope, held_jobs: dict[int, tuple[str, list[JobPayload]]], *, answered_job: str) -> _QueueHolds:
     files: dict[int, LeftOutFile] = {}
     job_ids: set[str] = set()
-    for item_id, (rel_path, holds) in _unconfirmed_stop_jobs(connection, config, scope).items():
-        files[item_id] = LeftOutFile(item_id, rel_path, CONTAINMENT_UNPROVEN_FAILURE_KIND, _UNCONFIRMED_STOP_REASON)
+    for item_id, (rel_path, holds) in held_jobs.items():
+        holds = [job for job in holds if job["job_id"] != answered_job]
+        if not holds:
+            continue
+        if any(job.get("last_failure_kind") == CONTAINMENT_UNPROVEN_FAILURE_KIND for job in holds):
+            if scope.kind == "media_file":
+                continue
+            files[item_id] = LeftOutFile(item_id, rel_path, CONTAINMENT_UNPROVEN_FAILURE_KIND, _UNCONFIRMED_STOP_REASON)
+        else:
+            files[item_id] = LeftOutFile(item_id, rel_path, "size_decision", "Choose whether to keep the original or allow a larger file.")
         job_ids.update(str(job_id) for job in holds for job_id in (job["job_id"], job["parent_job_id"]) if job_id)
-    return _UnconfirmedStopHolds(files, frozenset(job_ids))
+    return _QueueHolds(files, frozenset(job_ids))
 
 
-def _unconfirmed_stop_of_file(connection: DBClient, config: MediaforceConfig, scope: MediaScope) -> JobPayload | None:
+def _unconfirmed_stop_of_file(connection: DBClient, scope: MediaScope, held_jobs: dict[int, tuple[str, list[JobPayload]]]) -> JobPayload | None:
     """The stopped run holding exactly this one file for an unconfirmed stop, narrowed to that file.
 
     Retrying it then cleans up and requeues this file alone, the way a season retry narrows a run to
@@ -2265,8 +2287,10 @@ def _unconfirmed_stop_of_file(connection: DBClient, config: MediaforceConfig, sc
     """
     if scope.kind != "media_file":
         return None
-    for item_id, (_rel_path, holds) in _unconfirmed_stop_jobs(connection, config, scope).items():
+    for item_id, (_rel_path, holds) in held_jobs.items():
         for hold in holds:
+            if hold.get("last_failure_kind") != CONTAINMENT_UNPROVEN_FAILURE_KIND:
+                continue
             job = load_encode_job(connection, str(hold["job_id"]))
             if job is not None and (indexes := _manifest_indexes_of(job, {item_id})):
                 return {**job, "job_kind": "single", "manifest_indexes": sorted(indexes)}
@@ -2290,14 +2314,14 @@ def _record_hold_release(
         ))
 
 
-def _with_unconfirmed_stops_left_out(
+def _with_queue_holds_left_out(
         left_out: list[LeftOutFile],
         items: list[FolderItem],
-        unconfirmed_stops: _UnconfirmedStopHolds,
+        queue_holds: _QueueHolds,
 ) -> list[LeftOutFile]:
     item_ids = {int(item.get("library_item_id") or 0) for item in items}
-    held = [file for item_id, file in unconfirmed_stops.files.items() if item_id in item_ids]
-    return [*(file for file in left_out if file.library_item_id not in unconfirmed_stops.files), *held]
+    held = [file for item_id, file in queue_holds.files.items() if item_id in item_ids]
+    return [*(file for file in left_out if file.library_item_id not in queue_holds.files), *held]
 
 
 def _manifest_indexes_of(job: JobPayload, library_item_ids: Collection[int]) -> set[int]:
@@ -2354,7 +2378,7 @@ def _partition_active_recovery_plan(
         scope: MediaScope,
         active_encode_job: JobPayload,
         recovery_plan: tuple[list[JobPayload], list[int]],
-        unconfirmed_stops: "_UnconfirmedStopHolds",
+        queue_holds: "_QueueHolds",
 ) -> tuple[tuple[list[JobPayload], list[int]] | None, list[LeftOutFile]]:
     """Recover the failed children that pass; leave each other child failed with its reason."""
     children, indexes = recovery_plan
@@ -2374,8 +2398,8 @@ def _partition_active_recovery_plan(
                 "The folder's saved plan does not say which file this is. Prepare the folder again to retry it.",
             )
     for index, item_id in item_id_by_index.items():
-        if item_id in unconfirmed_stops.files:
-            left_out_by_index[index] = unconfirmed_stops.files[item_id]
+        if item_id in queue_holds.files:
+            left_out_by_index[index] = queue_holds.files[item_id]
     cadence_ids = [
         item_id
         for index, item_id in item_id_by_index.items()

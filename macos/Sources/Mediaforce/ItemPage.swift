@@ -384,7 +384,7 @@ struct ItemPage: View {
 
 enum ItemAction: Equatable {
     case replaceDamaged(String?), addBeside, searchMovie
-    case retryFile, makeAgain, keepThisCopy, putOriginalBack, allowLarger, keepOriginal, releaseHold, compressAsIs
+    case makeAgain, keepThisCopy, putOriginalBack, allowLarger, keepOriginal, releaseHold, compressAsIs
 }
 
 /// A step on the whole season or title, as its page state offers it.
@@ -489,9 +489,11 @@ struct WaitingFiles: View {
                         ProgressView().controlSize(.small)
                     } else if file.leadsWithReplacement {
                         Button(file.replacementAction) { act(file, .replaceDamaged(nil)) }
-                    } else if file.canRetrySizeSearch {
-                        Button(Words.tryAgain) { act(file, .retryFile) }
+                    } else if file.canAnswerSizeSearch {
                         Button(Words.keepTheOriginal) { act(file, .keepOriginal) }
+                        if let goal = file.waitReason?.largerGoalBytes {
+                            Button(Words.tryLargerGoal(goal)) { act(file, .allowLarger) }
+                        }
                     }
                     if let question = file.sizeQuestion {
                         Button(Words.keepTheOriginal) { act(file, .keepOriginal) }
