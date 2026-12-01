@@ -60,15 +60,17 @@ _EDITION_PATTERNS = (
 _TITLE_YEAR_SUFFIX = re.compile(r"\s*[([{](?:18|19|20)\d{2}[)\]}]\s*$")
 
 
-_STEREO_PROJECTION = r"(?:(?:lr|sbs|tb)[ ._-](?:180|360)|(?:180|360)[ ._-](?:lr|sbs|tb))"
+def _tag_pattern(*alternatives: str) -> re.Pattern[str]:
+    tags = "|".join(alternatives)
+    return re.compile(r"(?<![^\W_])(?:" + tags + r")(?![^\W_])", re.IGNORECASE)
+
+
+_STEREO_PROJECTION = r"(?:lr|sbs|tb)[ ._-](?:180|360)|(?:180|360)[ ._-](?:lr|sbs|tb)"
 _ENCODE_TAG = (r"\d{3,4}[pi]|uhd|blu[- ]?ray|bdrip|web[- ]?(?:rip|dl)|remux|"
                r"[hx] ?26[45]|hevc|avc|av1|truehd|e?ac3|dts|aac\d{0,2}|ddp?\d{1,2}|\d{1,2}bit")
-_RELEASE_TAG = re.compile(rf"(?<!\w)(?:{_ENCODE_TAG}|[468]k|{_STEREO_PROJECTION})(?![a-z0-9])", re.IGNORECASE)
-_ENCODE_MARKER = re.compile(rf"(?<!\w)(?:{_ENCODE_TAG})(?![a-z0-9])", re.IGNORECASE)
-_VR_TAG = re.compile(
-    rf"(?<![^\W_])(?:\d{{3,5}}[x×]\d{{3,5}}|\d{{2,3}}(?:\.\d{{1,3}})?fps|[2-9]k|3d|"
-    rf"oculus(?:[ ._-]?rift)?|uhq|{_STEREO_PROJECTION}|{_ENCODE_TAG})(?![^\W_])", re.IGNORECASE,
-)
+_RELEASE_TAG = _tag_pattern(_ENCODE_TAG, r"[468]k", _STEREO_PROJECTION)
+_ENCODE_MARKER = _tag_pattern(_ENCODE_TAG)
+_VR_TAG = _tag_pattern(_ENCODE_TAG, _STEREO_PROJECTION, r"\d{3,5}[x×]\d{3,5}|\d{2,3}(?:\.\d{1,3})?fps|[2-9]k|3d|oculus(?:[ ._-]?rift)?|uhq")
 
 
 def without_vr_suffix(name: str) -> str:

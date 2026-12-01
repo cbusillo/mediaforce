@@ -160,8 +160,9 @@ class MediaScope:
 
     def for_display(self, name: CatalogName) -> "MediaScope":
         parent = self.parent_title
-        if self.domain == "other" and self.parent_prefix and self.parent_prefix != self.root:
-            parent = name(self.parent_prefix, folder=True)
+        parent_prefix = self.parent_prefix
+        if self.domain == "other" and parent_prefix is not None and parent_prefix != self.root:
+            parent = name(parent_prefix, folder=True)
         return replace(self, title=self.display_title(name), parent_title=parent)
 
     def includes(self, rel_path: str) -> bool:
