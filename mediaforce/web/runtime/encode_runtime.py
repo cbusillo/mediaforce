@@ -2021,29 +2021,8 @@ def encode_job_manifest_totals(
         *,
         manifest_items_cache: dict[Path, list[dict[str, Any]] | None] | None = None,
 ) -> dict[str, Any]:
-    manifest_path = Path(str(job.get("manifest_path") or "")).expanduser()
     fallback_item_count = int_value(job.get("item_count"))
-    if manifest_items_cache is not None and manifest_path in manifest_items_cache:
-        manifest_items = manifest_items_cache[manifest_path]
-    else:
-        manifest_items = None
-        if manifest_path.exists():
-            try:
-                payload = json.loads(manifest_path.read_text())
-            except (OSError, json.JSONDecodeError):
-                pass
-            else:
-                manifest_items = [object_dict(item) for item in object_list(payload.get("items"))]
-        if manifest_items_cache is not None:
-            manifest_items_cache[manifest_path] = manifest_items
-    if manifest_items is None:
-        return {
-            "total_item_count": fallback_item_count,
-            "total_duration_seconds": 0.0,
-            "total_source_size_bytes": 0,
-        }
-    indexes = _manifest_indexes_for_job(job, manifest_items)
-    items = [manifest_items[index] for index in indexes if 0 <= index < len(manifest_items)]
+    items = _encode_job_estimate_items(job, manifest_items_cache=manifest_items_cache if manifest_items_cache is not None else {})
     return {
         "total_item_count": len(items) or fallback_item_count,
         "total_duration_seconds": sum(float_value(item.get("duration_seconds")) for item in items),
@@ -3744,7 +3723,7 @@ def _encode_job_estimate_items(
         manifest_items_cache: dict[Path, list[dict[str, Any]] | None],
         strict_indexes: bool = False,
 ) -> list[dict[str, Any]]:
-    manifest_path = Path(str(job.get("manifest_path") or "").strip())
+    manifest_path = Path(str(job.get("manifest_path") or "").strip()).expanduser()
     if manifest_path not in manifest_items_cache:
         try:
             manifest_stat = manifest_path.stat()
