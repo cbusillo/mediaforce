@@ -1,12 +1,12 @@
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Mapping
+from typing import Any, Literal, Mapping, Protocol
 
 from sqlalchemy import and_, exists, literal, or_, select, true, union_all
 
@@ -74,13 +74,18 @@ def distinct_media_names(paths: Iterable[str], media_type: str, folders: frozens
             if len(set(versions.values())) == len(members):
                 names.update({path: f"{name}, {version} copy" for path, version in versions.items()})
                 continue
-        for index, path in enumerate(sorted(members), 1):
-            kind = "folder" if path in folders else "file"
-            names[path] = f"{name}, {kind} {index}"
+        for kind, copies in (("folder", folders.intersection(members)), ("file", set(members).difference(folders))):
+            for index, path in enumerate(sorted(copies), 1):
+                suffix = f"{kind} {index}" if len(copies) > 1 else kind
+                names[path] = f"{name}, {suffix}"
     return names
 
 
-_request_names: ContextVar[tuple[DBClient, Callable[[str], str]] | None] = ContextVar("media_file_names", default=None)
+class CatalogName(Protocol):
+    def __call__(self, path: str, *, folder: bool = False) -> str: ...
+
+
+_request_names: ContextVar[tuple[DBClient, CatalogName] | None] = ContextVar("catalog_media_names", default=None)
 
 
 @contextmanager
@@ -92,7 +97,7 @@ def file_name_snapshot(connection: DBClient, library_types: Mapping[str, str]) -
         _request_names.reset(token)
 
 
-def catalog_media_names(connection: DBClient, library_types: Mapping[str, str]) -> Callable[[str], str]:
+def catalog_media_names(connection: DBClient, library_types: Mapping[str, str]) -> CatalogName:
     snapshot = _request_names.get()
     if snapshot is not None and snapshot[0] is connection:
         return snapshot[1]
@@ -109,17 +114,17 @@ def catalog_media_names(connection: DBClient, library_types: Mapping[str, str]) 
             return distinct_media_names(paths, domain, folders)
         return distinct_media_names(paths, domain)
 
-    def name(path: str) -> str:
+    def name(path: str, *, folder: bool = False) -> str:
         root, _, member = path.partition("/")
-        domain = library_types.get(root, "other")
-        if domain == "spatial":
-            domain = "other"
+        domain = _scope_domain(root, library_types)
+        if folder and (domain != "other" or not member or "/" in member):
+            return _folder_title(PurePosixPath(path).name, domain)
         if domain in {"movie", "other"}:
             prefix = f"{root}/{member.partition('/')[0]}" if "/" in member else root
             labels = sibling_names(prefix, domain)
             if path in labels:
                 return labels[path]
-        return media_file_name(path, domain)
+        return _folder_title(PurePosixPath(path).name, domain) if folder else media_file_name(path, domain)
 
     return name
 
@@ -145,6 +150,19 @@ class MediaScope:
     scope_label: str
     parent_prefix: str | None = None
     parent_title: str | None = None
+
+    def display_title(self, name: CatalogName) -> str:
+        if self.match == "exact_item":
+            return name(self.prefix)
+        if self.kind == "media_folder":
+            return name(self.prefix, folder=True)
+        return self.title
+
+    def for_display(self, name: CatalogName) -> "MediaScope":
+        parent = self.parent_title
+        if self.domain == "other" and self.parent_prefix and self.parent_prefix != self.root:
+            parent = name(self.parent_prefix, folder=True)
+        return replace(self, title=self.display_title(name), parent_title=parent)
 
     def includes(self, rel_path: str) -> bool:
         return path_matches_scope(rel_path, self)
@@ -330,7 +348,6 @@ def resolve_media_scopes(
                 )
             ).scalars().all()
         )
-    catalog_name = catalog_media_names(connection, library_types or {})
     scopes_by_prefix: dict[str, MediaScope] = {}
     for prefix in unique_prefixes:
         exact_rows = exact_presence.get(prefix, [])
@@ -347,16 +364,11 @@ def resolve_media_scopes(
                 f"Media scope {prefix!r} is ambiguous because it is both an item and a folder prefix."
             )
         exact_match = bool(active_exact_count or (exact_rows and not active_descendant_match))
-        scope = media_scope_from_prefix(
+        scopes_by_prefix[prefix] = media_scope_from_prefix(
             prefix,
             match="exact_item" if exact_match else "descendants",
             library_types=library_types,
         )
-        if scope.domain == "other" and scope.kind == "media_folder" and scope.parent_prefix == scope.root:
-            scope = replace(scope, title=catalog_name(prefix))
-        if scope.domain == "other" and scope.parent_prefix and scope.parent_prefix.count("/") == 1:
-            scope = replace(scope, parent_title=catalog_name(scope.parent_prefix))
-        scopes_by_prefix[prefix] = scope
     return [scopes_by_prefix[prefix] for prefix in normalized_prefixes if prefix in scopes_by_prefix]
 
 

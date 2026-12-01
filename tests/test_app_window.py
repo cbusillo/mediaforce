@@ -30,7 +30,7 @@ from mediaforce.library.evidence_queue import evidence_queue_summary
 from mediaforce.library.replacement_state import record_replacement
 from mediaforce.web.runtime import host_status
 from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, samples_to_remake
-from mediaforce.web.runtime.app_window import app_window_payload, tv_shows_payload
+from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, tv_shows_payload
 from mediaforce.web.runtime.host_runtime import _running_encode_jobs_for_hosts
 from mediaforce.web.runtime.encode_scheduler import format_eta_seconds
 
@@ -1162,6 +1162,18 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
         assert titles[prefix].startswith("Dr. Cedar Field Notes")
         assert "5K" not in titles[prefix] and "8K" not in titles[prefix]
         assert json.loads(item(prefix).body)["title"] == titles[prefix]
+    with open_db(window_config.paths.db_path) as db:
+        for prefix in (collection, second_collection):
+            _encode_job(db, prefix, status="running")
+            db.execute(calibration_jobs.insert().values(
+                job_id=prefix, prefix=prefix, status="pending_review", lane="sample", action="sample",
+                host_json="{}", policy_json="{}", sample_item_json="{}", created_at=NOW, updated_at=NOW, finished_at=NOW,
+            ))
+        config = load_config(window_config.paths.config_path)
+        cards = library_file_sample_cards(db, config, web_app._page_state_sources(), set())
+        assert {card["prefix"]: card["show"] for card in cards} == {prefix: titles[prefix] for prefix in (collection, second_collection)}
+    work = json.loads(_get_response(app, "/api/app/main-window").body)["work"]
+    assert {row["prefix"]: row["show"] for row in work["running_seasons"]} == {card["prefix"]: card["show"] for card in cards}
     files = json.loads(item(collection).body)["files"]
     assert {file["rel_path"]: file["name"] for file in files} == {path: Path(path).name for path in clips}
     assert len({file["display_name"] for file in files}) == len(clips)

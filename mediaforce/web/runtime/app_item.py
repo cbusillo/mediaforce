@@ -115,6 +115,7 @@ def item_payload(
         lifecycle = scope_lifecycle_payload_from_decisions(scope.prefix, decisions, motion_holds)
         file_name = catalog_media_names(connection, config.library_type_map)
         names = {item.rel_path: file_name(item.rel_path) for item in items}
+        title = scope.display_title(file_name)
         sound_facts = sound(scope.prefix) if scope.domain == "tv" else None
     movie_decisions = {decision.item_id: decision for decision in decisions} if scope.domain == "movie" else {}
     can_compress = scope.root in config.source_root_map
@@ -184,7 +185,7 @@ def item_payload(
         "domain": scope.domain,
         "kind": scope.kind,
         **_identity(scope),
-        "title": names[scope.prefix] if scope.match == "exact_item" else scope.title,
+        "title": title,
         "parent_prefix": scope.parent_prefix,
         "files": files,
         "sound": _sound(sound_facts),

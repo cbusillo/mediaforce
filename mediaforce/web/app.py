@@ -1396,9 +1396,7 @@ def create_app(
                 normalized_prefix,
                 library_types=config.library_type_map,
             )
-            if media_scope.match == "exact_item" and media_scope.domain != "tv":
-                name = catalog_media_names(connection, config.library_type_map)(normalized_prefix)
-                media_scope = replace(media_scope, title=name)
+            media_scope = media_scope.for_display(catalog_media_names(connection, config.library_type_map))
             movie_context = None
             other_context = None
             if media_scope.domain == "movie":
