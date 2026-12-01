@@ -211,7 +211,8 @@ final class NeedsYouTests: XCTestCase {
              "stage": "needs_you", "bytes": 4000, "original_backup": false,
              "size_question": ["job_id": "job-\(id)", "goal_bytes": 1200, "smallest_quality_safe_bytes": 1800]] as [String: Any]
         }
-        let data = try JSONSerialization.data(withJSONObject: ["prefix": prefix, "domain": "tv", "kind": "tv_season", "title": "Season 6", "files": rows])
+        let show = String(prefix.split(separator: "/").dropLast().joined(separator: "/"))
+        let data = try JSONSerialization.data(withJSONObject: ["prefix": show, "domain": "tv", "kind": "tv_series", "title": "Suits", "files": rows])
         var detail = try JSONDecoder.mediaforce.decode(ItemFacts.self, from: data)
         let files = detail.files
         window.settleSizeQuestion(files[0], in: &detail, allowLarger: false)

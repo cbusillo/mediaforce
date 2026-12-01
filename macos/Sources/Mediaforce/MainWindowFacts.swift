@@ -20,8 +20,13 @@ struct MainWindowFacts: Decodable, Sendable {
     mutating func settleSizeQuestion(_ file: ItemFacts.File, in details: inout ItemFacts, allowLarger: Bool) {
         guard details.settleSizeQuestion(file, allowLarger: allowLarger) else { return }
         work.filesNeedingYou.removeAll { $0.libraryItemId == file.id }
-        if !details.waiting.contains(where: { $0.needsFileDecision != false }) && !details.motionFiles.contains(where: \.needsMotionChoice) {
-            work.seasonsNeedingYou.removeAll { $0.prefix == details.prefix && $0.action == "review_files" }
+        work.seasonsNeedingYou.removeAll { season in
+            let folder = season.prefix + "/"
+            guard season.action == "review_files", file.relPath.hasPrefix(folder),
+                  details.prefix == season.prefix || season.prefix.hasPrefix(details.prefix + "/") else { return false }
+            return !details.files.contains { sibling in
+                sibling.relPath.hasPrefix(folder) && (sibling.needsMotionChoice || (sibling.needsYou && sibling.needsFileDecision != false))
+            }
         }
     }
 

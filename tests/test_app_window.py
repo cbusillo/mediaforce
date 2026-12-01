@@ -848,7 +848,9 @@ def test_answering_the_last_file_size_question_settles_its_shelf_and_window(
     names = ["Show.S01E01.mkv", "Show.S01E02.mkv"] if prefix.startswith("tv/") else ["Feature.mkv"]
     paths = [f"{prefix}/{name}" for name in names]
     with open_db(window_config.paths.db_path) as db:
-        _encode_job(db, prefix, status="failed")
+        if prefix.startswith("tv/"):
+            _item(db, f"{prefix}/Show.S01E03.mkv", size=4_000_000_000)
+        _encode_job(db, paths[0], status="failed")
         db.execute(encode_jobs.update().values(created_at="2025-01-01", manifest_path=str(window_config.paths.project_root / "expired.json")))
         for path in paths:
             file_id = _item(db, path, size=4_000_000_000)
@@ -857,7 +859,7 @@ def test_answering_the_last_file_size_question_settles_its_shelf_and_window(
         _encode_job(db, prefix, status="needs_attention")
         parent = (encode_jobs.c.prefix == prefix) & (encode_jobs.c.status == "needs_attention")
         db.execute(encode_jobs.update().where(parent).values(job_kind="folder", error="target_band_violates_quality_floor"))
-        db.execute(encode_jobs.update().where(encode_jobs.c.prefix.in_(paths)).values(
+        db.execute(encode_jobs.update().where(encode_jobs.c.prefix.in_(paths), encode_jobs.c.status == "needs_attention").values(
             prefix=prefix, parent_job_id=db.scalar(select(encode_jobs.c.job_id).where(parent)), job_kind="shard", manifest_indexes_json="[0]",
         ))
     app = create_app(window_config.paths.config_path)
@@ -885,8 +887,9 @@ def test_answering_the_last_file_size_question_settles_its_shelf_and_window(
     assert not (work["titles_needing_you"] or work["seasons_needing_you"] or work["files_needing_you"])
     row = shelf()
     assert not row["needs_you"]
-    assert row["state"] == ("making_season" if allow else "finished")
-    assert {file["stage"] for file in json.loads(detail(prefix).body)["files"]} == {"waiting" if allow else "kept_original"}
+    if allow or not prefix.startswith("tv/"):
+        assert row["state"] == ("making_season" if allow else "finished")
+    assert {file["stage"] for file in json.loads(detail(prefix).body)["files"] if file["rel_path"] in paths} == {"waiting" if allow else "kept_original"}
 
 
 def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_config: MediaforceConfig) -> None:

@@ -329,6 +329,7 @@ struct ItemPage: View {
             }
             if result.ok {
                 facts = model.afterFileAnswer(action, file, in: facts)
+                if action == .keepOriginal || action == .allowLarger { await model.refresh() }
             } else {
                 notice = ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message))
             }

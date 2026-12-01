@@ -770,6 +770,7 @@ def _path_ancestors(prefix: str) -> Iterator[str]:
 
 class _JobFiles:
     def __init__(self, connection: DBClient) -> None:
+        self._connection = connection
         self._files: dict[str, tuple[str, ...]] = {}
         self.replaced_since = replaced_sources(connection)
 
@@ -782,6 +783,12 @@ class _JobFiles:
             }))
             self._files[job_id] = paths or ((row["prefix"],) if row["prefix"] in self.replaced_since else ())
         return self._files[job_id]
+
+    def files_in_scope(self, row: DBRow, scope: MediaScope) -> tuple[str, ...]:
+        path = library_items.c.rel_path
+        return tuple(self._connection.scalars(select(path).where(
+            scope_rel_path_filter(path, scope), scope_rel_path_filter(path, str(row["prefix"] or "")),
+        )))
 
     def replaced(self, row: DBRow, path: str) -> bool:
         when = self.replaced_since.get(path)
@@ -963,7 +970,9 @@ def _current_file_problems(
             if not files:
                 if part["status"] == "completed":
                     continue
-                return _CurrentFileProblems(None, frozenset(kept_paths))
+                if not kept_paths:
+                    return _CurrentFileProblems(None, frozenset())
+                files = part_files.files_in_scope(part, scope)
             for rel_path in files:
                 if rel_path in newest_by_file or not path_matches_scope(rel_path, scope):
                     continue
