@@ -1,7 +1,7 @@
 import json
 from collections import Counter
 from itertools import batched
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple
 
 from sqlalchemy import Select, literal_column, or_, select
@@ -11,8 +11,9 @@ from mediaforce.core.db import DBRow
 from mediaforce.core.db_tables import encode_jobs
 from mediaforce.core.db_tables import library_items
 from mediaforce.core.db_tables import staged_artifacts
+from mediaforce.core.type_defs import object_dict
 from mediaforce.encoding.encode_queue import DISPLAY_ENCODE_JOB_KINDS, encode_run_manifest_rel_paths, \
-    unfinished_breakdown_groups, unfinished_breakdown_summary
+    size_answer_keeps_original, unfinished_breakdown_groups, unfinished_breakdown_summary
 from mediaforce.encoding.plain_failure import no_reachable_quality_setting, plain_failure_summary
 from mediaforce.library.replacement_state import replaced_sources
 from mediaforce.encoding.quality import CONTAINMENT_UNPROVEN_FAILURE_KIND
@@ -118,6 +119,7 @@ class ScopeJobStates:
     """
     overlapping: ScopeJobLane | None
     own: ScopeJobLane | None
+    kept_paths: frozenset[str] = frozenset()
 
 
 NO_SCOPE_JOBS = ScopeJobStates(overlapping=None, own=None)
@@ -461,6 +463,12 @@ def _build_folder_state(
         *,
         job_states: ScopeJobStates,
 ) -> FolderWorkflowState:
+    if job_states.kept_paths:
+        items = tuple(
+            replace(item, state="kept_original", lane="none", motion_held=False, blocker=None)
+            if item.rel_path in job_states.kept_paths and item.state in {"encode_candidate", "held", "idle"}
+            else item for item in items
+        )
     lane_counts = Counter(item.lane for item in items)
     state_counts = Counter(item.state for item in items)
     blockers = list(dict.fromkeys(
@@ -681,7 +689,7 @@ def encode_job_attention_counts(
     counts: dict[str, dict[str, int]] = {}
     for scope in scopes:
         scope_rows = overlapping(scope)
-        problems = _current_file_problems(scope, scope_rows, part_files)
+        problems, size_kept = _current_file_problems(scope, scope_rows, part_files)
         for job in jobs:
             if job["prefix"] != scope.prefix:
                 continue
@@ -689,7 +697,7 @@ def encode_job_attention_counts(
             if problems is None:
                 continue
             statuses = Counter(status for path, (status, run) in problems.items()
-                               if path not in settled and str(run["job_id"]) == job_id)
+                               if path not in settled and path not in size_kept and str(run["job_id"]) == job_id)
             counts[job_id] = {"left_out_needs_attention_item_count": statuses["needs_attention"],
                               "left_out_failed_item_count": statuses["failed"] + statuses["stopped"]}
     return counts
@@ -762,6 +770,7 @@ def _path_ancestors(prefix: str) -> Iterator[str]:
 
 class _JobFiles:
     def __init__(self, connection: DBClient) -> None:
+        self._connection = connection
         self._files: dict[str, tuple[str, ...]] = {}
         self.replaced_since = replaced_sources(connection)
 
@@ -774,6 +783,12 @@ class _JobFiles:
             }))
             self._files[job_id] = paths or ((row["prefix"],) if row["prefix"] in self.replaced_since else ())
         return self._files[job_id]
+
+    def files_in_scope(self, row: DBRow, scope: MediaScope) -> tuple[str, ...]:
+        path = library_items.c.rel_path
+        return tuple(self._connection.scalars(select(path).where(
+            scope_rel_path_filter(path, scope), scope_rel_path_filter(path, str(row["prefix"] or "")),
+        )))
 
     def replaced(self, row: DBRow, path: str) -> bool:
         when = self.replaced_since.get(path)
@@ -796,7 +811,12 @@ def _scope_job_states(
         settled_paths: frozenset[str] = frozenset(),
 ) -> ScopeJobStates:
     own_rows = [row for row in overlapping_rows if not _job_is_wider(scope, str(row["prefix"] or ""))]
+    kept_paths = frozenset()
+    if any(_size_kept_path(row) for row in overlapping_rows):
+        kept_paths = _current_file_problems(scope, overlapping_rows, part_files).kept_paths
+        settled_paths |= kept_paths
     return ScopeJobStates(
+        kept_paths=kept_paths,
         overlapping=_encode_job_workflow_state(
             overlapping_rows,
             counts_for_scope=_wider_run_filter(scope, overlapping_rows, part_files),
@@ -908,11 +928,31 @@ def _wider_run_filter(
     return counts_for_scope
 
 
+def _size_kept_path(row: DBRow) -> str | None:
+    if row["status"] != "needs_attention" or row["last_failure_kind"] == CONTAINMENT_UNPROVEN_FAILURE_KIND:
+        return None
+    progress = row["progress_json"] or ""
+    if "owner_size_decision" not in progress:
+        return None
+    try:
+        analysis = object_dict(object_dict(json.loads(progress)).get("failure_analysis"))
+    except (ValueError, TypeError):
+        return None
+    if size_answer_keeps_original(analysis):
+        return str(analysis.get("item_rel_path") or "") or None
+    return None
+
+
+class _CurrentFileProblems(NamedTuple):
+    problems: dict[str, tuple[str, DBRow]] | None
+    kept_paths: frozenset[str]
+
+
 def _current_file_problems(
         scope: MediaScope,
         overlapping_rows: list[DBRow],
         part_files: _JobFiles,
-) -> dict[str, tuple[str, DBRow]] | None:
+) -> _CurrentFileProblems:
     runs = [row for row in overlapping_rows if row["job_kind"] in DISPLAY_ENCODE_JOB_KINDS]
     # Runs older than the oldest one that needs attention cannot bring a problem back.
     parts_by_parent = _parts_by_parent(overlapping_rows)
@@ -921,21 +961,28 @@ def _current_file_problems(
                       part["status"] in ATTENTION_JOB_STATUSES for part in parts_by_parent.get(str(run["job_id"]), ())
                   )), default=-1)
     newest_by_file: dict[str, tuple[str, DBRow]] = {}
+    kept_paths: set[str] = set()
     for run in runs[:oldest + 1]:
         # Within a run, a file's later part (a retry) comes first and replaces its earlier one.
         for part in parts_by_parent.get(str(run["job_id"])) or [run]:
-            files = part_files(part)
+            kept = _size_kept_path(part)
+            files = part_files(part) or ((kept,) if kept else ())
             if not files:
                 if part["status"] == "completed":
                     continue
-                return None
+                if not kept_paths:
+                    return _CurrentFileProblems(None, frozenset())
+                files = part_files.files_in_scope(part, scope)
             for rel_path in files:
-                if path_matches_scope(rel_path, scope):
-                    status = "original_replaced" if part_files.replaced(part, rel_path) else str(part["status"])
-                    newest_by_file.setdefault(rel_path, (status, run))
-    return {
-        rel_path: (status, run) for rel_path, (status, run) in newest_by_file.items() if status == "original_replaced" or status in ATTENTION_JOB_STATUSES
-    }
+                if rel_path in newest_by_file or not path_matches_scope(rel_path, scope):
+                    continue
+                if kept == rel_path:
+                    kept_paths.add(rel_path)
+                status = "original_replaced" if part_files.replaced(part, rel_path) else str(part["status"])
+                newest_by_file[rel_path] = (status, run)
+    problems = {path: (status, run) for path, (status, run) in newest_by_file.items()
+                if status == "original_replaced" or status in ATTENTION_JOB_STATUSES}
+    return _CurrentFileProblems(problems, frozenset(kept_paths))
 
 
 def _run_holding_a_file(
@@ -948,7 +995,7 @@ def _run_holding_a_file(
                   and row["last_failure_kind"] == CONTAINMENT_UNPROVEN_FAILURE_KIND]
     if not held_parts:
         return None
-    problems = _current_file_problems(scope, overlapping_rows, part_files) or {}
+    problems = _current_file_problems(scope, overlapping_rows, part_files).problems or {}
     return next((problems[path][1] for part in held_parts for path in part_files(part)
                  if path in problems and problems[path][0] != "original_replaced" and path not in settled_paths), None)
 
@@ -972,7 +1019,7 @@ def _wider_run_attention(
 
     def attention_run(latest: DBRow) -> DBRow | None:
         wider = _job_is_wider(scope, str(latest["prefix"] or ""))
-        problems = _current_file_problems(scope, overlapping_rows, part_files)
+        problems = _current_file_problems(scope, overlapping_rows, part_files).problems
         if problems is None:
             return latest
         open_problem = next((run for rel_path, (status, run) in problems.items() if status != "original_replaced" and rel_path not in settled_paths), None)

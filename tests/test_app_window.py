@@ -15,6 +15,7 @@ from mediaforce.encoding.cadence import reclassify_cadence_summary
 from test_web_route_security import _get_response, _json_request, _route_endpoint
 
 from mediaforce.core.config import MediaforceConfig, load_config
+from mediaforce.tuning.compression_intent import CompressionIntentV1
 from mediaforce.web import app as web_app
 from mediaforce.web.app import create_app
 from mediaforce.core.db import DBClient, open_db
@@ -789,11 +790,18 @@ def window_config(tmp_path: Path) -> MediaforceConfig:
 
 def _size_question_job(db: DBClient, path: str, file_id: int, manifest: Path) -> None:
     _encode_job(db, path, status="needs_attention")
-    manifest.write_text(json.dumps({"items": [{"library_item_id": file_id, "rel_path": path}]}), encoding="utf-8")
-    db.execute(encode_jobs.update().values(manifest_path=str(manifest), progress_json=json.dumps({"failure_analysis": {
+    manifest.write_text(json.dumps({"items": [{
+        "library_item_id": file_id, "rel_path": path, "source_size_bytes": 8000, "duration_seconds": 1,
+        "compression_intent": CompressionIntentV1("balanced", "operator", True).to_payload(),
+        "resolved_policy": {"video": {"target_size_bytes": 1200, "max_encoded_percent": 80}},
+    }]}), encoding="utf-8")
+    analysis = {
         "kind": "quality_floor_size_conflict", "retry_strategy": "needs_operator_approval",
         "target_size_bytes": 1200, "proposed_target_size_bytes": 1800, "item_rel_path": path,
-    }})))
+    }
+    db.execute(encode_jobs.update().where(encode_jobs.c.prefix == path, encode_jobs.c.status == "needs_attention").values(
+        manifest_path=str(manifest), error="target_band_violates_quality_floor", progress_json=json.dumps({"failure_analysis": analysis}),
+    ))
 
 
 @pytest.mark.parametrize("root", ["movies", "other"])
@@ -829,6 +837,59 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
     work = json.loads(asyncio.run(window()).body)["work"]
     assert [problem["path"] for problem in work["replacement_problems"]] == [path]
     assert not work["files_needing_you"]
+
+
+@pytest.mark.parametrize("prefix", ["movies/Concert", "other/Festival", "tv/Show/Season 1"])
+@pytest.mark.parametrize("allow", [False, True])
+def test_answering_the_last_file_size_question_settles_its_shelf_and_window(
+        window_config: MediaforceConfig, prefix: str, allow: bool,
+) -> None:
+    _enable_library_types(window_config)
+    names = ["Show.S01E01.mkv", "Show.S01E02.mkv"] if prefix.startswith("tv/") else ["Feature.mkv"]
+    paths = [f"{prefix}/{name}" for name in names]
+    with open_db(window_config.paths.db_path) as db:
+        if prefix.startswith("tv/"):
+            _item(db, f"{prefix}/Show.S01E03.mkv", size=4_000_000_000)
+        _encode_job(db, paths[0], status="failed")
+        db.execute(encode_jobs.update().values(created_at="2025-01-01", manifest_path=str(window_config.paths.project_root / "expired.json")))
+        for path in paths:
+            file_id = _item(db, path, size=4_000_000_000)
+            _size_question_job(db, path, file_id, window_config.paths.project_root / f"{file_id}.json")
+        db.execute(library_items.update().values(duration_seconds=3600, width=1920, height=1080))
+        _encode_job(db, prefix, status="needs_attention")
+        parent = (encode_jobs.c.prefix == prefix) & (encode_jobs.c.status == "needs_attention")
+        db.execute(encode_jobs.update().where(parent).values(job_kind="folder", error="target_band_violates_quality_floor"))
+        db.execute(encode_jobs.update().where(encode_jobs.c.prefix.in_(paths), encode_jobs.c.status == "needs_attention").values(
+            prefix=prefix, parent_job_id=db.scalar(select(encode_jobs.c.job_id).where(parent)), job_kind="shard", manifest_indexes_json="[0]",
+        ))
+    app = create_app(window_config.paths.config_path)
+
+    def read(page: str) -> dict[str, Any]:
+        return json.loads(_get_response(app, f"/api/app/{page}").body)
+
+    def shelf() -> dict[str, Any]:
+        if prefix.startswith("tv/"):
+            return read("tv-shows")["shows"][0]["seasons"][0]
+        if prefix.startswith("movies/"):
+            return read("movies")["movies"][0]
+        return read("other")["items"][0]
+
+    detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")
+    decide = _route_endpoint(app, "/api/encode-queue/size-decision", "POST")
+    for index, path in enumerate(paths):
+        assert shelf()["needs_you"]
+        files = json.loads(detail(prefix).body)["files"]
+        questions = {file["rel_path"]: file["size_question"] for file in files if file["size_question"]}
+        assert set(questions) == set(paths[index:])
+        answer = asyncio.run(decide(_json_request({"job_id": questions[path]["job_id"], "allow": allow})))
+        assert json.loads(answer.body)["ok"]
+    work = read("main-window")["work"]
+    assert not (work["titles_needing_you"] or work["seasons_needing_you"] or work["files_needing_you"])
+    row = shelf()
+    assert not row["needs_you"]
+    if allow or not prefix.startswith("tv/"):
+        assert row["state"] == ("making_season" if allow else "finished")
+    assert {file["stage"] for file in json.loads(detail(prefix).body)["files"] if file["rel_path"] in paths} == {"waiting" if allow else "kept_original"}
 
 
 def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_config: MediaforceConfig) -> None:

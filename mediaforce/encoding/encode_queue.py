@@ -83,6 +83,10 @@ def season_covers(first: tuple[int, int], last: tuple[int, int], local_date: dat
     return month_day >= first or month_day <= last
 
 
+def size_answer_keeps_original(analysis: Mapping[str, Any]) -> bool:
+    return object_dict(analysis.get("owner_size_decision")).get("answer") == "keep_original"
+
+
 def unfinished_breakdown_groups(progress: Any) -> list[dict[str, Any]]:
     """A folder's unfinished files grouped by reason, from its progress mapping or stored progress JSON."""
     if isinstance(progress, str):

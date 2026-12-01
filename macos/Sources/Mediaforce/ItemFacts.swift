@@ -42,16 +42,16 @@ struct ItemFacts: Decodable, Sendable {
         var displayName: String?
         let season: Int?
         let episode: Int?
-        let stage: String
+        var stage: String
         let validation: String?
-        let waitReason: WaitReason?
+        var waitReason: WaitReason?
         let additionalWaitReasons: [WaitReason]?
         var needsFileDecision: Bool?
         let keptReason: String?
         let heldReason: String?
         var canCompressAsIs: Bool?
         let percentComplete: Int?
-        let sizeQuestion: SizeQuestion?
+        var sizeQuestion: SizeQuestion?
         let bytes: Int64
         let originalBytes: Int64?
         var replaceFingerprint: String?
@@ -169,6 +169,18 @@ struct ItemFacts: Decodable, Sendable {
         }
         return line
     }
+    mutating func settleSizeQuestion(_ file: File, allowLarger: Bool) -> Bool {
+        guard let index = files.firstIndex(where: { $0.id == file.id && $0.sizeQuestion == file.sizeQuestion }),
+              file.sizeQuestion != nil else { return false }
+        files[index].sizeQuestion = nil
+        let remaining = files[index].additionalWaitReasons ?? []
+        let stillWaiting = (files[index].replacement != nil && files[index].replacement != "searched") || !remaining.isEmpty
+        files[index].waitReason = nil
+        files[index].stage = stillWaiting ? "needs_you" : allowLarger ? "waiting" : "kept_original"
+        files[index].needsFileDecision = stillWaiting
+        return !stillWaiting
+    }
+
     func selectingFile(at path: String) -> Self? {
         guard let file = files.first(where: { $0.relPath == path }) else { return nil }
         var page = self
