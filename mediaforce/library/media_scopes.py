@@ -160,8 +160,8 @@ class MediaScope:
 
     def for_display(self, name: CatalogName) -> "MediaScope":
         parent = self.parent_title
-        parent_prefix = self.parent_prefix
-        if self.domain == "other" and parent_prefix is not None and parent_prefix != self.root:
+        parent_prefix = self.parent_prefix or ""
+        if self.domain == "other" and parent_prefix and parent_prefix != self.root:
             parent = name(parent_prefix, folder=True)
         return replace(self, title=self.display_title(name), parent_title=parent)
 

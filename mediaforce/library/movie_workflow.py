@@ -62,7 +62,7 @@ _TITLE_YEAR_SUFFIX = re.compile(r"\s*[([{](?:18|19|20)\d{2}[)\]}]\s*$")
 
 def _tag_pattern(*alternatives: str) -> re.Pattern[str]:
     tags = "|".join(alternatives)
-    return re.compile(r"(?<![^\W_])(?:" + tags + r")(?![^\W_])", re.IGNORECASE)
+    return re.compile(r"(?<![^\W_])(?P<tag>" + tags + r")(?![^\W_])", re.IGNORECASE)
 
 
 _STEREO_PROJECTION = r"(?:lr|sbs|tb)[ ._-](?:180|360)|(?:180|360)[ ._-](?:lr|sbs|tb)"
@@ -79,7 +79,7 @@ def without_vr_suffix(name: str) -> str:
     for tag in reversed(list(_VR_TAG.finditer(name))):
         if name[tag.end():start].strip(" ._-()[]"):
             break
-        word = tag[0].casefold()
+        word = tag["tag"].casefold()
         if tag.start() == 0 and word in {"oculus", "3d"}:
             break
         start = tag.start()
