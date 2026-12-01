@@ -28,7 +28,7 @@ from mediaforce.library.movie_workflow import infer_edition_label
 from mediaforce.library.background_work import background_work_is_paused, set_background_work_paused
 from mediaforce.library.evidence_hosts import ControllerDigestWindow
 from mediaforce.library.evidence_queue import evidence_queue_summary
-from mediaforce.library.replacement_state import record_replacement
+from mediaforce.library.replacement_state import record_movie_search, record_replacement, requested_movie_folders
 from mediaforce.web.runtime import host_status
 from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, samples_to_remake
 from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, tv_shows_payload
@@ -1008,7 +1008,8 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     _enable_library_types(window_config)
     with open_db(window_config.paths.db_path) as db:
         _item(db, f"{tv}/Series.S01E01.mkv", status="encoded")
-        _item(db, f"{choice}/Extras/Bonus.mkv")
+        extra_path = f"{choice}/Extras/Bonus.mkv"
+        extra_id = _item(db, extra_path)
         other_file = _item(db, f"{other}/Set.mkv", status="encoded")
         db.execute(library_items.update().where(library_items.c.id == other_file).values(duration_seconds=240, width=1920, height=1080))
         budget_id = _item(db, f"{budget}/Feature.mkv", size=360_000_000)
@@ -1040,8 +1041,8 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     movies = {row["prefix"]: row for row in read("movies")["movies"]}
     others = read("other")["items"]
     assert [row["prefix"] for row in tv_rows] == [tv]
-    assert movies[choice]["state"] == "needs_file_choice"
-    assert movies[choice]["file_choices"] == [f"{choice}/Extras/Bonus.mkv"]
+    assert movies[choice]["state"] == "extras_only"
+    assert "file_choices" not in movies[choice]
     assert movies[budget]["state"] == "cannot_start"
     budget_file = json.loads(
         _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(budget).body
@@ -1064,6 +1065,26 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     assert motion_title in {row["show_prefix"] for row in kept_window["files_needing_you"]}
     assert json.loads(asyncio.run(keep(choice, _json_request({"keep": False}))).body)["ok"]
     assert choice in {row["prefix"] for row in read("main-window")["work"]["titles_needing_you"]}
+    with open_db(window_config.paths.db_path) as db:
+        record_movie_search(db, extra_id)
+    item = json.loads(_route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(choice).body)
+    assert next(row["state"] for row in read("movies")["movies"] if row["prefix"] == choice) == item["missing_movie"] == "movie_requested"
+    assert choice not in {row["prefix"] for row in read("main-window")["work"]["titles_needing_you"]}
+
+
+def test_a_movie_search_ends_when_the_film_returns_even_if_it_later_disappears(connection: DBClient) -> None:
+    title = "movies/Concert"
+    film = _item(connection, f"{title}/Concert.mkv", missing=True)
+    extra = _item(connection, f"{title}/Extras/Performance.mkv")
+    with patch("mediaforce.library.replacement_state.timestamp", return_value=NOW):
+        record_movie_search(connection, extra)
+    assert title in requested_movie_folders(connection, {title})
+    seen = "2026-10-25T12:00:00+00:00"
+    connection.execute(update(library_items).where(library_items.c.id == film).values(last_seen_at=seen, missing_since=seen))
+    assert title not in requested_movie_folders(connection, {title})
+    with patch("mediaforce.library.replacement_state.timestamp", return_value=seen):
+        record_replacement(connection, film, {"fingerprint": "feature"}, "searched")
+    assert title in requested_movie_folders(connection, {title})
 
 
 def test_replacement_keeps_an_independent_title_destination_conflict_visible(window_config: MediaforceConfig) -> None:

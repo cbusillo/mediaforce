@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 import re
@@ -139,6 +140,12 @@ class MovieMembership:
             "edition_label": self.edition_label,
             "extra_category": self.extra_category,
         }
+
+
+def missing_movie_state(roles: Iterable[str | None], requested: bool) -> Literal["extras_only", "movie_requested"] | None:
+    if set(roles) != {"extra"}:
+        return None
+    return "movie_requested" if requested else "extras_only"
 
 
 def classify_movie_path(rel_path: str, *, root: str) -> MovieMembership | None:

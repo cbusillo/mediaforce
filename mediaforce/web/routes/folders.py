@@ -170,6 +170,17 @@ def register_folder_routes(
             result = await run_in_threadpool(undo_keep, prefix.strip("/"), item_ids)
             return JSONResponse(result, status_code=200 if result.get("ok") else 409)
 
+    @app.post("/api/folders/{prefix:path}/add-movie-beside/{item_id}")
+    async def api_add_movie_beside(prefix: str, item_id: int, request: Request) -> JSONResponse:
+        if refusal := refusal_unless_this_mac(request):
+            return refusal
+        body = await request_body(request)
+        config = app.state.config
+        result = await run_in_threadpool(replace_original, config, prefix, item_id, str(body.get("fingerprint") or ""),
+                                         service_keys.system_key_store(config.paths.db_path.parent), confirmation=None, purpose="add_beside",
+                                         search_only=body.get("search_only") is True)
+        return JSONResponse(result, status_code=200 if result["ok"] else 409)
+
     @app.post("/api/folders/{prefix:path}/replace-damaged/{item_id}")
     async def api_replace_damaged(prefix: str, item_id: int, request: Request) -> JSONResponse:
         if refusal := refusal_unless_this_mac(request):
@@ -181,7 +192,8 @@ def register_folder_routes(
         config = app.state.config
         result = await run_in_threadpool(replace_original, config, prefix, item_id, str(body.get("fingerprint") or ""),
                                          service_keys.system_key_store(config.paths.db_path.parent),
-                                         confirmation=None if preview else str(body["confirmation"]), search_only=body.get("search_only") is True)
+                                         confirmation=None if preview else str(body["confirmation"]), search_only=body.get("search_only") is True,
+                                         purpose="remove_extra" if body.get("remove_extra") is True else "damaged")
         return JSONResponse(result, status_code=200 if result["ok"] else 409)
 
     if put_original_back_action is not None:
