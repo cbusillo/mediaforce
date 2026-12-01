@@ -42,9 +42,9 @@ struct ItemFacts: Decodable, Sendable {
         var displayName: String?
         let season: Int?
         let episode: Int?
-        let stage: String
+        var stage: String
         let validation: String?
-        let waitReason: WaitReason?
+        var waitReason: WaitReason?
         let additionalWaitReasons: [WaitReason]?
         var needsFileDecision: Bool?
         let keptReason: String?
@@ -169,11 +169,14 @@ struct ItemFacts: Decodable, Sendable {
         }
         return line
     }
-    mutating func settleSizeQuestion(_ file: File) -> Bool {
+    mutating func settleSizeQuestion(_ file: File, allowLarger: Bool) -> Bool {
         guard let index = files.firstIndex(where: { $0.id == file.id && $0.sizeQuestion == file.sizeQuestion }),
               file.sizeQuestion != nil else { return false }
         files[index].sizeQuestion = nil
-        let stillWaiting = files[index].replaceFingerprint != nil || !(files[index].additionalWaitReasons ?? []).isEmpty
+        let remaining = files[index].additionalWaitReasons ?? []
+        let stillWaiting = (files[index].replacement != nil && files[index].replacement != "searched") || !remaining.isEmpty
+        files[index].waitReason = nil
+        files[index].stage = stillWaiting ? "needs_you" : allowLarger ? "waiting" : "kept_original"
         files[index].needsFileDecision = stillWaiting
         return !stillWaiting
     }

@@ -17,8 +17,8 @@ struct MainWindowFacts: Decodable, Sendable {
     let keptOriginal: KeptOriginal
     var originalPreviews: [OriginalPreview]?
 
-    mutating func settleSizeQuestion(_ file: ItemFacts.File, in details: inout ItemFacts) {
-        guard details.settleSizeQuestion(file) else { return }
+    mutating func settleSizeQuestion(_ file: ItemFacts.File, in details: inout ItemFacts, allowLarger: Bool) {
+        guard details.settleSizeQuestion(file, allowLarger: allowLarger) else { return }
         work.filesNeedingYou.removeAll { $0.libraryItemId == file.id }
         if !details.waiting.contains(where: { $0.needsFileDecision != false }) && !details.motionFiles.contains(where: \.needsMotionChoice) {
             work.seasonsNeedingYou.removeAll { $0.prefix == details.prefix && $0.action == "review_files" }

@@ -44,7 +44,7 @@ from mediaforce.core.evidence import stable_json_hash, stable_policy_hash, stabl
 from mediaforce.library.season_redo import backup_encode_host
 from mediaforce.core.db_tables import season_redos
 from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, remove_kept_encode_files, ensure_queue_state, \
-    encode_run_manifest_files, encode_run_manifest_indexes, list_child_encode_jobs, load_encode_job, load_queue_state, persisted_encode_host_payload, save_encode_job, save_queue_state
+    encode_run_manifest_files, encode_run_manifest_indexes, list_child_encode_jobs, load_encode_job, load_queue_state, persisted_encode_host_payload, save_encode_job, save_queue_state, size_answer_keeps_original
 from mediaforce.core.process_control import (
     ManagedProcessController,
     ProcessCancelledError,
@@ -1921,7 +1921,7 @@ def size_exception_question(child: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def _attention_child_reason(child: Mapping[str, Any]) -> str:
     analysis = object_dict(object_dict(child.get("progress")).get("failure_analysis"))
-    if str(object_dict(analysis.get("owner_size_decision")).get("answer") or "") == "keep_original":
+    if size_answer_keeps_original(analysis):
         return "size_exception_declined"
     analysis_kind = str(analysis.get("kind") or "")
     error = str(child.get("error") or "")

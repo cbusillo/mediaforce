@@ -197,9 +197,29 @@ final class NeedsYouTests: XCTestCase {
             XCTAssertEqual(file.relPath, path)
             XCTAssertEqual(file.sizeQuestion?.jobId, detail.files.last?.sizeQuestion?.jobId)
         }
-        window.settleSizeQuestion(try XCTUnwrap(detail.files.last), in: &detail)
+        window.settleSizeQuestion(try XCTUnwrap(detail.files.last), in: &detail, allowLarger: true)
+        XCTAssertEqual(detail.files.last?.stage, "waiting")
         XCTAssertEqual(Attention.waitingOnYou(window), before)
         XCTAssertFalse(NeedsYouItem.items(window, kinds: nil, files: [detail.prefix: detail]).contains { $0.opens == rows.first?.opens })
+    }
+
+    func testSeasonLeavesOnlyAfterItsLastSizeQuestionIsAnswered() throws {
+        var window = try facts()
+        let prefix = try XCTUnwrap(window.work.seasonsNeedingYou.first?.prefix)
+        let rows = (1...2).map { id in
+            ["library_item_id": id, "rel_path": "\(prefix)/\(id).mkv", "name": "\(id).mkv",
+             "stage": "needs_you", "bytes": 4000, "original_backup": false,
+             "size_question": ["job_id": "job-\(id)", "goal_bytes": 1200, "smallest_quality_safe_bytes": 1800]] as [String: Any]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["prefix": prefix, "domain": "tv", "kind": "tv_season", "title": "Season 6", "files": rows])
+        var detail = try JSONDecoder.mediaforce.decode(ItemFacts.self, from: data)
+        let files = detail.files
+        window.settleSizeQuestion(files[0], in: &detail, allowLarger: false)
+        let season = try XCTUnwrap(NeedsYouItem.items(window, kinds: nil, files: [prefix: detail]).first { $0.opens == .item(prefix) })
+        XCTAssertEqual(season.asks.count, 1)
+        XCTAssertEqual(detail.waiting.map(\.id), [files[1].id])
+        window.settleSizeQuestion(files[1], in: &detail, allowLarger: true)
+        XCTAssertTrue(window.work.seasonsNeedingYou.isEmpty)
     }
 
     func testEachFileQuestionIsAnsweredOnItsRow() throws {
