@@ -203,8 +203,11 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
                         "bytes": 60000000000, "estimated_saved_bytes": 50000000000, "seasons": [{"prefix": "tv/Lucifer/Season 2", "season": 2,
                         "episode_count": 16, "bytes": 60000000000, "needs_you": true, "state": "ready_to_compare"}]}]}
             """
+        case "/api/app/items/movies/Example": Self.extrasOnlyMovie
+        case "/api/app/samples/movies/Example": SampleTests.facts(state: "extras_only", action: nil)
         case "/api/app/movies": """
-            {"movies": [{"prefix": "movies/Example", "title": "Example", "file_count": 1, "bytes": 10000000000, "estimated_saved_bytes": 6000000000, "state": "ready"}]}
+            {"movies": [{"prefix": "movies/Example", "title": "Example", "file_count": 1, "bytes": 10000000000, "estimated_saved_bytes": 6000000000, "state": "extras_only", "needs_you": true},
+                        {"prefix":"movies/Orbit", "title":"Orbit", "file_count":1, "bytes":2000, "state":"ready"}]}
             """
         case "/api/app/other": """
             {"items": [{"prefix": "other/Example", "title": "Example", "file_count": 1, "bytes": 1000, "estimated_saved_bytes": 400, "state": "ready"}], "truncated": false}
@@ -225,6 +228,12 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         default: nil
         }
     }
+
+    static let extrasOnlyMovie = """
+        {"prefix":"movies/Example","domain":"movie","kind":"movie_title","title":"Example","missing_movie":"extras_only","leave_as_is":false,
+         "files":[{"library_item_id":3,"rel_path":"movies/Example/Example Bonus.mkv","name":"Example Bonus.mkv","stage":"held",
+                   "bytes":6000000000,"held_reason":"movie_extra","extra_fingerprint":"bonus-file","original_backup":false}]}
+        """
 
     static let missingClips: String = {
         var sample = try! JSONSerialization.jsonObject(with: Data(SampleTests.facts(state: "needs_help", action: "make_sample").utf8)) as! [String: Any]

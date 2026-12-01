@@ -24,7 +24,7 @@ from mediaforce.web.runtime.production_approval import EffectiveApproval, LoadCa
     season_prefix_of
 
 PageStateKey = Literal[
-    "view_only", "cannot_start", "needs_file_choice", "no_work",
+    "view_only", "cannot_start", "needs_file_choice", "extras_only", "movie_requested", "no_work",
     "needs_test",
     "waiting_for_kind",
     "waiting_for_measurement",
@@ -199,7 +199,7 @@ def _needs_you(state: PageState, facts: PageStateFacts) -> bool:
         return False
     workflow = object_dict(facts.workflow)
     return (
-        state.key in {"ready_to_compare", "needs_help", "cannot_start", "needs_file_choice"}
+        state.key in {"ready_to_compare", "needs_help", "cannot_start", "needs_file_choice", "extras_only"}
         or state.primary_action == "decide_motion"
         or (state.key == "making_season" and bool(workflow.get("needs_owner")))
         or int(object_dict(workflow.get("counts")).get("publish_stopped") or 0) > 0
@@ -222,6 +222,10 @@ def _decide_page_state(facts: PageStateFacts) -> PageState:
         return PageState("view_only", "quiet")
     if workflow.get("state") == "cannot_start":
         return PageState("cannot_start", "attention", recovery_kind="files", primary_action="review_files")
+    if workflow.get("state") == "extras_only":
+        return PageState("extras_only", "attention")
+    if workflow.get("state") == "movie_requested":
+        return PageState("movie_requested", "quiet")
     if workflow.get("state") == "explicit_selection_required":
         return PageState("needs_file_choice", "attention", recovery_kind="files", primary_action="review_files")
     if workflow.get("needs_motion_choice"):
@@ -391,7 +395,7 @@ def title_workflow(title: Mapping[str, Any], workflow: Mapping[str, Any]) -> dic
         state = "browse_only"
     elif readiness == "blocked" or (lane != "complete" and title.get("promotion_conflicts")):
         state = "cannot_start"
-    elif lane == "blocked" and state != "explicit_selection_required":
+    elif lane == "blocked" and state not in {"explicit_selection_required", "extras_only", "movie_requested"}:
         state = "cannot_start"
     elif state == "held":
         state = "motion_held" if all_held_for_motion(object_dict(workflow.get("counts"))) else "no_work"

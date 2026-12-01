@@ -204,6 +204,26 @@ final class SampleClientTests: XCTestCase {
         super.tearDown()
     }
 
+    func testExtraRemovalPreviewsTheSelectedFileAndAddBesideUsesItsOwnAction() async throws {
+        let movie = try JSONDecoder.mediaforce.decode(ItemFacts.self, from: Data(RenderFixtureServer.extrasOnlyMovie.utf8))
+        let file = try XCTUnwrap(movie.files.first)
+        let service = client(status: 200, body: #"{"ok":true}"#)
+        _ = try await service.answer(.replaceDamaged(nil), in: movie.prefix, for: file)
+        let preview = try XCTUnwrap(StubServerBody.json(try XCTUnwrap(Self.requests.last)))
+        XCTAssertEqual(preview["preview"] as? Bool, true)
+        XCTAssertEqual(preview["confirmed"] as? Bool, false)
+        XCTAssertEqual(preview["remove_extra"] as? Bool, true)
+        XCTAssertEqual(preview["fingerprint"] as? String, try XCTUnwrap(file.extraFingerprint))
+        _ = try await service.answer(.addBeside, in: movie.prefix, for: file)
+        let beside = try XCTUnwrap(Self.requests.last)
+        XCTAssertNotEqual(beside.url, Self.requests.first?.url)
+        XCTAssertEqual(StubServerBody.json(beside)?["search_only"] as? Bool, false)
+        _ = try await service.answer(.searchMovie, in: movie.prefix, for: file)
+        let search = try XCTUnwrap(Self.requests.last)
+        XCTAssertEqual(search.url, beside.url)
+        XCTAssertEqual(StubServerBody.json(search)?["search_only"] as? Bool, true)
+    }
+
     func testARefusedApprovalIsAnAnswerNotAFailure() async throws {
         let result = try await client(status: 409, body: #"{"ok": false, "code": "confirm_size_tradeoff"}"#)
             .approveSample("tv/Lucifer/Season 2", confirm: ["high_impact"], draftHash: "draft-1", scope: "live_action")

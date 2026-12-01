@@ -45,16 +45,20 @@ struct ItemPage: View {
                 Text(Words.workDetail(action))
             }
             .confirmationDialog(
-                replacement.map { "Replace \(Words.fileName($0.file))?" } ?? "",
+                replacement.map { $0.file.isExtraReplacement ? "Remove \($0.file.name)?" : "Replace \(Words.fileName($0.file))?" } ?? "",
                 isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
                 presenting: replacement
             ) { request in
-                Button("Delete original and search", role: .destructive) {
+                Button(request.file.isExtraReplacement ? "Remove extra and find movie" : "Delete original and search", role: .destructive) {
                     Task { await act(.replaceDamaged(request.confirmation), request.file) }
                 }
                 Button(Words.cancel, role: .cancel) {}
             } message: { request in
-                Text("Replacing this file deletes the original and asks for a new copy.\n\n\(request.target)")
+                if request.file.isExtraReplacement {
+                    Text("Radarr will delete this extra and search for the movie.\n\n\(request.target)")
+                } else {
+                    Text("Replacing this file deletes the original and asks for a new copy.\n\n\(request.target)")
+                }
             }
             .confirmationDialog(
                 Words.motionQuestion,
@@ -101,6 +105,30 @@ struct ItemPage: View {
                                         }
                                     }
                                 }
+                                if facts.missingMovie != nil {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        if facts.missingMovie == "movie_requested" { Text(Words.movieRequested) }
+                                        if let file, file.extraFingerprint != nil {
+                                            Text(file.name)
+                                            if actingFiles.contains(file.id) {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                HStack {
+                                                    if facts.missingMovie == "movie_requested" {
+                                                        Button("Search again") { Task { await act(.searchMovie, file) } }
+                                                    } else {
+                                                        Button(Words.removeAndReplace) { Task { await act(.replaceDamaged(nil), file) } }
+                                                        Button(Words.addBeside) { Task { await act(.addBeside, file) } }
+                                                    }
+                                                }
+                                                if facts.missingMovie == "extras_only" {
+                                                    Text("Add beside moves this file into Extras if needed, then asks Radarr to find the movie.")
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if let file, file.leadsWithReplacement {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Label(Words.fileName(file), systemImage: "exclamationmark.triangle")
@@ -113,7 +141,7 @@ struct ItemPage: View {
                                                 ProgressView().controlSize(.small)
                                             }
                                         } else {
-                                            Button(Words.replacementAction(file.replacement)) { Task { await act(.replaceDamaged(nil), file) } }
+                                            Button(file.replacementAction) { Task { await act(.replaceDamaged(nil), file) } }
                                                 .buttonStyle(.borderedProminent)
                                         }
                                     }
@@ -162,7 +190,7 @@ struct ItemPage: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 if let file {
-                                    if file.canPlayOriginal && (file.opensPlayerAutomatically || requestedOriginal == file.id) {
+                                    if file.canPlayOriginal && ((facts.missingMovie == nil && file.opensPlayerAutomatically) || requestedOriginal == file.id) {
                                         FilePlayer(file: file, model: model) {
                                             Task { await act(.putOriginalBack, file) }
                                         }
@@ -329,7 +357,7 @@ struct ItemPage: View {
             }
             if result.ok {
                 facts = model.afterFileAnswer(action, file, in: facts)
-                if action == .keepOriginal || action == .allowLarger { await model.refresh() }
+                if action == .keepOriginal || action == .allowLarger || action == .addBeside { await model.refresh() }
             } else {
                 notice = ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message))
             }
@@ -355,7 +383,7 @@ struct ItemPage: View {
 }
 
 enum ItemAction: Equatable {
-    case replaceDamaged(String?)
+    case replaceDamaged(String?), addBeside, searchMovie
     case retryFile, makeAgain, keepThisCopy, putOriginalBack, allowLarger, keepOriginal, releaseHold, compressAsIs
 }
 
@@ -420,8 +448,11 @@ struct ItemHeader: View {
                 Text(Words.beforeAfter(facts.originalBytes, facts.bytes))
                     .font(.system(size: 17, weight: .semibold))
                     .monospacedDigit()
-                Text(Words.itemSummary(facts))
-                    .foregroundStyle(.secondary)
+                if facts.missingMovie != nil {
+                    Text(Words.onlyExtras).font(.headline)
+                } else {
+                    Text(Words.itemSummary(facts)).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -457,7 +488,7 @@ struct WaitingFiles: View {
                     if actingFiles.contains(file.id) {
                         ProgressView().controlSize(.small)
                     } else if file.leadsWithReplacement {
-                        Button(Words.replacementAction(file.replacement)) { act(file, .replaceDamaged(nil)) }
+                        Button(file.replacementAction) { act(file, .replaceDamaged(nil)) }
                     } else if file.canRetrySizeSearch {
                         Button(Words.tryAgain) { act(file, .retryFile) }
                         Button(Words.keepTheOriginal) { act(file, .keepOriginal) }

@@ -239,7 +239,7 @@ extension NeedsYouItem {
             let choices = (title.fileChoices ?? []).map { path in
                 NeedsYouAnswer(title: title.fileChoiceNames?[path] ?? Words.folderName(path), action: .open(.item(path)))
             }
-            let open = NeedsYouAnswer(title: Words.openItem, action: .open(.item(title.prefix)))
+            let open = NeedsYouAnswer(title: title.state == "extras_only" ? "Find movie…" : Words.openItem, action: .open(.item(title.prefix)))
             let ask = NeedsYouAsk(line: choices.isEmpty ? notice.body : "Choose a file to review.",
                                   answers: choices.isEmpty ? [open] : choices)
             return NeedsYouItem(id: notice.id, title: title.title, bytes: title.bytes,
@@ -380,7 +380,7 @@ extension NeedsYouItem {
         var line = "\(Words.fileName(file)): \(Words.waitingReason(file))"
         var look: NeedsYouAnswer?
         if file.leadsWithReplacement {
-            answers.append(NeedsYouAnswer(title: Words.replacementAction(file.replacement), action: .open(place)))
+            answers.append(NeedsYouAnswer(title: file.replacementAction, action: .open(place)))
         } else if file.canRetrySizeSearch {
             answers.append(NeedsYouAnswer(title: Words.tryAgain, action: .file(.retryFile, prefix: season, file: file)))
             answers.append(NeedsYouAnswer(title: Words.keepTheOriginal, action: .file(.keepOriginal, prefix: season, file: file)))

@@ -827,11 +827,18 @@ extension Words {
     static let noMatchingMovies = "No movies match."
     static let chooseMovie = "Choose a movie to see more about it."
 
+    static let removeAndReplace = "Remove and replace…"
+    static let addBeside = "Add beside"
+    static let onlyExtras = "This folder has only extras. The movie is missing."
+    static let movieRequested = "Waiting for Radarr to find the movie."
+
     static func movieState(_ code: String, _ action: String? = nil) -> String {
         switch code {
         case "view_only": "View only"
         case "finished": "Finished"
         case "cannot_start": "Can't start"
+        case "extras_only": onlyExtras
+        case "movie_requested": movieRequested
         case "needs_file_choice": "Needs a file choice"
         case "needs_motion_choice": "Needs a motion decision"
         case "needs_attention": "Needs attention"
@@ -1396,7 +1403,11 @@ extension Words {
     }
 
     static func replacementAction(_ state: String?) -> String {
-        ["deleted", "searched"].contains(state) ? "Search again" : "Replace…"
+        switch state {
+        case "deleted", "searched": "Search again"
+        case "prepared_extra", "returned_extra": removeAndReplace
+        default: "Replace…"
+        }
     }
 
     static func replacementUnderway(_ domain: String) -> String {
@@ -1406,9 +1417,11 @@ extension Words {
     static func replacementProblem(_ state: String) -> String {
         switch state {
         case "searched": "Waiting for a new copy to arrive."
+        case "prepared_extra": "Choose Remove and replace to finish replacing the extra."
+        case "returned_extra": "The extra came back. Radarr is still missing the movie."
         case "returned_damaged": "The same copy came back. \(fileAppearsBroken) Choose a different release in the service or try Replace again."
         case "prepared": "\(fileAppearsBroken) Choose Replace to finish replacing it."
-        case "deleted": "The original was removed. Search again for a new copy."
+        case "deleted": "The file was removed. Search again for a new copy."
         default: "The replacement was interrupted. Choose Replace to continue."
         }
     }
@@ -1534,6 +1547,7 @@ extension Words {
     static func actionRefused(_ action: ItemAction) -> String {
         switch action {
         case .replaceDamaged: "Replacement needs attention"
+        case .addBeside, .searchMovie: "Couldn’t find the movie"
         case .makeAgain: "Not made again"
         case .keepThisCopy: "Not kept"
         case .putOriginalBack: "The original was not put back"

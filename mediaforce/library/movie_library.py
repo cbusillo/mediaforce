@@ -19,7 +19,8 @@ from mediaforce.library.candidate_selection import CandidateDecision, MotionHold
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import resolve_media_scope, resolve_media_scopes, scope_rel_path_filter
 from mediaforce.library.motion_holds import queue_motion_holds
-from mediaforce.library.movie_workflow import MovieMembership, classify_movie_path, movie_item_included
+from mediaforce.library.movie_workflow import MovieMembership, classify_movie_path, missing_movie_state, movie_item_included
+from mediaforce.library.replacement_state import requested_movie_folders
 from mediaforce.library.planner import build_manifest_item
 from mediaforce.library.workflow_state import EncodeEligibility, FolderWorkflowState, all_held_for_motion, build_folder_workflow_states_for_scopes, derive_item_workflow_state
 from mediaforce.tuning.calibration_jobs import load_completed_sample_jobs_for_prefixes
@@ -328,10 +329,12 @@ def load_movie_library_payload(
     metrics = metrics_by_prefix or {}
     sampled_estimates = _sampled_calibration_estimates(connection, config, grouped_rows) if include_details and include_estimates else {}
     catalog_paths = {filesystem_collision_key(Path(row["source_path"])) for row in rows} if catalog_destinations else None
+    requested = requested_movie_folders(connection, grouped_rows.keys())
     titles = [
         _title_payload(
             prefix,
             grouped,
+            requested=prefix in requested,
             library_by_root=library_by_root,
             catalog_paths=catalog_paths,
             motion_choices=motion.as_is,
@@ -465,6 +468,7 @@ def _title_payload(
         prefix: str,
         grouped: list[tuple[dict[str, Any], MovieMembership]],
         *,
+        requested: bool,
         library_by_root: dict[str, dict[str, Any]],
         catalog_paths: set[str] | None,
         motion_choices: frozenset[int],
@@ -537,7 +541,8 @@ def _title_payload(
         projected_reclaim = int(sampled_estimate["projected_reclaim_bytes"])
         estimated_savings = int(sampled_estimate["estimated_savings_bytes"])
     workflow_payload = workflow.to_payload() if workflow is not None else None
-    workflow_payload = adapt_movie_workflow_payload(workflow_payload, library=library, members=members)
+    missing_movie = missing_movie_state((member["role"] for member in members), requested)
+    workflow_payload = adapt_movie_workflow_payload(workflow_payload, library=library, members=members, missing_movie=missing_movie)
     return {
         "prefix": prefix,
         "root": first_membership.root,
@@ -546,6 +551,7 @@ def _title_payload(
         "policy": library["policy"],
         "title": first_membership.title,
         "scope_mode": first_membership.scope_mode,
+        "missing_movie": missing_movie,
         "item_count": len(members),
         "feature_count": role_counts["feature"],
         "edition_count": len(feature_members),
@@ -647,6 +653,7 @@ def adapt_movie_workflow_payload(
         *,
         library: Mapping[str, Any],
         members: list[dict[str, Any]],
+        missing_movie: str | None,
 ) -> dict[str, Any] | None:
     if payload is None:
         return None
@@ -666,6 +673,9 @@ def adapt_movie_workflow_payload(
             },
         }
     counts = object_dict(payload.get("counts"))
+    if payload.get("state") == "held" and missing_movie:
+        return {**payload, "state": missing_movie, "label": "Movie missing", "detail": "Only extras are in this folder.",
+                "next_action": {"kind": "review_scope", "label": "Find the movie", "enabled": True, "target_prefix": payload["prefix"]}}
     if payload.get("state") == "held" and all_held_for_motion(counts):
         return {
             **payload,
