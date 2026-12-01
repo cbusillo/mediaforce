@@ -1375,7 +1375,7 @@ extension Words {
     }
 
     static func waitingReason(_ file: ItemFacts.File) -> String {
-        if file.replacingExtra == true, file.replacement == "prepared" { return "Choose Remove and replace to finish replacing the extra." }
+        if file.replacingExtra == true, file.replacement == "prepared" { return replacementProblem("prepared_extra") }
         if let replacement = file.replacement { return replacementProblem(replacement) }
         if file.checkingPicture { return "Checking the original for damage." }
         if let check = file.pictureCheck, check.state == "damaged" {
@@ -1402,7 +1402,11 @@ extension Words {
     }
 
     static func replacementAction(_ state: String?) -> String {
-        ["deleted", "searched"].contains(state) ? "Search again" : "Replace…"
+        switch state {
+        case "deleted", "searched": "Search again"
+        case "prepared_extra", "returned_extra": "Remove and replace…"
+        default: "Replace…"
+        }
     }
 
     static func replacementUnderway(_ domain: String) -> String {
@@ -1412,6 +1416,7 @@ extension Words {
     static func replacementProblem(_ state: String) -> String {
         switch state {
         case "searched": "Waiting for a new copy to arrive."
+        case "prepared_extra": "Choose Remove and replace to finish replacing the extra."
         case "returned_extra": "The extra came back. Radarr is still missing the movie."
         case "returned_damaged": "The same copy came back. \(fileAppearsBroken) Choose a different release in the service or try Replace again."
         case "prepared": "\(fileAppearsBroken) Choose Replace to finish replacing it."
@@ -1540,7 +1545,7 @@ extension Words {
 
     static func actionRefused(_ action: ItemAction) -> String {
         switch action {
-        case .replaceDamaged, .addBeside: "Replacement needs attention"
+        case .replaceDamaged, .addBeside, .searchMovie: "Replacement needs attention"
         case .makeAgain: "Not made again"
         case .keepThisCopy: "Not kept"
         case .putOriginalBack: "The original was not put back"

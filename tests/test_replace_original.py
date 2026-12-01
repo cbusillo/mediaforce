@@ -216,8 +216,8 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
                                                        fingerprint=file_fingerprint(path, path.stat(), None)))
     key_store.write("radarr", "fixture")
 
-    def choose(confirmation: str | None = None) -> dict[str, Any]:
-        return replace_original(config, rel, item_id, fingerprint, key_store, confirmation=confirmation,
+    def choose(confirmation: str | None = None, *, search_only: bool = False) -> dict[str, Any]:
+        return replace_original(config, rel, item_id, fingerprint, key_store, confirmation=confirmation, search_only=search_only,
                                 purpose={"different_service_file": "remove_extra", "retry_untracked": "add_beside"}.get(purpose, purpose))
 
     film = path.with_name("Show.mkv")
@@ -231,7 +231,7 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
     with file_server("radarr", path, folder="/media/Show", fail_first_search=retry, tracked=not retry) as (address, commands):
         config.raw["metadata"] = {"radarr": {"base_url": address}}
         page = item_payload(config, title, sound=lambda _: None)
-        assert page and page["extras_only"] and page["files"][0]["extra_fingerprint"] == fingerprint
+        assert page and page["missing_movie"] == "extras_only" and page["files"][0]["extra_fingerprint"] == fingerprint
         if purpose == "remove_extra":
             offer = choose()
             token = offer["confirmation"]
@@ -243,13 +243,11 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
             assert choose(token)["ok"]
             assert not path.exists() and not kept.exists()
         else:
-            if retry:
-                assert not choose()["ok"] and kept.read_bytes() == b"concert"
             assert choose()["ok"] and kept.read_bytes() == b"concert"
-            assert choose()["ok"]
             assert commands[:-1] == ([commands[-1]] if retry else [{"name": "RescanMovie", "movieId": 35}])
             requested = item_payload(config, title, sound=lambda _: None)
-            assert requested and requested["movie_requested"]
+            assert requested and requested["missing_movie"] == "movie_requested"
+            assert choose(search_only=True)["ok"] and commands[-2:] == [{"name": "MoviesSearch", "movieIds": [35]}] * 2
         assert commands[-1] == {"name": "MoviesSearch", "movieIds": [35]}
 
     film.write_bytes(b"movie arrived")
@@ -260,9 +258,8 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
                     if decision.production_included}
     assert included == {f"{title}/Show.mkv"}
     page = item_payload(config, title, sound=lambda _: None)
-    assert page and not page["extras_only"] and not any(f["extra_fingerprint"] for f in page["files"])
+    assert page and not page["missing_movie"] and not any(f["extra_fingerprint"] for f in page["files"])
     assert {f["name"] for f in page["files"]} == ({film.name, kept.name} if purpose != "remove_extra" else {film.name})
-    assert "confirmation" not in choose() and film.read_bytes() == b"movie arrived"
 
 
 def test_keep_after_an_unsuccessful_size_search_settles_only_the_named_episode(config: MediaforceConfig, tmp_path: Path) -> None:

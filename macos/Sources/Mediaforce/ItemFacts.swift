@@ -16,8 +16,7 @@ struct ItemFacts: Decodable, Sendable {
     let stillAiring: StillAiring?
     let movieQueue: MovieQueue?
     var seasonRedo: SeasonRedo?
-    var extrasOnly: Bool?
-    var movieRequested: Bool?
+    var missingMovie: String?
 
     struct SeasonRedo: Decodable, Sendable {
         let state: String
@@ -83,7 +82,7 @@ struct ItemFacts: Decodable, Sendable {
 
         var checkingPicture: Bool { pictureCheck?.state == "checking" }
         var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" }
-        var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil }
+        var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil && extraFingerprint == nil }
 
         var canRetrySizeSearch: Bool {
             waitReason?.sizeSearchJob != nil && canPlayOriginal && !checkingPicture && sizeQuestion == nil
@@ -254,8 +253,9 @@ extension MediaforceClient {
     /// One file's answer, from its season's page or from Needs you.
     func answer(_ action: ItemAction, in prefix: String, for file: ItemFacts.File) async throws -> ItemActionResult {
         switch action {
-        case .addBeside:
-            try await folderAction(file.relPath, "add-movie-beside/\(file.id)", body: ["fingerprint": file.extraFingerprint ?? ""])
+        case .addBeside, .searchMovie:
+            try await folderAction(file.relPath, "add-movie-beside/\(file.id)",
+                                   body: ["fingerprint": file.extraFingerprint ?? "", "search_only": action == .searchMovie])
         case .replaceDamaged(let confirmation):
             try await folderAction(file.relPath, "replace-damaged/\(file.id)",
                                    body: ["confirmed": confirmation != nil, "preview": confirmation == nil,
@@ -367,7 +367,7 @@ extension MediaforceClient {
     private func folderAction(_ prefix: String, _ action: String, body: [String: Any]) async throws -> ItemActionResult {
         var request = URLRequest(url: baseURL.appending(path: "api/folders").appending(path: prefix).appending(path: action))
         request.httpMethod = "POST"
-        if action == "put-original-back" || action.hasPrefix("replace-damaged/") { request.timeoutInterval = 3600 }
+        if action == "put-original-back" || action.hasPrefix("replace-damaged/") || action.hasPrefix("add-movie-beside/") { request.timeoutInterval = 3600 }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await session.data(for: request)

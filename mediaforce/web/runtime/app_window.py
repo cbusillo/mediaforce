@@ -9,7 +9,7 @@ from typing import Any
 
 from sqlalchemy import ColumnElement, Select, case, func, or_, select
 
-from mediaforce.library.replacement_state import replacements_needing_attention, requested_movie_folders
+from mediaforce.library.replacement_state import replacements_needing_attention
 from mediaforce.library.season_redo import redo_item_ids
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
@@ -432,11 +432,6 @@ def catalog_title_cards(
         titles: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     workflows = [(title["prefix"], title_workflow(title, title.get("workflow_state") or {}), None) for title in titles]
-    if any(workflow.get("state") == "extras_only" for _, workflow, _ in workflows):
-        requested = requested_movie_folders(connection)
-        for prefix, workflow, _ in workflows:
-            if workflow.get("state") == "extras_only" and prefix in requested:
-                workflow["state"] = "movie_requested"
     states = card_page_states(connection, config, workflows, sources)
     file_name = catalog_media_names(connection, config.library_type_map)
     cards = []

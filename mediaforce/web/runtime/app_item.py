@@ -21,6 +21,7 @@ from mediaforce.core.db_tables import library_items, motion_keep_decisions, stag
 from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
+from mediaforce.library.movie_workflow import missing_movie_state
 from mediaforce.library.picture_damage import current_picture_check
 from mediaforce.library.media_scopes import EPISODE_NUMBER, MediaScope, catalog_media_names, resolve_media_scope
 from mediaforce.library.replacement_state import replacement_requests, replacement_state, requested_movie_folders
@@ -122,8 +123,8 @@ def item_payload(
     can_compress = scope.root in config.source_root_map
     arrivals: dict[tuple[str, ...], str] = {}
     present = [item for item in items if item.state != "missing"]
-    extras_only = (scope.kind == "movie_title" and bool(present) and
-                   all(item.item_id in movie_decisions and movie_decisions[item.item_id].media_role == "extra" for item in present))
+    missing_movie = missing_movie_state((movie_decisions[item.item_id].media_role if item.item_id in movie_decisions else None
+                                        for item in present), movie_requested) if scope.kind == "movie_title" else None
     if requests:
         for sibling in items:
             movie = movie_decisions.get(sibling.item_id)
@@ -176,8 +177,8 @@ def item_payload(
             "size_question": episode.get("size_question"),
             "bytes": sources[item.item_id].size_bytes,
             "replace_fingerprint": fingerprint if replacement or (picture and picture.state == "damaged") else None,
-            "extra_fingerprint": fingerprint if extras_only and not movie_requested and can_compress and not title_kept and not stage and
-                                               item.state != "missing" and not replacement else None,
+            "extra_fingerprint": fingerprint if missing_movie and can_compress and not title_kept and not stage and
+                                               item.state != "missing" and replacement in {None, "returned_extra"} else None,
             "replacement": replacement,
             "replacing_extra": bool(request and request.get("purpose") == "remove_extra" and replacement),
             "picture_check": asdict(picture) if picture else None,
@@ -197,8 +198,7 @@ def item_payload(
         "files": files,
         "sound": _sound(sound_facts),
         "movie_queue": queue,
-        "extras_only": extras_only,
-        "movie_requested": extras_only and movie_requested,
+        "missing_movie": missing_movie,
         "leave_as_is": title_kept if scope.kind in TITLE_KINDS else None,
         "still_airing": _still_airing(lifecycle) if scope.domain == "tv" else None,
     }

@@ -219,6 +219,7 @@ def folder_status_payload(
                     workflow_state,
                     library=library,
                     members=list(movie_context.get("members") or []),
+                    missing_movie=movie_context.get("missing_movie") if normalized_prefix == movie_context["prefix"] else None,
                 ) or workflow_state
                 if normalized_prefix == movie_context["prefix"]:
                     workflow_state = title_workflow(movie_context, workflow_state)

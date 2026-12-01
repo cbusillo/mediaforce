@@ -45,7 +45,7 @@ struct ItemPage: View {
                 Text(Words.workDetail(action))
             }
             .confirmationDialog(
-                replacement.map { "Replace \(Words.fileName($0.file))?" } ?? "",
+                replacement.map { $0.file.extraFingerprint != nil || $0.file.replacingExtra == true ? "Remove \($0.file.name)?" : "Replace \(Words.fileName($0.file))?" } ?? "",
                 isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
                 presenting: replacement
             ) { request in
@@ -105,22 +105,26 @@ struct ItemPage: View {
                                         }
                                     }
                                 }
-                                if facts.extrasOnly == true {
+                                if facts.missingMovie != nil {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        Text(Words.onlyExtras).font(.headline)
-                                        if facts.movieRequested == true {
-                                            Text(Words.movieRequested)
-                                        } else if let file, file.extraFingerprint != nil {
+                                        if facts.missingMovie == "movie_requested" { Text(Words.movieRequested) }
+                                        if let file, file.extraFingerprint != nil {
                                             Text(file.name)
                                             if actingFiles.contains(file.id) {
                                                 ProgressView().controlSize(.small)
                                             } else {
                                                 HStack {
                                                     Button("Remove and replace…") { Task { await act(.replaceDamaged(nil), file) } }
-                                                    Button("Add beside") { Task { await act(.addBeside, file) } }
+                                                    if facts.missingMovie == "movie_requested" {
+                                                        Button("Search again") { Task { await act(.searchMovie, file) } }
+                                                    } else {
+                                                        Button("Add beside") { Task { await act(.addBeside, file) } }
+                                                    }
                                                 }
-                                                Text("Add beside keeps this file in the Extras folder before Radarr searches.")
-                                                    .foregroundStyle(.secondary)
+                                                if facts.missingMovie == "extras_only" {
+                                                    Text("Add beside moves this file into Extras if needed, then asks Radarr to find the movie.")
+                                                        .foregroundStyle(.secondary)
+                                                }
                                             }
                                         }
                                     }
@@ -186,7 +190,7 @@ struct ItemPage: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 if let file {
-                                    if file.canPlayOriginal && ((facts.extrasOnly != true && file.opensPlayerAutomatically) || requestedOriginal == file.id) {
+                                    if file.canPlayOriginal && ((facts.missingMovie == nil && file.opensPlayerAutomatically) || requestedOriginal == file.id) {
                                         FilePlayer(file: file, model: model) {
                                             Task { await act(.putOriginalBack, file) }
                                         }
@@ -379,7 +383,7 @@ struct ItemPage: View {
 }
 
 enum ItemAction: Equatable {
-    case replaceDamaged(String?), addBeside
+    case replaceDamaged(String?), addBeside, searchMovie
     case retryFile, makeAgain, keepThisCopy, putOriginalBack, allowLarger, keepOriginal, releaseHold, compressAsIs
 }
 
@@ -444,8 +448,11 @@ struct ItemHeader: View {
                 Text(Words.beforeAfter(facts.originalBytes, facts.bytes))
                     .font(.system(size: 17, weight: .semibold))
                     .monospacedDigit()
-                Text(Words.itemSummary(facts))
-                    .foregroundStyle(.secondary)
+                if facts.missingMovie != nil {
+                    Text(Words.onlyExtras).font(.headline)
+                } else {
+                    Text(Words.itemSummary(facts)).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 0)
         }

@@ -21,7 +21,7 @@ from mediaforce.library.movie_workflow import classify_movie_path
 from mediaforce.library.scanner import VIDEO_EXTENSIONS
 from mediaforce.library.picture_damage import check_picture
 from mediaforce.library.replacement_service import FileService, ReplacementRefused
-from mediaforce.library.replacement_state import record_replacement, replacement_requests, replacement_state
+from mediaforce.library.replacement_state import record_movie_search, record_replacement, replacement_requests, replacement_state
 from mediaforce.library.service_keys import KeyStore, service_key
 from mediaforce.library.source_evidence import pending_source_operation
 from mediaforce.web.runtime.app_item import item_payload
@@ -72,7 +72,7 @@ def _replace(connection: DBClient, config: MediaforceConfig, prefix: str, item_i
     client = FileService(service, address, key)
     plan = replacement_requests(connection, [item_id]).get(item_id)
     state = replacement_state(plan, fingerprint, item["missing_since"] is not None)
-    if search_only and state not in {"deleted", "searched"}:
+    if search_only and purpose != "add_beside" and state not in {"deleted", "searched"}:
         raise ReplacementRefused("This file is no longer missing. Open the item again.")
     if plan and state in {"prepared", "deleted", "searched"}:
         if plan.get("purpose", "damaged") != purpose:
@@ -88,10 +88,9 @@ def _replace(connection: DBClient, config: MediaforceConfig, prefix: str, item_i
     page = item_payload(config, title if extra else prefix, sound=lambda _prefix: None)
     file = next((f for f in (page or {}).get("files", []) if f["library_item_id"] == item_id), {})
     if extra and not plan:
-        if purpose == "add_beside" and page and page["movie_requested"]:
-            return {"ok": True}
-        if (file.get("extra_fingerprint") != fingerprint and not
-                (purpose == "remove_extra" and file.get("replacement") == "returned_extra" and page and page["extras_only"])):
+        if search_only and purpose == "add_beside" and (page or {}).get("missing_movie") != "movie_requested":
+            raise ReplacementRefused("Open this movie folder again before searching.")
+        if file.get("extra_fingerprint") != fingerprint:
             raise ReplacementRefused("This movie folder is no longer waiting for a film. Open it again.")
     elif file.get("replace_fingerprint") != fingerprint:
         raise ReplacementRefused("This original is no longer waiting to be replaced.")
@@ -101,11 +100,11 @@ def _replace(connection: DBClient, config: MediaforceConfig, prefix: str, item_i
     if extra:
         if PurePosixPath(item["media_root"], relative).as_posix() != prefix:
             raise ReplacementRefused("Scan the movie folder again before changing this file.")
-        if state not in {"deleted", "searched"} or (root / relative.parts[0]).exists():
+        if not plan or (root / relative.parts[0]).exists():
             _check_movie_folder(root, relative, item["media_root"])
     if not plan:
         if purpose == "add_beside":
-            return _add_beside(connection, client, item, path, relative, fingerprint)
+            return _add_beside(connection, client, item, path, relative, fingerprint, search_only=search_only)
         _check_original(item, path)
         plan = client.find_file(PurePosixPath(relative), item["size_bytes"], movie_folder_only=extra)
         if extra:
@@ -126,6 +125,7 @@ def _replace(connection: DBClient, config: MediaforceConfig, prefix: str, item_i
             raise ReplacementRefused("Mediaforce couldn’t read the original to check it. Try again.") from None
         if picture.state != "damaged":
             raise ReplacementRefused("The latest picture check found no evidence that this file is broken. The original was kept.")
+        record_replacement(connection, item_id, plan, "prepared")
     if state not in {"deleted", "searched"}:
         try:
             with locked_encode_dispatch(connection):
@@ -133,7 +133,10 @@ def _replace(connection: DBClient, config: MediaforceConfig, prefix: str, item_i
         except BlockingIOError:
             raise ReplacementRefused("Mediaforce is starting other work. Try again in a moment.") from None
     try:
-        client.search(plan["command"])
+        if extra:
+            client.movie_command(plan["command"])
+        else:
+            client.search(plan["command"])
     except ReplacementRefused:
         raise ReplacementRefused(f"The original was removed. Choose Search again to ask {service.title()} for a new copy.") from None
     record_replacement(connection, item_id, plan, "searched")
@@ -154,7 +157,7 @@ def _check_movie_folder(root: Path, relative: Path, root_key: str) -> None:
     for directory, dirs, names in folder.walk(on_error=_raise_walk_error):
         for name in [*dirs, *names]:
             path = directory / name
-            if path.is_symlink():
+            if path.is_symlink() and (path.is_dir() or path.suffix.lower() in VIDEO_EXTENSIONS):
                 raise ReplacementRefused("Mediaforce couldn’t verify every file in this movie folder.")
             if path.suffix.lower() in VIDEO_EXTENSIONS:
                 membership = classify_movie_path(f"{root_key}/{path.relative_to(root)}", root=root_key)
@@ -167,10 +170,13 @@ def _raise_walk_error(error: OSError) -> None:
 
 
 def _add_beside(connection: DBClient, client: FileService, item: dict[str, Any], path: Path,
-                relative: Path, fingerprint: str) -> dict[str, Any]:
+                relative: Path, fingerprint: str, *, search_only: bool) -> dict[str, Any]:
     movie = client.movie_folder(PurePosixPath(relative))
     movie_id = movie["id"]
     files_resource = f"moviefile?movieId={movie_id}"
+    if search_only:
+        _search_missing_movie(client, files_resource, movie_id)
+        return {"ok": True}
     tracked = client.request("GET", files_resource)
     remote_path = str(PurePosixPath(movie["path"], *relative.parts[1:]))
     root = path.parents[len(relative.parts) - 1]
@@ -189,14 +195,17 @@ def _add_beside(connection: DBClient, client: FileService, item: dict[str, Any],
         _check_original(item, kept_path)
     if tracked:
         client.rescan_movie(movie_id)
-    if client.request("GET", files_resource):
-        raise ReplacementRefused("Radarr still lists a movie file. The extra was kept and the search can be retried after a scan.")
     _check_movie_folder(root, kept_path.relative_to(root), item["media_root"])
-    client.search({"name": "MoviesSearch", "movieIds": [movie_id]})
+    _search_missing_movie(client, files_resource, movie_id)
     kept_fingerprint = item["content_version_fingerprint"] or content_version_fingerprint(kept_path, kept_path.stat())
-    record_replacement(connection, item["id"], {"fingerprint": fingerprint, "purpose": "add_beside", "kept_fingerprint": kept_fingerprint,
-                       "kept_path": f"{item['media_root']}/{kept_path.relative_to(root)}"}, "searched")
+    record_movie_search(connection, item["id"], fingerprint, f"{item['media_root']}/{kept_path.relative_to(root)}", kept_fingerprint)
     return {"ok": True}
+
+
+def _search_missing_movie(client: FileService, files_resource: str, movie_id: int) -> None:
+    if client.request("GET", files_resource):
+        raise ReplacementRefused("Radarr still lists a movie file. The extra was kept. Scan the folder before searching again.")
+    client.movie_command({"name": "MoviesSearch", "movieIds": [movie_id]})
 
 
 def _move_extra(path: Path, destination: Path) -> None:
@@ -221,7 +230,7 @@ def _remove_reviewed_file(connection: DBClient, client: FileService,
     _check_file_idle(connection, item)
     resource = f"{client.file_resource}/{plan['file_id']}"
     remote = client.request("GET", resource, allow_missing=True)
-    if remote is None and "state" not in plan:
+    if remote is None and plan.get("purpose") == "remove_extra" and "state" not in plan:
         raise ReplacementRefused("The service no longer lists this file. Scan the library again.")
     if remote is not None:
         _check_original(item, path)
@@ -229,7 +238,7 @@ def _remove_reviewed_file(connection: DBClient, client: FileService,
             raise ReplacementRefused("The server’s file changed. Scan the library again.")
         if plan.get("purpose") == "remove_extra":
             _check_movie_folder(root, path.relative_to(root), item["media_root"])
-        if "state" not in plan:
+        if plan.get("purpose") == "remove_extra" and "state" not in plan:
             record_replacement(connection, item_id, plan, "prepared")
         client.request("DELETE", resource)
     if _still_present(path, wait_seconds=REMOVAL_VISIBLE_SECONDS if remote is not None else 0):

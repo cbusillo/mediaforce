@@ -177,7 +177,8 @@ def register_folder_routes(
         body = await request_body(request)
         config = app.state.config
         result = await run_in_threadpool(replace_original, config, prefix, item_id, str(body.get("fingerprint") or ""),
-                                         service_keys.system_key_store(config.paths.db_path.parent), confirmation=None, purpose="add_beside")
+                                         service_keys.system_key_store(config.paths.db_path.parent), confirmation=None, purpose="add_beside",
+                                         search_only=body.get("search_only") is True)
         return JSONResponse(result, status_code=200 if result["ok"] else 409)
 
     @app.post("/api/folders/{prefix:path}/replace-damaged/{item_id}")

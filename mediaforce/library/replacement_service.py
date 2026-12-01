@@ -6,9 +6,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 REQUEST_TIMEOUT_SECONDS = 15
+MOVIE_SCAN_WAIT_SECONDS = 120
 
 
 class ReplacementRefused(ValueError):
+    pass
+
+
+class ServiceBusy(ReplacementRefused):
     pass
 
 
@@ -32,6 +37,8 @@ class FileService:
             response = connection.getresponse()
             if allow_missing and response.status == 404:
                 return None
+            if response.status in {429, 503}:
+                raise ServiceBusy(f"{self.service.title()} is busy. Try again in a moment.")
             if not 200 <= response.status < 300:
                 raise ReplacementRefused(f"{self.service.title()} declined the request. Check its address and key, then try again.")
             if method == "DELETE":
@@ -71,6 +78,8 @@ class FileService:
                 if path in expected and path.is_relative_to(folder) and file["size"] == size:
                     matches.append((file, title["id"]))
         if len(matches) != 1:
+            if movie_folder_only:
+                raise ReplacementRefused("Radarr doesn’t list this exact extra as its movie file. Choose Add beside to keep it and find the movie.")
             raise ReplacementRefused(f"{self.service.title()} couldn’t identify this exact file in its library.")
         file, title_id = matches[0]
         file_id = int(file["id"])
@@ -86,17 +95,28 @@ class FileService:
                 "path": file["path"], "size": size, "command": command}
 
     def rescan_movie(self, movie_id: int) -> None:
-        command = self.request("POST", "command", {"name": "RescanMovie", "movieId": movie_id})
-        deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+        command = self.movie_command({"name": "RescanMovie", "movieId": movie_id})
+        deadline = time.monotonic() + MOVIE_SCAN_WAIT_SECONDS
         while True:
-            status = self.request("GET", f"command/{int(command['id'])}")["status"]
+            try:
+                status = self.request("GET", f"command/{int(command['id'])}")["status"]
+            except ServiceBusy:
+                status = "queued"
             if status == "completed":
                 return
             if status not in {"queued", "started"} or time.monotonic() >= deadline:
                 raise ReplacementRefused("The extra is safe in Extras. Once Radarr finishes scanning, choose Add beside again.")
             time.sleep(0.5)
 
-    def search(self, command: dict[str, Any]) -> None:
+    def movie_command(self, command: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self.search(command)
+        except ServiceBusy:
+            time.sleep(1)
+            return self.search(command)
+
+    def search(self, command: dict[str, Any]) -> dict[str, Any]:
         response = self.request("POST", "command", command)
         if not isinstance(response, dict) or not response.get("id"):
-            raise ReplacementRefused("The search was not confirmed.")
+            raise ReplacementRefused(f"{self.service.title()} didn’t confirm the request. Try again.")
+        return response
