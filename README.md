@@ -38,8 +38,7 @@ On a show or movie page, choose **Leave this as it is** under **Compression** to
   badge. When a size decision needs comparison clips, Mediaforce tries to make
   them first. When the picture check finds that an original appears to be broken, its row offers **Replace**.
   When a movie folder contains only extras, open its title and select the extra. **Remove and replace** shows the exact file Radarr will delete and asks for confirmation. **Add beside** moves the file into the title’s Extras folder if needed. Extras already in a folder Radarr skips stay in place. Both ask Radarr to find the movie.
-  If none of the sizes kept enough picture detail, you can keep the original or choose **Try Again** to measure just that file.
-  A larger size is offered when a sample shows how much space the file needs.
+  When a file misses its picture-quality floor, Mediaforce measures it again if the settings, measurement method, or computer can give a different result. Otherwise, keep the original or try the larger size goal shown for that file. If a sample already passed at a larger size, Mediaforce shows the measured size.
 - **Other computers.** Extra Macs and Linux computers can share the work
   over SSH. Mediaforce sets up a Mac for you, can wake a sleeping one when
   work is waiting, and sends files to a computer that cannot see your

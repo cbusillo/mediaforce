@@ -17,8 +17,10 @@ from mediaforce.core.db_tables import item_events
 from mediaforce.core.type_defs import int_value, object_dict, object_list
 from mediaforce.encoding.encode_queue import load_encode_job, save_encode_job
 from mediaforce.web.runtime.encode_runtime import apply_quality_floor_size_exception, restore_manifest_item, \
-    size_exception_question
-from mediaforce.web.runtime.file_encode_outcomes import current_size_search_file
+    larger_search_goal, size_exception_question
+from mediaforce.web.runtime.file_encode_outcomes import current_size_search_file, stopped_search_item
+from mediaforce.tuning.stream_budget import item_output_size_goal
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.web.runtime.folder_actions import active_encode_library_item_ids
 
 SyncParentFn = Callable[[DBClient, dict[str, Any]], Any]
@@ -33,12 +35,14 @@ def decide_size_exception(
         allow: bool,
         now_iso: Callable[[], str],
         sync_parent: SyncParentFn,
+        larger_goal_bytes: int | None = None,
 ) -> dict[str, Any]:
     connection.exec_driver_sql("BEGIN IMMEDIATE")
     restore: list[Callable[[], None]] = []
     try:
         result = _decide(
             connection, job_id, allow=allow, now_iso=now_iso, sync_parent=sync_parent, on_rollback=restore.append,
+                larger_goal_bytes=larger_goal_bytes,
         )
         if result["ok"]:
             connection.commit()
@@ -65,6 +69,7 @@ def _decide(
         now_iso: Callable[[], str],
         sync_parent: SyncParentFn,
         on_rollback: Callable[[Callable[[], None]], None],
+        larger_goal_bytes: int | None,
 ) -> dict[str, Any]:
     child = load_encode_job(connection, str(job_id or "").strip())
     if child is None:
@@ -75,15 +80,25 @@ def _decide(
     index = int_value(analysis.get("manifest_index"))
     question = size_exception_question(child)
     if question is not None:
+        if larger_goal_bytes is not None:
+            return {"ok": False, "message": NOT_WAITING_MESSAGE}
         original_item = _manifest_item(manifest_path, index)
         library_item_id = int_value(original_item.get("library_item_id"))
         rel_path = question["rel_path"]
         sizes = {key: question[key] for key in ("goal_bytes", "smallest_quality_safe_bytes")}
-    elif not allow and (keep := current_size_search_file(connection, child)) is not None:
-        original_item = {}
-        library_item_id, rel_path = keep
+    elif (file := current_size_search_file(connection, child)) is not None:
+        index, original_item = stopped_search_item(child, file)
+        library_item_id, rel_path = file
         analysis["item_rel_path"] = rel_path
         sizes = {}
+        if allow:
+            proposed = larger_search_goal(original_item)
+            if proposed is None or larger_goal_bytes != proposed:
+                return {"ok": False, "message": NOT_WAITING_MESSAGE}
+            sizes = {"goal_bytes": int_value(item_output_size_goal(original_item).get("target_size_bytes")),
+                     "proposed_target_size_bytes": proposed}
+            analysis.update(manifest_index=index, target_size_bytes=sizes["goal_bytes"], reason=NO_QUALITY_SAFE_CANDIDATE,
+                            proposed_target_size_bytes=proposed)
     else:
         return {"ok": False, "message": NOT_WAITING_MESSAGE}
     name = Path(rel_path).name
@@ -99,6 +114,9 @@ def _decide(
                 "ok": False,
                 "message": f"{name} is already queued again, so this answer would make it twice.",
             }
+    if question and current_size_search_file(connection, child) != (library_item_id, rel_path):
+        return {"ok": False, "message": NOT_WAITING_MESSAGE}
+    if allow:
         if not original_item:
             return {"ok": False, "message": NOT_WAITING_MESSAGE}
         on_rollback(lambda: restore_manifest_item(manifest_path, index, original_item))
@@ -154,7 +172,7 @@ def _decide(
         "job_id": child["job_id"],
         "rel_path": rel_path,
         "message": (
-            f"{name} will be made again at the larger size."
+            f"{name} is queued with the larger size goal."
             if allow
             else f"{name} keeps its original file."
         ),

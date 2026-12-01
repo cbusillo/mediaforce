@@ -19,9 +19,9 @@ from mediaforce.library.staged_validation import AUTOMATIC_PUBLISH_ORIGINS, not_
     stopped_publish_state
 from mediaforce.library.workflow_state import ItemWorkflowState
 from mediaforce.web.runtime.controller_storage_recovery import controller_storage_admission_issue
-from mediaforce.web.runtime.encode_runtime import KEPT_ORIGINAL_TERMINAL_REASON, size_exception_question, unfinished_child_reason
+from mediaforce.web.runtime.encode_runtime import KEPT_ORIGINAL_TERMINAL_REASON, larger_search_goal, size_exception_question, unfinished_child_reason
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
-from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
+from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes, stopped_search_item
 
 # Stages in the order the owner reads them: their part first, then work under way, then what is done.
 EPISODE_STAGES = (
@@ -124,6 +124,8 @@ def load_season_episode_progress(
             file = outcome.size_search_file
             if file and file.rel_path == episode["rel_path"]:
                 primary["size_search_job"] = outcome.job["job_id"]
+                _, stopped_item = stopped_search_item(outcome.job, file)
+                primary["larger_goal_bytes"] = larger_search_goal(stopped_item)
     return episodes
 
 

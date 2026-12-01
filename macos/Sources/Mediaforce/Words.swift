@@ -653,7 +653,7 @@ extension Words {
             "Watch the sample. Approving it sets the look for all \(kindName($0).lowercased())."
         } ?? "The sample is ready. Watch it next to the original."
         case ("needs_help", "choose_size"): "The sample can't reach the size goal at good quality. Choose another size."
-        case ("needs_help", "retry_encode"): "Compressing stopped. Finished files are safe. Try the unfinished files again."
+        case ("needs_help", "retry_encode"): "Queue the stopped files with the current settings. Files waiting for a size choice stay out."
         case ("needs_help", "check_computer"): "A file is on hold until a computer is checked."
         case ("needs_help", "review_files"): "Some files need your attention."
         case ("needs_help", _): "The sample needs making again."
@@ -1299,7 +1299,7 @@ extension Words {
     static let keepThisCopy = "Keep this copy"
     static let makeItAgain = "Make it again"
     static let putOriginalBack = "Put original back…"
-    static let tryHeldFileAgain = "Try again…"
+    static let tryHeldFileAgain = "Queue after checking the computer…"
     static let compressed = "Compressed"
     static let soundLabel = "Sound"
     static let stillAiringLabel = "Still airing"
@@ -1536,6 +1536,10 @@ extension Words {
     static let genreSoundQuestion = "Use Speech-heavy for reality and talk shows?"
     static let keepTheOriginal = "Keep the original"
 
+    static func tryLargerGoal(_ bytes: Int64) -> String {
+        "Try a larger goal of \(size(bytes))"
+    }
+
     static func allowLarger(_ question: ItemFacts.SizeQuestion) -> String {
         "Allow \(size(question.smallestQualitySafeBytes))"
     }
@@ -1554,7 +1558,7 @@ extension Words {
         case .allowLarger: "The larger size was not allowed"
         case .keepOriginal: "Not kept original"
         case .compressAsIs: "Compression didn’t start"
-        case .retryFile, .releaseHold: "Not tried again"
+        case .releaseHold: "Couldn’t queue the file"
         }
     }
 
@@ -1664,7 +1668,7 @@ extension Words {
         case .checkFiles: "Check New Files"
         case .reviewFiles: "Review Files"
         case .replaceOriginals: "Replace Originals…"
-        case .retryUnfinished: "Retry Unfinished Files"
+        case .retryUnfinished: "Queue stopped files with current settings"
         case .decideMotion: "Review Motion"
         }
     }

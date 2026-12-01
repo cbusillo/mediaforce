@@ -645,6 +645,8 @@ def encode_one_item(
                 "failure_kind": f"target_size_{exc.status}",
                 "error": quality_error_message(exc),
                 "target_size_trace": exc.trace,
+                "size_search_tools": _host_text(host, "size_search_tools"),
+                "search_policy_hash": stable_policy_hash(policy),
                 "quality_search_run_id": quality_search_run_id,
             },
             exc,

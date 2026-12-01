@@ -381,9 +381,11 @@ extension NeedsYouItem {
         var look: NeedsYouAnswer?
         if file.leadsWithReplacement {
             answers.append(NeedsYouAnswer(title: file.replacementAction, action: .open(place)))
-        } else if file.canRetrySizeSearch {
-            answers.append(NeedsYouAnswer(title: Words.tryAgain, action: .file(.retryFile, prefix: season, file: file)))
+        } else if file.canAnswerSizeSearch {
             answers.append(NeedsYouAnswer(title: Words.keepTheOriginal, action: .file(.keepOriginal, prefix: season, file: file)))
+            if let goal = file.waitReason?.largerGoalBytes {
+                answers.append(NeedsYouAnswer(title: Words.tryLargerGoal(goal), action: .file(.allowLarger, prefix: season, file: file)))
+            }
         }
         if let question = file.sizeQuestion {
             line = Words.sizeQuestionAsk(file, question)

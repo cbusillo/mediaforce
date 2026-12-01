@@ -179,6 +179,7 @@ from mediaforce.web.routes.queues import (
 )
 from mediaforce.web.runtime.child_recovery import apply_child_recovery, preview_child_recovery
 from mediaforce.web.runtime.size_exception import decide_size_exception
+from mediaforce.web.runtime.size_search_retry import retry_changed_size_searches
 from mediaforce.web.runtime.size_held import decide_size_held_file, remake_staged_files
 from mediaforce.web.runtime.folder_actions import child_recovery_approval, child_recovery_candidate_evidence
 from mediaforce.web.runtime.production_approval import approved_output_sizes, effective_production_approval, \
@@ -1889,6 +1890,7 @@ def create_app(
             season_redo=season_redo,
             release_hold=release_hold,
             size_search_job=size_search_job,
+            size_search_computers=_cached_computers,
             now_iso=_now_iso,
             load_job_state=_load_job_state,
             load_calibration_state=_load_calibration_state,
@@ -1943,6 +1945,14 @@ def create_app(
                 now_iso=_now_iso,
         ):
             LOGGER.info("Held files joining production: %s", result.get("message") or result.get("code"))
+
+        retry_changed_size_searches(load_config(config.paths.config_path), _queue_changed_size_search, _load_calibration_state, _cached_computers)
+
+    def _queue_changed_size_search(path: str, job_id: str) -> None:
+        try:
+            _queue_encode_action(path, "Measuring again after a change.", False, size_search_job=job_id)
+        except HTTPException as exc:
+            LOGGER.info("Size search for %s waits: %s", path, exc.detail)
 
     sample_start_waits: dict[str, SampleStartWait] = {}
 
@@ -2295,13 +2305,14 @@ def create_app(
                 now_iso=_now_iso,
             )
 
-    def _decide_size_exception_action(job_id: str, allow: bool) -> dict[str, Any]:
+    def _decide_size_exception_action(job_id: str, allow: bool, larger_goal_bytes: int | None) -> dict[str, Any]:
         current_config = load_config(config_path)
         with open_db(current_config.paths.db_path) as connection:
             return decide_size_exception(
                 connection,
                 job_id,
                 allow=allow,
+                larger_goal_bytes=larger_goal_bytes,
                 now_iso=_now_iso,
                 sync_parent=lambda current_connection, child: sync_encode_job_parent(
                     current_connection, child, _encode_queue_runtime_deps(),

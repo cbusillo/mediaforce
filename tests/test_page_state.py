@@ -457,7 +457,7 @@ def test_a_newer_season_sample_cannot_clear_an_unmeasurable_episode() -> None:
     state = _decide(workflow=_workflow("attention"), encode_job=_encode("needs_attention", error),
                     sample_job=_sample("completed"), calibration=_review_ready())
 
-    assert (state["recovery_kind"], state["primary_action"], state["failure"]) == ("season", "retry_encode", "no_quality_safe_candidate")
+    assert (state["recovery_kind"], state["primary_action"], state["failure"]) == ("season", "review_files", "no_quality_safe_candidate")
 
 
 def test_an_impossible_first_goal_does_not_borrow_an_old_sample_or_repeat_the_same_search() -> None:

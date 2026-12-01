@@ -15,6 +15,7 @@ from mediaforce.encoding.quality import (
     QualityTempSetupError,
     SampleEncodeError,
     SampleEncodeResult,
+    quality_timing_args,
 )
 from mediaforce.tuning.compression_intent import (
     CompressionAuthorizationDecision,
@@ -38,6 +39,7 @@ MAX_TARGET_SIZE_CANDIDATES = 6
 # measure this many settings strictly between them. Bisection settles a gap of up to seven untried
 # settings within it, so a size that lands in the band is never left unmeasured for want of one sample.
 MAX_BRACKET_FILL_MEASUREMENTS = 3
+SIZE_SEARCH_METHOD_VERSION = 1
 NO_QUALITY_SAFE_CANDIDATE = "no_quality_safe_candidate"
 QUALITY_SAFE_BRACKET_MISS_REASON = "quality_safe_bracket_misses_target_band"
 TARGET_SIZE_BOUND_EXPANSION_STEP = 8
@@ -2390,6 +2392,8 @@ def _trace_payload(
             "selected_beyond_configured": selected is not None and selected.crf > resolved_configured_max_crf,
         },
         "transform_plan": transform_plan,
+        "search_method": SIZE_SEARCH_METHOD_VERSION,
+        "measurement_timing": quality_timing_args(object_dict(transform_plan).get("video_filter"), metric_name.lower()),
         "curve": {
             "shape": _curve_shape(candidates),
             "candidate_count": len(candidates),

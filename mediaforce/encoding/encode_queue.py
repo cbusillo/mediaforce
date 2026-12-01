@@ -53,6 +53,7 @@ _PERSISTED_ENCODE_HOST_KEYS = (
     "schedule_timezone",
     "scratch_root",
     "scratch_admission_started",
+    "size_search_tools",
     "source_roots",
     "staging_root",
     "start_command",
@@ -227,6 +228,22 @@ def available_encode_indexes(connection: DBClient, files: Sequence["EncodeRunFil
     kept_ids = {row.id for row in kept}
     kept_paths = {row.rel_path for row in kept}
     return [index for index in indexes if files[index].library_item_id not in kept_ids and files[index].rel_path not in kept_paths]
+
+
+def host_allows_library(host: Mapping[str, Any], library: str) -> bool:
+    allowed = host.get("allowed_libraries")
+    return not isinstance(allowed, list) or not allowed or library.casefold() in {str(value).strip().casefold() for value in allowed}
+
+
+def untried_size_search_computer(computer: Mapping[str, Any], tried: Mapping[str, Any], library: str) -> bool:
+    if ("encode_queue" not in (computer.get("capabilities") or []) or not host_allows_library(computer, library)
+            or computer.get("schedule_open") is False and not computer.get("schedule_next_opens_at")):
+        return False
+    key = str(computer.get("key") or "")
+    version = computer.get("size_search_tools")
+    versions = tried.get("tools") or []
+    return bool(key and version not in versions and (
+        key not in tried.get("hosts", []) or version and key in tried.get("versioned_hosts", [])))
 
 
 def persisted_encode_host_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
