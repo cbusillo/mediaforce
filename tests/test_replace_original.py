@@ -126,12 +126,13 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         return replace_original(config, rel, item_id, sent, key_store, confirmation=offer["confirmation"], search_only=search_only)
 
     first = file_facts()
-    assert first["replace_fingerprint"] == fingerprint
+    assert first["replace_fingerprint"] is None
     assert first["picture_check"]["state"] == "checking"
     deadline = monotonic() + 5
     while (check := file_facts()["picture_check"])["state"] == "checking" and monotonic() < deadline:
         sleep(0.01)
     assert check["state"] == "damaged"
+    assert file_facts()["replace_fingerprint"] == fingerprint
     assert "Settings" in replace()["message"]
     key_store.write(service, "fixture")
     with file_server(service, path, record_missing=True) as (address, searches):
@@ -140,6 +141,11 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         assert file_facts()["replacement"] is None
     with file_server(service, path, removal_delay=0.6) as (address, searches):
         config.raw["metadata"] = {service: {"base_url": address}}
+        with patch("mediaforce.web.runtime.app_item.current_picture_check", return_value=PictureCheck("checked")):
+            assert file_facts()["replace_fingerprint"] is None
+            with patch("mediaforce.web.runtime.replace_original.FileService.find_file") as lookup:
+                assert not replace()["ok"] and path.exists() and not searches
+                lookup.assert_not_called()
         assert not replace("stale")["ok"]
         with patch("mediaforce.web.runtime.replace_original.check_picture", return_value=PictureCheck("checked")):
             assert not replace()["ok"] and path.exists() and not searches

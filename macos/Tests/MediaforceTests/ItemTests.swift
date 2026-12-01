@@ -51,6 +51,25 @@ final class ItemTests: XCTestCase {
     }
 
     @MainActor
+    func testSameSizeSearchStopOffersRetryOrReplaceAccordingToThePictureCheck() throws {
+        let season = try facts([file(14, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate"}"#)])
+        var episode = season.files[0]
+        episode.replaceFingerprint = "original"
+        episode.pictureCheck = .init(state: "checked", stopsAt: nil, duration: nil)
+        let healthy = NeedsYouItem.fileAsk(episode, season: season.prefix)
+        XCTAssertEqual(healthy.answers.count, 1)
+        guard case .file(.retryFile, _, let retry) = healthy.answers.first?.action else {
+            return XCTFail("A healthy file should offer its own size search again.")
+        }
+        XCTAssertEqual(retry.relPath, episode.relPath)
+        XCTAssertTrue(healthy.line.contains("smaller size"))
+        episode.pictureCheck = .init(state: "damaged", stopsAt: 25, duration: 60)
+        let broken = NeedsYouItem.fileAsk(episode, season: season.prefix)
+        XCTAssertEqual(broken.answers.map(\.title), [Words.replacementAction(nil)])
+        XCTAssertTrue(broken.line.contains("appears to be broken"))
+    }
+
+    @MainActor
     func testReturnedDamagedFileOpensReplacementFromNeedsYouWithoutPlayback() throws {
         let season = try facts([file(13, stage: "needs_you", bytes: 500)])
         var damaged = season.files[0]

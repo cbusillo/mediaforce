@@ -81,6 +81,11 @@ struct ItemFacts: Decodable, Sendable {
         var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" }
         var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil }
 
+        var canRetrySizeSearch: Bool {
+            pictureCheck?.state == "checked" && waitReason?.code == "no_quality_safe_candidate" &&
+                replacement == nil && sizeQuestion == nil && (additionalWaitReasons ?? []).isEmpty
+        }
+
         var opensPlayerAutomatically: Bool { waitReason?.code != "no_quality_safe_candidate" || playerSides.comparedWith != nil }
 
         var compressed: Bool { stage == "published" }
@@ -256,6 +261,7 @@ extension MediaforceClient {
         case .putOriginalBack: try await putOriginalBack(prefix, file.libraryItemId)
         case .allowLarger: try await decideSize(file.sizeQuestion?.jobId ?? "", allow: true)
         case .keepOriginal: try await decideSize(file.sizeQuestion?.jobId ?? "", allow: false)
+        case .retryFile: try await retryUnfinished(file.relPath)
         case .releaseHold: try await releaseHold(file)
         }
     }

@@ -99,7 +99,7 @@ def _replace(connection: DBClient, config: MediaforceConfig, prefix: str, item_i
         except av.FFmpegError:
             raise ReplacementRefused("Mediaforce couldn’t read the original to check it. Try again.") from None
         if picture.state != "damaged":
-            raise ReplacementRefused("Mediaforce couldn’t confirm damage to this original. Check it in the player.")
+            raise ReplacementRefused("The latest picture check found no evidence that this file is broken. The original was kept.")
         record_replacement(connection, item_id, plan, "prepared")
     if state not in {"deleted", "searched"}:
         try:

@@ -615,6 +615,15 @@ def select_quality_metric(
     return preferred_value, 41.0
 
 
+def _quality_filter_args(video_filter: str | None, metric: str) -> list[str]:
+    if not video_filter:
+        return []
+    args = ["--vfilter", video_filter]
+    if "decimate" in video_filter.split(","):
+        args.extend([f"--{metric}-fps", "0"])
+    return args
+
+
 def run_crf_search(
         source_path: Path,
         *,
@@ -671,8 +680,7 @@ def run_crf_search(
     )
     if thorough:
         cmd.append("--thorough")
-    if video_filter:
-        cmd.extend(["--vfilter", video_filter])
+    cmd.extend(_quality_filter_args(video_filter, metric))
     for param in svt_params:
         cmd.extend(["--svt", param])
 
@@ -765,8 +773,7 @@ def run_sample_encode(
             videotoolbox_available=videotoolbox_available,
         )
     )
-    if video_filter:
-        cmd.extend(["--vfilter", video_filter])
+    cmd.extend(_quality_filter_args(video_filter, metric))
     for param in svt_params:
         cmd.extend(["--svt", param])
     if metric == "xpsnr":

@@ -43,6 +43,27 @@ from mediaforce.encoding.quality_search import search_quality
 from mediaforce.hosts.transport import EncodeConnectionLostError
 
 
+def test_decimated_samples_and_quality_searches_compare_frames_at_their_native_times() -> None:
+    filters = "fieldmatch,decimate,scale=-2:720"
+    settings: dict[str, Any] = {
+        "video_filter": filters, "preset": 4, "pixel_format": "yuv420p10le", "sample_every": "8m",
+        "sample_duration": "20s", "svt_params": [], "host": {"platform": "linux"},
+    }
+    path = Path("episode.mkv")
+    sample = '{"vmaf": 89, "predicted_encode_percent": 8, "predicted_encode_seconds": 10, "predicted_encode_size": 200}'
+    with (patch("mediaforce.encoding.quality.has_libvmaf", return_value=True),
+          patch("mediaforce.encoding.quality._run_scoped_quality_command") as run):
+        run.return_value = subprocess.CompletedProcess([], 0, sample, ""), None
+        run_sample_encode(path, preferred_metric="vmaf", crf=40, **settings)
+        run.return_value = subprocess.CompletedProcess([], 0, "crf 40 XPSNR 41", ""), None
+        run_crf_search(path, preferred_metric="xpsnr", metric_target=41, min_crf=18, max_crf=38,
+                       max_encoded_percent=80, thorough=False, **settings)
+    for call, option in zip(run.call_args_list, ("--vmaf-fps", "--xpsnr-fps"), strict=True):
+        command = call.args[0]
+        assert command[command.index("--vfilter") + 1] == filters
+        assert command[command.index(option) + 1] == "0"
+
+
 class QualityToolchainIdentityTests(unittest.TestCase):
     def test_quality_execution_routes_explicit_self_ssh_locally(self) -> None:
         self.assertEqual(

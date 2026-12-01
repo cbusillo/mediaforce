@@ -54,7 +54,7 @@ struct ItemPage: View {
                 }
                 Button(Words.cancel, role: .cancel) {}
             } message: { request in
-                Text("If the picture is damaged, this file will be deleted and a new copy requested.\n\n\(request.target)")
+                Text("Replacing this file deletes the original and asks for a new copy.\n\n\(request.target)")
             }
             .confirmationDialog(
                 Words.motionQuestion,
@@ -356,7 +356,7 @@ struct ItemPage: View {
 
 enum ItemAction: Equatable {
     case replaceDamaged(String?)
-    case makeAgain, keepThisCopy, putOriginalBack, allowLarger, keepOriginal, releaseHold, compressAsIs
+    case retryFile, makeAgain, keepThisCopy, putOriginalBack, allowLarger, keepOriginal, releaseHold, compressAsIs
 }
 
 /// A step on the whole season or title, as its page state offers it.
@@ -456,8 +456,10 @@ struct WaitingFiles: View {
                 } buttons: {
                     if actingFiles.contains(file.id) {
                         ProgressView().controlSize(.small)
-                    } else if file.replaceFingerprint != nil && !file.checkingPicture {
+                    } else if file.leadsWithReplacement {
                         Button(Words.replacementAction(file.replacement)) { act(file, .replaceDamaged(nil)) }
+                    } else if file.canRetrySizeSearch {
+                        Button(Words.tryAgain) { act(file, .retryFile) }
                     }
                     if let question = file.sizeQuestion {
                         Button(Words.keepTheOriginal) { act(file, .keepOriginal) }
