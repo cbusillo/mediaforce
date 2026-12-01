@@ -82,8 +82,7 @@ struct ItemFacts: Decodable, Sendable {
         var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil }
 
         var canRetrySizeSearch: Bool {
-            ["checked", "unavailable", "unverified"].contains(pictureCheck?.state) && waitReason?.code == "no_quality_safe_candidate" &&
-                replacement == nil && sizeQuestion == nil && (additionalWaitReasons ?? []).isEmpty
+            waitReason?.sizeSearchJob != nil && canPlayOriginal && !checkingPicture && sizeQuestion == nil
         }
 
         var opensPlayerAutomatically: Bool { waitReason?.code != "no_quality_safe_candidate" || playerSides.comparedWith != nil }
@@ -262,7 +261,12 @@ extension MediaforceClient {
         case .putOriginalBack: try await putOriginalBack(prefix, file.libraryItemId)
         case .allowLarger: try await decideSize(file.sizeQuestion?.jobId ?? "", allow: true)
         case .keepOriginal: try await decideSize(file.sizeQuestion?.jobId ?? file.waitReason?.sizeSearchJob ?? "", allow: false)
-        case .retryFile: try await folderAction(file.relPath, "queue-encode", body: ["size_search_job": file.waitReason?.sizeSearchJob ?? ""])
+        case .retryFile:
+            if let job = file.waitReason?.sizeSearchJob {
+                try await folderAction(file.relPath, "queue-encode", body: ["size_search_job": job])
+            } else {
+                .refused("This file is no longer waiting for this size search.")
+            }
         case .releaseHold: try await releaseHold(file)
         }
     }

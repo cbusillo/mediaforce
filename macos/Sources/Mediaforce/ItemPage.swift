@@ -460,9 +460,7 @@ struct WaitingFiles: View {
                         Button(Words.replacementAction(file.replacement)) { act(file, .replaceDamaged(nil)) }
                     } else if file.canRetrySizeSearch {
                         Button(Words.tryAgain) { act(file, .retryFile) }
-                        if file.waitReason?.sizeSearchJob != nil {
-                            Button(Words.keepTheOriginal) { act(file, .keepOriginal) }
-                        }
+                        Button(Words.keepTheOriginal) { act(file, .keepOriginal) }
                     }
                     if let question = file.sizeQuestion {
                         Button(Words.keepTheOriginal) { act(file, .keepOriginal) }

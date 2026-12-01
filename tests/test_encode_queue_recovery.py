@@ -29072,11 +29072,19 @@ raise SystemExit(0)
             save_encode_job(connection, {**self._existing_job(connection, "stopped-1"), "status": "running"})
             save_encode_job(connection, {**self._existing_job(connection, "stopped-0"), "status": "needs_attention",
                                          "error": "no_quality_safe_candidate", "progress": {"failure_detail": "no_quality_safe_candidate"}})
+        wrong_file = self._retry_stopped_season(queue_config, "tv/show/Season 1/Episode 2.mkv", size_search_job="stopped-0")
+        self.assertFalse(wrong_file["ok"])
         result = self._retry_stopped_season(queue_config, path, size_search_job="stopped-0")
         self.assertEqual(result.get("queued_library_item_ids"), [first], result)
         with open_db(self.config.paths.db_path) as connection:
             self.assertFalse(self._decide_size(connection, "stopped-0", allow=False)["ok"])
-            self.assertEqual(self._existing_job(connection, "stopped-1")["status"], "running")
+            sibling = self._existing_job(connection, "stopped-1")
+            self.assertEqual(sibling["status"], "running")
+            save_encode_job(connection, {**sibling, "status": "failed", "progress": {"failure_detail": "no_quality_safe_candidate"}})
+            connection.commit()
+            self.assertTrue(self._decide_size(connection, "stopped-1", allow=False)["ok"])
+        kept = self._retry_stopped_season(queue_config, "tv/show/Season 1/Episode 2.mkv", size_search_job="stopped-1")
+        self.assertFalse(kept["ok"])
 
     def test_retrying_exactly_the_held_file_without_the_owners_release_changes_nothing(self) -> None:
         queue_config = self._complete_queue_config()

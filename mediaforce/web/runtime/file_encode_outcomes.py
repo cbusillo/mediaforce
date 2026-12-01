@@ -27,14 +27,20 @@ class FileEncodeOutcome:
     def holds_file(self) -> bool:
         return bool(self.hold_jobs)
 
+    @property
+    def size_search_file(self) -> EncodeRunFile | None:
+        if any(hold["writer_cleanup_pending"] for hold in self.hold_jobs):
+            return None
+        return stopped_size_search_file(self.job)
+
 
 def current_size_search_file(connection: DBClient, job: Mapping[str, Any]) -> EncodeRunFile | None:
     file = stopped_size_search_file(job)
     if file is None:
         return None
     outcome = file_encode_outcomes(connection, {file.library_item_id: file.rel_path}).get(file.library_item_id)
-    if outcome and outcome.job["job_id"] == job["job_id"] and not any(hold["writer_cleanup_pending"] for hold in outcome.hold_jobs):
-        return file
+    if outcome and outcome.job["job_id"] == job["job_id"]:
+        return outcome.size_search_file
     return None
 
 

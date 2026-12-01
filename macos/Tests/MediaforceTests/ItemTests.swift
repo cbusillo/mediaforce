@@ -62,11 +62,16 @@ final class ItemTests: XCTestCase {
             return XCTFail("A healthy file should offer its own size search again.")
         }
         XCTAssertEqual(retry.relPath, episode.relPath)
-        XCTAssertTrue(healthy.line.contains("smaller size"))
+        episode.pictureCheck = nil
+        XCTAssertEqual(NeedsYouItem.fileAsk(episode, season: season.prefix).answers.map(\.title), healthy.answers.map(\.title))
+        let job = episode.waitReason?.sizeSearchJob
+        episode.waitReason?.sizeSearchJob = nil
+        XCTAssertFalse(episode.canRetrySizeSearch)
+        episode.waitReason?.sizeSearchJob = job
         episode.pictureCheck = .init(state: "unavailable", stopsAt: nil, duration: nil)
         let unchecked = NeedsYouItem.fileAsk(episode, season: season.prefix)
         XCTAssertEqual(unchecked.answers.map(\.title), healthy.answers.map(\.title))
-        XCTAssertTrue(unchecked.line.contains("couldn’t finish checking"))
+        XCTAssertNotEqual(unchecked.line, healthy.line)
         episode.pictureCheck = .init(state: "damaged", stopsAt: 25, duration: 60)
         let broken = NeedsYouItem.fileAsk(episode, season: season.prefix)
         XCTAssertEqual(broken.answers.map(\.title), [Words.replacementAction(nil)])

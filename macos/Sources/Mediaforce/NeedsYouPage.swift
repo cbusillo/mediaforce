@@ -383,9 +383,7 @@ extension NeedsYouItem {
             answers.append(NeedsYouAnswer(title: Words.replacementAction(file.replacement), action: .open(place)))
         } else if file.canRetrySizeSearch {
             answers.append(NeedsYouAnswer(title: Words.tryAgain, action: .file(.retryFile, prefix: season, file: file)))
-            if file.waitReason?.sizeSearchJob != nil {
-                answers.append(NeedsYouAnswer(title: Words.keepTheOriginal, action: .file(.keepOriginal, prefix: season, file: file)))
-            }
+            answers.append(NeedsYouAnswer(title: Words.keepTheOriginal, action: .file(.keepOriginal, prefix: season, file: file)))
         }
         if let question = file.sizeQuestion {
             line = Words.sizeQuestionAsk(file, question)
