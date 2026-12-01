@@ -218,7 +218,7 @@ wheels = [
 
 [[package]]
 name = "mediaforce"
-version = "0.11.10"
+version = "0.11.11"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
