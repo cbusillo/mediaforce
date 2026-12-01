@@ -789,11 +789,18 @@ def window_config(tmp_path: Path) -> MediaforceConfig:
 
 def _size_question_job(db: DBClient, path: str, file_id: int, manifest: Path) -> None:
     _encode_job(db, path, status="needs_attention")
-    manifest.write_text(json.dumps({"items": [{"library_item_id": file_id, "rel_path": path}]}), encoding="utf-8")
-    db.execute(encode_jobs.update().values(manifest_path=str(manifest), progress_json=json.dumps({"failure_analysis": {
+    manifest.write_text(json.dumps({"items": [{
+        "library_item_id": file_id, "rel_path": path, "source_size_bytes": 8000, "duration_seconds": 1,
+        "compression_intent": {"level": "balanced", "confirmed": True, "source": "operator", "schema_version": 1},
+        "resolved_policy": {"video": {"target_size_bytes": 1200, "max_encoded_percent": 80}},
+    }]}), encoding="utf-8")
+    analysis = {
         "kind": "quality_floor_size_conflict", "retry_strategy": "needs_operator_approval",
         "target_size_bytes": 1200, "proposed_target_size_bytes": 1800, "item_rel_path": path,
-    }})))
+    }
+    db.execute(encode_jobs.update().where(encode_jobs.c.prefix == path).values(
+        manifest_path=str(manifest), error="target_band_violates_quality_floor", progress_json=json.dumps({"failure_analysis": analysis}),
+    ))
 
 
 @pytest.mark.parametrize("root", ["movies", "other"])
@@ -829,6 +836,50 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
     work = json.loads(asyncio.run(window()).body)["work"]
     assert [problem["path"] for problem in work["replacement_problems"]] == [path]
     assert not work["files_needing_you"]
+
+
+@pytest.mark.parametrize("prefix", ["movies/Concert", "other/Festival", "tv/Show/Season 1"])
+@pytest.mark.parametrize("allow", [False, True])
+def test_answering_the_last_file_size_question_settles_its_shelf_and_window(
+        window_config: MediaforceConfig, prefix: str, allow: bool,
+) -> None:
+    _enable_library_types(window_config)
+    path = f"{prefix}/Feature.mkv"
+    with open_db(window_config.paths.db_path) as db:
+        file_id = _item(db, path, size=4_000_000_000)
+        db.execute(library_items.update().values(duration_seconds=3600, width=1920, height=1080))
+        manifest = window_config.paths.project_root / "feature.json"
+        _size_question_job(db, path, file_id, manifest)
+        _encode_job(db, prefix, status="needs_attention")
+        parent = encode_jobs.c.prefix == prefix
+        db.execute(encode_jobs.update().where(parent).values(job_kind="folder", manifest_path=str(manifest), error="target_band_violates_quality_floor"))
+        db.execute(encode_jobs.update().where(encode_jobs.c.prefix == path).values(
+            prefix=prefix, parent_job_id=db.scalar(select(encode_jobs.c.job_id).where(parent)), job_kind="shard", manifest_indexes_json="[0]",
+        ))
+    app = create_app(window_config.paths.config_path)
+
+    def read(page: str) -> dict[str, Any]:
+        return json.loads(_get_response(app, f"/api/app/{page}").body)
+
+    def shelf() -> dict[str, Any]:
+        if prefix.startswith("tv/"):
+            return read("tv-shows")["shows"][0]["seasons"][0]
+        if prefix.startswith("movies/"):
+            return read("movies")["movies"][0]
+        return read("other")["items"][0]
+
+    assert shelf()["needs_you"]
+    detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")
+    question = json.loads(detail(prefix).body)["files"][0]["size_question"]
+    decide = _route_endpoint(app, "/api/encode-queue/size-decision", "POST")
+    answer = json.loads(asyncio.run(decide(_json_request({"job_id": question["job_id"], "allow": allow}))).body)
+    assert answer["ok"], answer
+    work = read("main-window")["work"]
+    assert not (work["titles_needing_you"] or work["seasons_needing_you"] or work["files_needing_you"])
+    row = shelf()
+    assert not row["needs_you"]
+    assert row["state"] == ("making_season" if allow else "finished")
+    assert json.loads(detail(prefix).body)["files"][0]["stage"] == ("waiting" if allow else "kept_original")
 
 
 def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_config: MediaforceConfig) -> None:

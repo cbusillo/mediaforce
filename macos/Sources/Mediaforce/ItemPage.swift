@@ -327,7 +327,9 @@ struct ItemPage: View {
                     replacement = (file, target, confirmation)
                 }
             }
-            if !result.ok {
+            if result.ok {
+                facts = model.afterFileAnswer(action, file, in: facts)
+            } else {
                 notice = ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message))
             }
         } catch {

@@ -2,7 +2,7 @@ import Foundation
 
 struct MainWindowFacts: Decodable, Sendable {
     let observedAt: String
-    let work: Work
+    var work: Work
     let library: Library
     let spaceSaved: SpaceSaved
     let recentlyFinishedSeasons: [FinishedSeason]
@@ -16,6 +16,14 @@ struct MainWindowFacts: Decodable, Sendable {
     let originalBackups: OriginalBackups
     let keptOriginal: KeptOriginal
     var originalPreviews: [OriginalPreview]?
+
+    mutating func settleSizeQuestion(_ file: ItemFacts.File, in details: inout ItemFacts) {
+        guard details.settleSizeQuestion(file) else { return }
+        work.filesNeedingYou.removeAll { $0.libraryItemId == file.id }
+        if !details.waiting.contains(where: { $0.needsFileDecision != false }) && !details.motionFiles.contains(where: \.needsMotionChoice) {
+            work.seasonsNeedingYou.removeAll { $0.prefix == details.prefix && $0.action == "review_files" }
+        }
+    }
 
     struct Work: Decodable, Sendable {
         let state: String

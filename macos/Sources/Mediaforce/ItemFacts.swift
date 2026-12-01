@@ -51,7 +51,7 @@ struct ItemFacts: Decodable, Sendable {
         let heldReason: String?
         var canCompressAsIs: Bool?
         let percentComplete: Int?
-        let sizeQuestion: SizeQuestion?
+        var sizeQuestion: SizeQuestion?
         let bytes: Int64
         let originalBytes: Int64?
         var replaceFingerprint: String?
@@ -169,6 +169,15 @@ struct ItemFacts: Decodable, Sendable {
         }
         return line
     }
+    mutating func settleSizeQuestion(_ file: File) -> Bool {
+        guard let index = files.firstIndex(where: { $0.id == file.id && $0.sizeQuestion == file.sizeQuestion }),
+              file.sizeQuestion != nil else { return false }
+        files[index].sizeQuestion = nil
+        let stillWaiting = files[index].replaceFingerprint != nil || !(files[index].additionalWaitReasons ?? []).isEmpty
+        files[index].needsFileDecision = stillWaiting
+        return !stillWaiting
+    }
+
     func selectingFile(at path: String) -> Self? {
         guard let file = files.first(where: { $0.relPath == path }) else { return nil }
         var page = self

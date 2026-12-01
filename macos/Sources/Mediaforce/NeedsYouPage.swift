@@ -123,7 +123,9 @@ struct NeedsYouPage: View {
     private func answerFile(_ action: ItemAction, _ prefix: String, _ file: ItemFacts.File, item: String) {
         act(item) {
             let result = try await $0.answer(action, in: prefix, for: file)
-            return result.ok ? nil : ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message))
+            guard result.ok else { return ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message)) }
+            itemDetails[prefix] = model.afterFileAnswer(action, file, in: itemDetails[prefix])
+            return nil
         }
     }
 

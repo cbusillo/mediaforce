@@ -177,8 +177,8 @@ final class NeedsYouTests: XCTestCase {
     func testMovieSizeQuestionCountsOnceAndAnswersForThatFile() throws {
         let path = "movies/Concert/feature.mkv"
         let before = Attention.waitingOnYou(try facts())
-        let window = try facts(waitingFile: path)
-        let detail = try JSONDecoder.mediaforce.decode(ItemFacts.self, from: Data("""
+        var window = try facts(waitingFile: path)
+        var detail = try JSONDecoder.mediaforce.decode(ItemFacts.self, from: Data("""
         {"prefix":"movies/Concert","domain":"movie","kind":"movie_title","title":"Concert","files":[
           {"library_item_id":41,"rel_path":"movies/Concert/extra.mkv","name":"extra.mkv","stage":"needs_you","bytes":2000,"original_backup":false},
           {"library_item_id":42,"rel_path":"\(path)","name":"feature.mkv","display_name":"Concert","stage":"needs_you","bytes":4000,"original_backup":false,
@@ -197,6 +197,9 @@ final class NeedsYouTests: XCTestCase {
             XCTAssertEqual(file.relPath, path)
             XCTAssertEqual(file.sizeQuestion?.jobId, detail.files.last?.sizeQuestion?.jobId)
         }
+        window.settleSizeQuestion(try XCTUnwrap(detail.files.last), in: &detail)
+        XCTAssertEqual(Attention.waitingOnYou(window), before)
+        XCTAssertFalse(NeedsYouItem.items(window, kinds: nil, files: [detail.prefix: detail]).contains { $0.opens == rows.first?.opens })
     }
 
     func testEachFileQuestionIsAnsweredOnItsRow() throws {

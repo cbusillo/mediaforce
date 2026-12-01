@@ -62,6 +62,13 @@ final class MainWindowModel {
         return nil
     }
 
+    func afterFileAnswer(_ action: ItemAction, _ file: ItemFacts.File, in details: ItemFacts?) -> ItemFacts? {
+        guard action == .keepOriginal || action == .allowLarger, var details else { return details }
+        windowRequest += 1
+        facts?.settleSizeQuestion(file, in: &details)
+        return details
+    }
+
     func refresh() async {
         windowRequest += 1
         let request = windowRequest

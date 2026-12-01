@@ -258,7 +258,10 @@ null). The page saves those through the folder routes `audio-preset` and
 `series-lifecycle`, and acts on a file through `size-held-decision` (keep this
 copy, or make it again) and `put-original-back`. A Needs you question about a
 file held for its size, or a size question, offers Watch it first, which opens
-this page with that file in the player and its answers beside it. For an original
+this page with that file in the player and its answers beside it. Once the size answer
+is saved, its question leaves Needs you. Keeping the original finishes that file,
+and allowing a larger file puts it back in the queue. Other files keep their own questions.
+For an original
 eligible for replacement, `picture_check` reports the background packet check. A damaged
 file opens on Replace, with the measured stopping point and expected length when known.
 The replacement action checks the original again before removal.
