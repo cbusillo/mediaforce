@@ -21,7 +21,7 @@ from mediaforce.core.db_tables import library_items, motion_keep_decisions, stag
 from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
-from mediaforce.library.movie_workflow import missing_movie_state
+from mediaforce.library.movie_workflow import classify_movie_path, missing_movie_state
 from mediaforce.library.picture_damage import current_picture_check
 from mediaforce.library.media_scopes import EPISODE_NUMBER, MediaScope, catalog_media_names, resolve_media_scope
 from mediaforce.library.replacement_state import replacement_requests, replacement_state, requested_movie_folders
@@ -63,7 +63,7 @@ def item_payload(
             library_types=config.library_type_map,
         )
         title_kept = bool(connection.scalar(select(title_is_kept(literal(scope.prefix)))))
-        movie_requested = scope.kind == "movie_title" and scope.prefix in requested_movie_folders(connection)
+        movie_requested = scope.kind == "movie_title" and scope.prefix in requested_movie_folders(connection, [scope.prefix])
         requests = replacement_requests(connection, [item.item_id for item in workflow.items])
         items = [item for item in workflow.items if item.state != "missing" or item.item_id in requests]
         if not items:
@@ -122,9 +122,10 @@ def item_payload(
     movie_decisions = {decision.item_id: decision for decision in decisions} if scope.domain == "movie" else {}
     can_compress = scope.root in config.source_root_map
     arrivals: dict[tuple[str, ...], str] = {}
-    present = [item for item in items if item.state != "missing"]
-    missing_movie = missing_movie_state((movie_decisions[item.item_id].media_role if item.item_id in movie_decisions else None
-                                        for item in present), movie_requested) if scope.kind == "movie_title" else None
+    missing_movie = None
+    if scope.kind == "movie_title":
+        members = (classify_movie_path(item.rel_path, root=scope.root) for item in items if item.state != "missing")
+        missing_movie = missing_movie_state((member.role if member else None for member in members), movie_requested)
     if requests:
         for sibling in items:
             movie = movie_decisions.get(sibling.item_id)

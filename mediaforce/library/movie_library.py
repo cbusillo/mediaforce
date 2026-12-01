@@ -329,7 +329,7 @@ def load_movie_library_payload(
     metrics = metrics_by_prefix or {}
     sampled_estimates = _sampled_calibration_estimates(connection, config, grouped_rows) if include_details and include_estimates else {}
     catalog_paths = {filesystem_collision_key(Path(row["source_path"])) for row in rows} if catalog_destinations else None
-    requested = requested_movie_folders(connection)
+    requested = requested_movie_folders(connection, grouped_rows.keys())
     titles = [
         _title_payload(
             prefix,

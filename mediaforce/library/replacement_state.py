@@ -2,10 +2,12 @@ import json
 from collections.abc import Collection
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import item_events, library_items
+from mediaforce.library.media_scopes import scope_descendant_filter
+from mediaforce.library.movie_workflow import classify_movie_path
 from mediaforce.library.motion_keep_state import library_item_source_sql
 from mediaforce.core.utils import timestamp
 
@@ -14,12 +16,8 @@ MOVIE_SEARCH_EVENT = "movie_search_beside"
 
 
 def replacement_requests(connection: DBClient, ids: Collection[int] | None = None) -> dict[int, dict[str, Any]]:
-    return _latest_events(connection, REPLACEMENT_EVENT, ids)
-
-
-def _latest_events(connection: DBClient, event: str, ids: Collection[int] | None = None) -> dict[int, dict[str, Any]]:
     query = select(item_events.c.library_item_id, item_events.c.details_json, item_events.c.created_at, item_events.c.id).where(
-        item_events.c.event_type == event)
+        item_events.c.event_type == REPLACEMENT_EVENT)
     if ids is not None:
         if not ids:
             return {}
@@ -36,19 +34,26 @@ def replacement_state(request: dict[str, Any] | None, fingerprint: str, missing:
     return request["state"]
 
 
-def requested_movie_folders(connection: DBClient) -> set[str]:
-    requests = replacement_requests(connection)
-    beside = _latest_events(connection, MOVIE_SEARCH_EVENT)
-    kept = {request["kept_path"]: request["kept_fingerprint"] for request in beside.values()}
-    removed = {item_id for item_id, request in requests.items() if request.get("purpose") == "remove_extra" and request["state"] == "searched"}
-    if not kept and not removed:
-        return set()
-    rows = connection.execute(select(library_items.c.rel_path, library_item_source_sql(), library_items.c.id, library_items.c.missing_since)
-                              .where(library_items.c.rel_path.in_(kept) | library_items.c.id.in_(beside.keys() | removed)))
-    return {"/".join(path.split("/")[:2]) for path, fingerprint, item_id, missing in rows
-            if (missing is None and (kept.get(path) == fingerprint or
-                                     (item_id in beside and fingerprint == beside[item_id]["fingerprint"])))
-            or (missing is not None and item_id in removed)}
+def requested_movie_folders(connection: DBClient, titles: Collection[str]) -> set[str]:
+    searches = connection.execute(select(library_items.c.rel_path, library_items.c.media_root, func.max(item_events.c.created_at))
+                                  .join(item_events, item_events.c.library_item_id == library_items.c.id)
+                                  .where((item_events.c.event_type == MOVIE_SEARCH_EVENT) |
+                                         ((item_events.c.event_type == REPLACEMENT_EVENT) &
+                                          (func.json_extract(item_events.c.details_json, "$.state") == "searched")))
+                                  .group_by(library_items.c.id))
+    latest: dict[str, str] = {}
+    for path, root, when in searches:
+        member = classify_movie_path(path, root=root)
+        if member and member.title_prefix in titles:
+            latest[member.title_prefix] = max(when, latest.get(member.title_prefix, ""))
+    waiting = set()
+    for title, when in latest.items():
+        seen_since = connection.execute(select(library_items.c.rel_path, library_items.c.media_root)
+                                        .where(scope_descendant_filter(library_items.c.rel_path, title), library_items.c.last_seen_at > when))
+        members = (classify_movie_path(path, root=root) for path, root in seen_since)
+        if not any(member and member.role == "feature" for member in members):
+            waiting.add(title)
+    return waiting
 
 
 def replaced_sources(connection: DBClient, ids: Collection[int] | None = None) -> dict[str, str]:
@@ -79,9 +84,8 @@ def record_replacement(connection: DBClient, item_id: int, request: dict[str, An
     _record_event(connection, item_id, REPLACEMENT_EVENT, request)
 
 
-def record_movie_search(connection: DBClient, item_id: int, fingerprint: str, kept_path: str, kept_fingerprint: str) -> None:
-    _record_event(connection, item_id, MOVIE_SEARCH_EVENT, {"fingerprint": fingerprint, "kept_path": kept_path,
-                                                          "kept_fingerprint": kept_fingerprint})
+def record_movie_search(connection: DBClient, item_id: int) -> None:
+    _record_event(connection, item_id, MOVIE_SEARCH_EVENT, {})
 
 
 def _record_event(connection: DBClient, item_id: int, event: str, request: dict[str, Any]) -> None:

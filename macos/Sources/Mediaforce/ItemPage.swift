@@ -141,7 +141,7 @@ struct ItemPage: View {
                                                 ProgressView().controlSize(.small)
                                             }
                                         } else {
-                                            Button(Words.replacementAction(file.replacement)) { Task { await act(.replaceDamaged(nil), file) } }
+                                            Button(file.replacementAction) { Task { await act(.replaceDamaged(nil), file) } }
                                                 .buttonStyle(.borderedProminent)
                                         }
                                     }
@@ -488,7 +488,7 @@ struct WaitingFiles: View {
                     if actingFiles.contains(file.id) {
                         ProgressView().controlSize(.small)
                     } else if file.leadsWithReplacement {
-                        Button(Words.replacementAction(file.replacement)) { act(file, .replaceDamaged(nil)) }
+                        Button(file.replacementAction) { act(file, .replaceDamaged(nil)) }
                     } else if file.canRetrySizeSearch {
                         Button(Words.tryAgain) { act(file, .retryFile) }
                         Button(Words.keepTheOriginal) { act(file, .keepOriginal) }

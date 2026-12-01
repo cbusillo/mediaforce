@@ -206,7 +206,8 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         case "/api/app/items/movies/Example": Self.extrasOnlyMovie
         case "/api/app/samples/movies/Example": SampleTests.facts(state: "extras_only", action: nil)
         case "/api/app/movies": """
-            {"movies": [{"prefix": "movies/Example", "title": "Example", "file_count": 1, "bytes": 10000000000, "estimated_saved_bytes": 6000000000, "state": "extras_only", "needs_you": true}]}
+            {"movies": [{"prefix": "movies/Example", "title": "Example", "file_count": 1, "bytes": 10000000000, "estimated_saved_bytes": 6000000000, "state": "extras_only", "needs_you": true},
+                        {"prefix":"movies/Orbit", "title":"Orbit", "file_count":1, "bytes":2000, "state":"ready"}]}
             """
         case "/api/app/other": """
             {"items": [{"prefix": "other/Example", "title": "Example", "file_count": 1, "bytes": 1000, "estimated_saved_bytes": 400, "state": "ready"}], "truncated": false}

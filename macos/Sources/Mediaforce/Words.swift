@@ -1545,7 +1545,8 @@ extension Words {
 
     static func actionRefused(_ action: ItemAction) -> String {
         switch action {
-        case .replaceDamaged, .addBeside, .searchMovie: "Replacement needs attention"
+        case .replaceDamaged: "Replacement needs attention"
+        case .addBeside, .searchMovie: "Couldn’t find the movie"
         case .makeAgain: "Not made again"
         case .keepThisCopy: "Not kept"
         case .putOriginalBack: "The original was not put back"

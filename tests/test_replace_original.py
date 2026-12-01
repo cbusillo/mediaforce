@@ -44,7 +44,8 @@ from test_app_settings_library import _json_request, library_app  # noqa: F401
 
 @contextmanager
 def file_server(service: str, path: Path, *, record_missing: bool = False, removal_delay: float = 0,
-                folder: str = "/media/Show/Season 1", fail_first_search: bool = True, changed_record: bool = False, tracked: bool = True) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+                folder: str = "/media/Show/Season 1", fail_first_search: bool = True, changed_record: bool = False, tracked: bool = True,
+                invalid_inventory: bool = False) -> Iterator[tuple[str, list[dict[str, Any]]]]:
     tv = service == "sonarr"
     resource = "episodefile" if tv else "moviefile"
     file = {"id": 41, "size": path.stat().st_size, "path": f"{folder}/{path.name}"}
@@ -57,6 +58,8 @@ def file_server(service: str, path: Path, *, record_missing: bool = False, remov
     }
     if not tracked:
         answers["moviefile?movieId=35"] = []
+    if invalid_inventory:
+        answers["moviefile?movieId=35"] = {}
     if record_missing:
         del answers[f"{resource}/41"]
     searches: list[dict[str, Any]] = []
@@ -77,6 +80,7 @@ def file_server(service: str, path: Path, *, record_missing: bool = False, remov
             # A network share can show the removal a moment after the service answers.
             Timer(removal_delay, path.unlink).start()
             del answers[resource_path]
+            answers[f"{resource}?{'seriesId' if tv else 'movieId'}=35"] = []
         elif env["REQUEST_METHOD"] == "POST" and resource_path == "command":
             command = json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"])))
             searches.append(command)
@@ -198,14 +202,15 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
     assert fresh["replace_fingerprint"] is None and fresh["replacement"] is None and fresh["picture_check"] is None
 
 
-@pytest.mark.parametrize("purpose", ["add_beside", "retry_untracked", "remove_extra", "different_service_file"])
+@pytest.mark.parametrize("purpose", ["add_beside", "retry_untracked", "invalid_inventory", "remove_extra", "different_service_file"])
 def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_settings(
         config: MediaforceConfig, tmp_path: Path, key_store: KeyStore, purpose: str,
 ) -> None:
     _use_compression_defaults(config)
     config.raw["media"]["libraries"][0].update(type="movie", availability="production")
     title = "tv/Show"
-    rel = f"{title}/Show BONUS Concert.mkv"
+    retry = purpose == "retry_untracked"
+    rel = f"{title}/Featurettes/Concert.mkv" if retry else f"{title}/Show BONUS Concert.mkv"
     path = tmp_path / rel
     path.parent.mkdir(parents=True)
     path.write_bytes(b"concert")
@@ -218,16 +223,20 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
 
     def choose(confirmation: str | None = None, *, search_only: bool = False) -> dict[str, Any]:
         return replace_original(config, rel, item_id, fingerprint, key_store, confirmation=confirmation, search_only=search_only,
-                                purpose={"different_service_file": "remove_extra", "retry_untracked": "add_beside"}.get(purpose, purpose))
+                                purpose="remove_extra" if purpose in {"remove_extra", "different_service_file"} else "add_beside")
 
-    film = path.with_name("Show.mkv")
-    kept = path.parent / "Extras" / path.name
+    film = tmp_path / title / "Show.mkv"
+    kept = path if retry else path.parent / "Extras" / path.name
     if purpose == "different_service_file":
         with file_server("radarr", path, folder="/media/Show", changed_record=True) as (address, commands):
             config.raw["metadata"] = {"radarr": {"base_url": address}}
             assert not choose(choose()["confirmation"])["ok"] and path.is_file() and commands == []
         return
-    retry = purpose == "retry_untracked"
+    if purpose == "invalid_inventory":
+        with file_server("radarr", path, folder="/media/Show", invalid_inventory=True) as (address, commands):
+            config.raw["metadata"] = {"radarr": {"base_url": address}}
+            assert not choose()["ok"] and path.is_file() and commands == []
+        return
     with file_server("radarr", path, folder="/media/Show", fail_first_search=retry, tracked=not retry) as (address, commands):
         config.raw["metadata"] = {"radarr": {"base_url": address}}
         page = item_payload(config, title, sound=lambda _: None)
@@ -237,6 +246,19 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
             token = offer["confirmation"]
             assert path.name in offer["target"] and address in offer["target"] and path.is_file() and commands == []
             assert not choose("wrong")["ok"]
+            sibling = path.with_name("Show Bonus Interview.mkv")
+            sibling.write_bytes(b"interview")
+            refusal = choose(token)
+            assert not refusal["ok"] and sibling.name in refusal["message"] and path.is_file() and commands == []
+            sibling_rel = f"{title}/{sibling.name}"
+            sibling_version = content_version_fingerprint(sibling, sibling.stat())
+            with open_db(config.paths.db_path) as connection:
+                sibling_id = _item(connection, sibling_rel, size=sibling.stat().st_size)
+                connection.execute(update(library_items).where(library_items.c.id == sibling_id).values(
+                    source_path=str(sibling), content_version_fingerprint=sibling_version, fingerprint=file_fingerprint(sibling, sibling.stat(), None)))
+            beside = replace_original(config, sibling_rel, sibling_id, sibling_version, key_store, confirmation=None, purpose="add_beside")
+            assert not beside["ok"] and path.name in beside["message"] and commands == []
+            assert (path.parent / "Extras" / sibling.name).read_bytes() == b"interview"
             film.write_bytes(b"movie already here")
             assert not choose(token)["ok"] and path.is_file() and commands == []
             film.unlink()
@@ -259,7 +281,7 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
     assert included == {f"{title}/Show.mkv"}
     page = item_payload(config, title, sound=lambda _: None)
     assert page and not page["missing_movie"] and not any(f["extra_fingerprint"] for f in page["files"])
-    assert {f["name"] for f in page["files"]} == ({film.name, kept.name} if purpose != "remove_extra" else {film.name})
+    assert {f["name"] for f in page["files"]} == {film.name, kept.name if purpose != "remove_extra" else "Show Bonus Interview.mkv"}
 
 
 def test_keep_after_an_unsuccessful_size_search_settles_only_the_named_episode(config: MediaforceConfig, tmp_path: Path) -> None:

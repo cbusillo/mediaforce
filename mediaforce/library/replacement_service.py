@@ -1,12 +1,20 @@
 import json
 import time
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
-from pathlib import PurePosixPath
+from pathlib import PurePath, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
 REQUEST_TIMEOUT_SECONDS = 15
 MOVIE_SCAN_WAIT_SECONDS = 120
+
+
+# https://github.com/Radarr/Radarr/blob/develop/src/NzbDrone.Core/MediaFiles/DiskScanService.cs
+def radarr_ignores_video(relative: PurePath) -> bool:
+    folders = {"extras", "extrafanart", "behind the scenes", "deleted scenes", "featurettes", "interviews", "other",
+               "scenes", "sample", "samples", "shorts", "trailers"}
+    suffixes = ("-trailer", "-other", "-behindthescenes", "-deleted", "-featurette", "-interview", "-scene", "-short")
+    return any(part.casefold() in folders for part in relative.parts[:-1]) or relative.stem.casefold().endswith(suffixes)
 
 
 class ReplacementRefused(ValueError):
@@ -94,6 +102,12 @@ class FileService:
         return {"address": self.address, "service": self.service, "file_id": file_id,
                 "path": file["path"], "size": size, "command": command}
 
+    def movie_files(self, movie_id: int) -> list[dict[str, Any]]:
+        files = self.request("GET", f"moviefile?movieId={movie_id}")
+        if not isinstance(files, list) or not all(isinstance(file, dict) for file in files):
+            raise ReplacementRefused("Radarr couldn’t confirm which file it tracks. The movie search can be retried.")
+        return files
+
     def rescan_movie(self, movie_id: int) -> None:
         command = self.movie_command({"name": "RescanMovie", "movieId": movie_id})
         deadline = time.monotonic() + MOVIE_SCAN_WAIT_SECONDS
@@ -105,7 +119,7 @@ class FileService:
             if status == "completed":
                 return
             if status not in {"queued", "started"} or time.monotonic() >= deadline:
-                raise ReplacementRefused("The extra is safe in Extras. Once Radarr finishes scanning, choose Add beside again.")
+                raise ReplacementRefused("The extra was kept. Once Radarr finishes scanning, choose Add beside again.")
             time.sleep(0.5)
 
     def movie_command(self, command: dict[str, Any]) -> dict[str, Any]:

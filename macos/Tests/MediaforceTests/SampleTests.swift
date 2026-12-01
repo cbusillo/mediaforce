@@ -215,7 +215,13 @@ final class SampleClientTests: XCTestCase {
         XCTAssertEqual(preview["remove_extra"] as? Bool, true)
         XCTAssertEqual(preview["fingerprint"] as? String, try XCTUnwrap(file.extraFingerprint))
         _ = try await service.answer(.addBeside, in: movie.prefix, for: file)
-        XCTAssertEqual(Self.requests.last?.url?.path(percentEncoded: false), "/api/folders/\(file.relPath)/add-movie-beside/\(file.id)")
+        let beside = try XCTUnwrap(Self.requests.last)
+        XCTAssertNotEqual(beside.url, Self.requests.first?.url)
+        XCTAssertEqual(StubServerBody.json(beside)?["search_only"] as? Bool, false)
+        _ = try await service.answer(.searchMovie, in: movie.prefix, for: file)
+        let search = try XCTUnwrap(Self.requests.last)
+        XCTAssertEqual(search.url, beside.url)
+        XCTAssertEqual(StubServerBody.json(search)?["search_only"] as? Bool, true)
     }
 
     func testARefusedApprovalIsAnAnswerNotAFailure() async throws {

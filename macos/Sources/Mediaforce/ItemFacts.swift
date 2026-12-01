@@ -80,6 +80,10 @@ struct ItemFacts: Decodable, Sendable {
             return (.original, nil)
         }
 
+        var replacementAction: String {
+            Words.replacementAction(replacingExtra == true && replacement == "prepared" ? "prepared_extra" : replacement)
+        }
+
         var checkingPicture: Bool { pictureCheck?.state == "checking" }
         var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" }
         var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil && extraFingerprint == nil }

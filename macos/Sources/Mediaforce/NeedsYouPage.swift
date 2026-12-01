@@ -380,7 +380,7 @@ extension NeedsYouItem {
         var line = "\(Words.fileName(file)): \(Words.waitingReason(file))"
         var look: NeedsYouAnswer?
         if file.leadsWithReplacement {
-            answers.append(NeedsYouAnswer(title: Words.replacementAction(file.replacement), action: .open(place)))
+            answers.append(NeedsYouAnswer(title: file.replacementAction, action: .open(place)))
         } else if file.canRetrySizeSearch {
             answers.append(NeedsYouAnswer(title: Words.tryAgain, action: .file(.retryFile, prefix: season, file: file)))
             answers.append(NeedsYouAnswer(title: Words.keepTheOriginal, action: .file(.keepOriginal, prefix: season, file: file)))

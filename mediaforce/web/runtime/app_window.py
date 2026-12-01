@@ -454,12 +454,13 @@ def _title_prefixes(paths: Iterable[str]) -> set[str]:
 def titles_needing_you(window: Mapping[str, Any], rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     work = window["work"]
     file_titles = {row["show_prefix"] for row in work["files_needing_you"]}
-    file_titles.update(_title_prefixes(problem["path"] for problem in work["replacement_problems"]))
+    replacement_titles = _title_prefixes(problem["path"] for problem in work["replacement_problems"])
+    file_titles.update(replacement_titles)
     sample_titles = _title_prefixes(row["prefix"] for row in window["samples"]["waiting_on_you"])
     sample_titles.update(_title_prefixes(kind["sample_season"] for kind in work["kinds_needing_you"] if kind.get("sample_season")))
     waiting = []
     for row in rows:
-        if not row["needs_you"]:
+        if not row["needs_you"] or (row["state"] == "extras_only" and row["prefix"] in replacement_titles):
             continue
         reason = row.get("reason")
         if reason == "sample_review" and row["prefix"] in sample_titles:
