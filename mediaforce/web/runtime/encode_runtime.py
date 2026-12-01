@@ -43,7 +43,7 @@ from mediaforce.core.db_tables import staged_artifacts
 from mediaforce.core.evidence import stable_json_hash, stable_policy_hash, stable_source_id
 from mediaforce.library.season_redo import backup_encode_host
 from mediaforce.core.db_tables import season_redos
-from mediaforce.encoding.encode_queue import untried_size_search_computer, ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, remove_kept_encode_files, ensure_queue_state, \
+from mediaforce.encoding.encode_queue import host_allows_library as _host_allows_library, untried_size_search_computer, ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, remove_kept_encode_files, ensure_queue_state, \
     EncodeRunFile, encode_run_manifest_files, encode_run_manifest_indexes, list_child_encode_jobs, load_encode_job, load_queue_state, persisted_encode_host_payload, save_encode_job, save_queue_state, size_answer_keeps_original
 from mediaforce.core.process_control import (
     ManagedProcessController,
@@ -3351,9 +3351,6 @@ def select_encode_host(
     )
     if library_key:
         host_rows = [host for host in host_rows if _host_allows_library(host, library_key)]
-    tried = object_dict(object_dict(job.get("progress")).get("size_search_computers"))
-    if tried:
-        host_rows = [host for host in host_rows if untried_size_search_computer(host, tried)]
     bypass_schedule = bool(job.get("bypass_schedule"))
 
     def _schedule_open(host: dict[str, Any]) -> bool:
@@ -4122,14 +4119,6 @@ def _encode_host_best_fit_score(
     return 0, max(remaining_seconds - estimate.total_seconds, 0.0), priority, label
 
 
-def _host_allows_library(host: dict[str, Any], library_key: str) -> bool:
-    allowed_libraries = host.get("allowed_libraries")
-    if not isinstance(allowed_libraries, list) or not allowed_libraries:
-        return True
-    normalized_allowed = {str(value or "").strip().lower() for value in allowed_libraries if str(value or "").strip()}
-    return library_key in normalized_allowed
-
-
 def encode_job_heartbeat_loop(
         *,
         config_path: Path,
@@ -4625,11 +4614,22 @@ def load_next_runnable_encode_job(
         if any_kept_original and remove_kept_encode_files(connection, job, deps.now_iso()):
             defer_parent_sync(job)
             continue
-        estimate_items = (
-            _encode_job_estimate_items(job, manifest_items_cache=manifest_items_cache)
-            if duration_estimation_relevant
-            else []
-        )
+        items = _encode_job_estimate_items(job, manifest_items_cache=manifest_items_cache)
+        estimate_items = items if duration_estimation_relevant else []
+        tried = object_dict(items[0].get("size_search_computers")) if len(items) == 1 else {}
+        candidate_hosts = host_rows
+        if tried:
+            candidate_hosts = [host for host in host_rows if untried_size_search_computer(host, tried, library_key)]
+            if not candidate_hosts:
+                previous = load_encode_job(connection, str(items[0].get("size_search_evidence_job") or "")) or {}
+                progress = dict(object_dict(previous.get("progress")))
+                if analysis := object_dict(progress.get("failure_analysis")):
+                    progress["failure_analysis"] = {**analysis, "manifest_index": 0, "manifest_indexes": [0]}
+                job.update(status="needs_attention", progress=progress, error=previous.get("error"),
+                           waiting_reason=None, finished_at=deps.now_iso(), updated_at=deps.now_iso())
+                save_encode_job(connection, job)
+                defer_parent_sync(job)
+                continue
         estimates_by_host: dict[str, EncodeDurationEstimate] = {}
 
         def estimate_for_host(host: dict[str, Any]) -> EncodeDurationEstimate:
@@ -4654,7 +4654,7 @@ def load_next_runnable_encode_job(
                         now=now,
                     ),
                 )
-                for host in host_rows
+                for host in candidate_hosts
             ]
             window_rejected_seconds = {
                 host_key: seconds for host_key, seconds, admitted in admission_entries if not admitted
@@ -4669,7 +4669,7 @@ def load_next_runnable_encode_job(
         best_fit_host_selection = host_rank is not None
         scratch_source_size = (
             _scratch_source_size(_encode_reserve_items(
-                connection, _encode_job_estimate_items(job, manifest_items_cache=manifest_items_cache),
+                connection, items,
             )) if scratch_relevant else None
         )
 
@@ -4740,23 +4740,13 @@ def load_next_runnable_encode_job(
                                for task_host in deps.scratch_admission_task_hosts.values())
             return checking or (bool(host.get("available")) and _scratch_capacity_key(host) not in scratch_capacity_cache)
 
-        eligible_hosts = host_rows
+        eligible_hosts = candidate_hosts
         if window is not None:
             if not estimate_items or any(float_value(item.get("duration_seconds")) <= 0 for item in estimate_items):
                 continue
-            eligible_hosts = [host for host in host_rows if estimate_for_host(host).fits_before(window.finish, now)]
+            eligible_hosts = [host for host in candidate_hosts if estimate_for_host(host).fits_before(window.finish, now)]
             if not eligible_hosts:
                 continue
-        tried = object_dict(object_dict(job.get("progress")).get("size_search_computers"))
-        if tried and not any(host.get("queue_active") and _host_allows_library(host, library_key)
-                             and untried_size_search_computer(host, tried) for host in host_rows):
-            progress = dict(object_dict(job["progress"]))
-            progress.pop("size_search_computers")
-            job.update(status="needs_attention", progress=progress, waiting_reason=None,
-                       finished_at=deps.now_iso(), updated_at=deps.now_iso())
-            save_encode_job(connection, job)
-            defer_parent_sync(job)
-            continue
         selection_key = (*_encode_host_selection_key(job), json.dumps(tried, sort_keys=True) if tried else "",
                          best_fit_host_selection, admission_key, scratch_source_size)
         selection = None if window is not None else host_selection_cache.get(selection_key)
@@ -4784,7 +4774,7 @@ def load_next_runnable_encode_job(
                     config,
                     job,
                     estimate_items,
-                    host_rows,
+                    candidate_hosts,
                     duration_samples,
                     deps,
                     now=now,

@@ -1299,7 +1299,7 @@ extension Words {
     static let keepThisCopy = "Keep this copy"
     static let makeItAgain = "Make it again"
     static let putOriginalBack = "Put original back…"
-    static let tryHeldFileAgain = "Confirm stopped and queue again…"
+    static let tryHeldFileAgain = "Queue after checking the computer…"
     static let compressed = "Compressed"
     static let soundLabel = "Sound"
     static let stillAiringLabel = "Still airing"
@@ -1558,7 +1558,7 @@ extension Words {
         case .allowLarger: "The larger size was not allowed"
         case .keepOriginal: "Not kept original"
         case .compressAsIs: "Compression didn’t start"
-        case .releaseHold: "Not tried again"
+        case .releaseHold: "Couldn’t queue the file"
         }
     }
 

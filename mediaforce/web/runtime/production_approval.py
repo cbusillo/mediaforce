@@ -366,6 +366,10 @@ def superseded_by_kind(approval: EffectiveApproval | None, manifest: Mapping[str
             and recorded is not None and recorded != approval.contract)
 
 
+def approved_production_policy(config: MediaforceConfig, prefix: str, calibration: Mapping[str, Any]) -> dict[str, Any]:
+    return with_kind_picture_height(policy_with_owner_settings(object_dict(calibration.get("policy")), config, prefix), calibration, config)
+
+
 def policy_with_owner_settings(
         sample_policy: Mapping[str, Any],
         config: MediaforceConfig,

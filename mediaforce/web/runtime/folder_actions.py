@@ -56,7 +56,7 @@ from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
 from mediaforce.web.runtime.production_holds import MODE_OLDER_SEASONS, MODE_SEASON_OVERRIDE, queue_mode, record_holds, release_holds
 from mediaforce.web.runtime.production_approval import NEARER_APPROVAL_CODE, approval_needs_fresh_sample_response, \
     cached_calibration_loader, effective_production_approval, governed_by, nearer_approval_reason, \
-    policy_with_owner_settings, production_approval_contract, production_approval_identity, with_kind_picture_height, \
+    approved_production_policy, policy_with_owner_settings, production_approval_contract, production_approval_identity, \
     production_approval_matches, production_calibration, valid_production_approval_contract
 from mediaforce.web.runtime.left_out_files import LeftOutFile, cadence_left_out_files, drop_manifest_items, \
     left_out_payload, left_out_summary, manifest_rel_paths, nothing_queued_response, queue_result_without_files
@@ -938,9 +938,7 @@ def queue_folder_encode_action(
                 "Choose how to balance file size and picture quality before starting compression.",
             )
         # The owner's current sound choice and lifecycle win over the sample's snapshot of them.
-        production_policy = with_kind_picture_height(
-            policy_with_owner_settings(calibration_policy, config, approval_prefix), calibration_payload, config,
-        )
+        production_policy = approved_production_policy(config, approval_prefix, calibration_payload)
         preflight_config = with_folder_policy_override(config, approval_prefix, production_policy)
         retry_fields: ActionPayload = {}
         if stopped and search_file:
@@ -1547,11 +1545,6 @@ def queue_folder_encode_action(
                 waiting_for_computer[item_id] for item in shard_items
                 if (item_id := int(item.get("library_item_id") or 0)) in waiting_for_computer
             ), None)
-            if stopped and retry_fields.get("size_search_computers"):
-                progress = dict(object_dict(stopped.get("progress")))
-                if analysis := object_dict(progress.get("failure_analysis")):
-                    progress["failure_analysis"] = {**analysis, "manifest_index": 0, "manifest_indexes": [0]}
-                shard.update(error=stopped.get("error"), progress={**progress, "size_search_computers": retry_fields["size_search_computers"]})
             if waiting_host is not None:
                 shard.update(owner_retry_waiting_for_computer_fields(waiting_host, now_iso=created_at))
                 waiting_notes.extend(

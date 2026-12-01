@@ -668,8 +668,9 @@ def sample_failure(job: Mapping[str, Any]) -> FailureKind:
 
 
 def _stopped_season_action(failure: FailureKind, children: Sequence[Mapping[str, Any]]) -> PageAction:
-    if failure == NO_QUALITY_SAFE_CANDIDATE or any(
-            unfinished_child_reason(child)[0] == NO_QUALITY_SAFE_CANDIDATE for child in children if child.get("status") in OWNER_CHILD_STATUSES):
+    if failure == NO_QUALITY_SAFE_CANDIDATE:
+        if any(unfinished_child_reason(run)[0] == "final_size_target_miss" for run in children if run.get("status") in OWNER_CHILD_STATUSES):
+            return "choose_size"
         return "retry_encode" if _season_retry_would_remake_a_file(children) else "review_files"
     if failure in SIZE_GOAL_FAILURES:
         return "review_files" if any(map(size_exception_question, children)) else "choose_size"

@@ -29125,8 +29125,15 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as db:
             child, = list_child_encode_jobs(db, result["job"]["job_id"])
             deps = web_app._encode_queue_runtime_deps()
-            selected, _ = encode_runtime.select_encode_host(db, queue_config, child, deps, host_rows=hosts)
-            self.assertEqual((selected or {}).get("key"), "new")
+            deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, measurable=True, required_by_volume={}))
+            deps.host_runtime_rows = Mock(return_value=[*hosts[:2], {**hosts[2], "active_encode_count": 1, "queue_active": False}])
+            self.assertIsNone(encode_runtime.load_next_runnable_encode_job(db, queue_config, deps))
+            queued = self._existing_job(db, child["job_id"])
+            self.assertEqual(queued["status"], "queued")
+            save_encode_job(db, {**queued, "attempt_count": 1, "progress": {}, "error": "A temporary connection problem."})
+            deps.host_runtime_rows = Mock(return_value=hosts)
+            selected = encode_runtime.load_next_runnable_encode_job(db, queue_config, deps)
+            self.assertEqual(object_dict((selected or {}).get("host")).get("key"), "new")
             deps.host_runtime_rows = Mock(return_value=hosts[:2])
             self.assertIsNone(encode_runtime.load_next_runnable_encode_job(db, queue_config, deps))
             stopped = self._existing_job(db, child["job_id"])
@@ -29150,8 +29157,18 @@ raise SystemExit(0)
         def queue_changed(file_path: str, job_id: str) -> None:
             results.append(self._retry_stopped_season(queue_config, file_path, size_search_job=job_id))
 
-        retry_changed_size_searches(queue_config, queue_changed)
-        self.assertEqual([result.get("code") for result in results], ["size_search_unchanged"])
+        def sweep() -> None:
+            retry_changed_size_searches(queue_config, queue_changed, lambda *_: self._season_calibration(queue_config), lambda *_: [])
+
+        with open_db(self.config.paths.db_path) as connection:
+            connection.execute(item_events.insert().values(
+                library_item_id=first, event_type="encoding_needs_review", created_at=web_app._now_iso(),
+                details_json=json.dumps({"encode_job_id": "stopped-0", "encode_host_key": "first",
+                                         "target_size_trace": {"selection_reason": "no_quality_safe_candidate",
+                                                               "search_method": target_size_search.SIZE_SEARCH_METHOD_VERSION,
+                                                               "measurement_timing": [], "quality_floor": {"metric": "VMAF"}}})))
+        sweep()
+        self.assertFalse(results)
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(item_events.insert().values(
                 library_item_id=first, event_type="encoding_needs_review", created_at="2026-11-29T18:00:00+00:00",
@@ -29159,10 +29176,10 @@ raise SystemExit(0)
                                          "target_size_trace": {"selection_reason": "no_quality_safe_candidate",
                                                                "quality_floor": {"metric": "VMAF"},
                                                                "transform_plan": {"video_filter": "decimate"}}})))
-        retry_changed_size_searches(queue_config, queue_changed)
+        sweep()
         self.assertEqual(results[-1].get("queued_library_item_ids"), [first], results)
-        retry_changed_size_searches(queue_config, queue_changed)
-        self.assertEqual(len(results), 2)
+        sweep()
+        self.assertEqual(len(results), 1)
         with open_db(self.config.paths.db_path) as connection:
             self.assertFalse(self._decide_size(connection, "stopped-0", allow=False)["ok"])
             sibling = self._existing_job(connection, "stopped-1")

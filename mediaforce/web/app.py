@@ -1946,7 +1946,7 @@ def create_app(
         ):
             LOGGER.info("Held files joining production: %s", result.get("message") or result.get("code"))
 
-        retry_changed_size_searches(config, _queue_changed_size_search)
+        retry_changed_size_searches(load_config(config.paths.config_path), _queue_changed_size_search, _load_calibration_state, _cached_computers)
 
     def _queue_changed_size_search(path: str, job_id: str) -> None:
         try:

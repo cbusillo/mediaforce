@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from mediaforce.core.config import MediaforceConfig
+from mediaforce.core.config import MediaforceConfig, with_folder_policy_override
 from mediaforce.core.db import DBClient, open_readonly_db
 from mediaforce.core.db_tables import encode_jobs, item_events, library_items
 from mediaforce.core.evidence import stable_policy_hash, stable_source_id
@@ -16,14 +16,20 @@ from mediaforce.encoding.encode_queue import EncodeRunFile, RUNNABLE_ENCODE_JOB_
 from mediaforce.encoding.quality import quality_timing_args
 from mediaforce.library.evidence_state import parse_evidence_summary
 from mediaforce.tuning.target_size_search import SIZE_SEARCH_METHOD_VERSION
-from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
+from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes, stopped_search_item
+from mediaforce.web.runtime.production_approval import approved_production_policy, cached_calibration_loader, LoadCalibrationState, production_calibration
 from mediaforce.web.runtime.encode_runtime import stopped_size_search_file
 
 LOGGER = logging.getLogger(__name__)
 _NATIVE_TIMING_FIX = datetime(2026, 12, 1, 14, 21, tzinfo=UTC)
 
 
-def retry_changed_size_searches(config: MediaforceConfig, queue: Callable[[str, str], Any]) -> None:
+def retry_changed_size_searches(
+        config: MediaforceConfig, queue: Callable[[str, str], Any], load_calibration: LoadCalibrationState,
+        load_computers: Callable[[DBClient, MediaforceConfig], list[dict[str, Any]]],
+) -> None:
+    changed = []
+    load = cached_calibration_loader(load_calibration)
     with open_readonly_db(config.paths.db_path) as connection:
         rows = connection.execute(select(encode_jobs.c.job_id).where(
             encode_jobs.c.status.in_(("needs_attention", "failed")), encode_jobs.c.job_kind.in_(RUNNABLE_ENCODE_JOB_KINDS),
@@ -34,20 +40,35 @@ def retry_changed_size_searches(config: MediaforceConfig, queue: Callable[[str, 
             if job and (file := stopped_size_search_file(job)):
                 files[file.library_item_id] = file.rel_path
         outcomes = file_encode_outcomes(connection, files, config=config)
-    for outcome in outcomes.values():
-        if file := outcome.size_search_file:
+        computers = load_computers(connection, config) if outcomes else []
+        for outcome in outcomes.values():
+            file = outcome.size_search_file
+            if not file:
+                continue
             try:
-                queue(file.rel_path, outcome.job["job_id"])
+                prefix, calibration = production_calibration(config, file.rel_path, load)
+                if calibration:
+                    effective = with_folder_policy_override(config, prefix, approved_production_policy(config, prefix, calibration))
+                    _, item = stopped_search_item(outcome.job, file)
+                    if prepare_changed_search(connection, file, outcome.job, item, effective, computers) is not None:
+                        changed.append((file.rel_path, outcome.job["job_id"]))
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, SQLAlchemyError):
                 LOGGER.exception("Could not reconsider the size search for %s", file.rel_path)
+    for path, job_id in changed:
+        try:
+            queue(path, job_id)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, SQLAlchemyError):
+            LOGGER.exception("Could not queue the changed size search for %s", path)
 
 
 def _method_changed(trace: dict[str, Any], recorded_at: str) -> bool:
     video_filter = object_dict(trace.get("transform_plan")).get("video_filter")
     metric = str(object_dict(trace.get("quality_floor")).get("metric") or "").lower()
     timing = quality_timing_args(video_filter, metric)
+    if trace.get("search_method", 1) != SIZE_SEARCH_METHOD_VERSION:
+        return True
     if "measurement_timing" in trace:
-        return timing != trace["measurement_timing"] or trace.get("search_method") != SIZE_SEARCH_METHOD_VERSION
+        return timing != trace["measurement_timing"]
     if not timing:
         return False
     try:
@@ -88,28 +109,43 @@ def prepare_changed_search(
     transform = object_dict(previous.get("cadence_decision")).get("transform")
     if transform and cadence.get("transform") and transform != cadence["transform"]:
         return fields
-    evidence_job = (previous.get("size_search_evidence_job") if not job.get("attempt_count") else None) or job["job_id"]
+    evidence_job = job["job_id"]
+    previous_job = previous.get("size_search_evidence_job")
     events = connection.execute(select(item_events.c.details_json, item_events.c.created_at).where(
         item_events.c.library_item_id == file.library_item_id, item_events.c.event_type == "encoding_needs_review",
     ).order_by(item_events.c.id.desc()))
-    measured: dict[str, str | None] = {}
-    for details, recorded_at in events:
+    prior = object_dict(previous.get("size_search_computers"))
+    hosts = set(prior.get("hosts", []))
+    tools = set(prior.get("tools", []))
+    versioned_hosts = set(prior.get("versioned_hosts", []))
+    attempts: dict[str, list[tuple[dict[str, Any], str]]] = {}
+    policy_hash = stable_policy_hash(policy)
+    for details, date in events:
         event = parse_evidence_summary(details) or {}
-        trace = object_dict(event.get("target_size_trace"))
-        if not trace or event.get("encode_job_id") != evidence_job:
+        event_job = str(event.get("encode_job_id") or "")
+        if not event_job or event_job not in (evidence_job, previous_job) or not event.get("target_size_trace"):
             continue
-        if event.get("search_policy_hash") and event["search_policy_hash"] != stable_policy_hash(policy):
-            continue
-        if not measured and _method_changed(trace, recorded_at):
-            return fields
+        if not event.get("search_policy_hash") or event["search_policy_hash"] == policy_hash:
+            attempts.setdefault(event_job, []).append((event, date))
+    if evidence_job not in attempts and previous_job:
+        evidence_job = previous_job
+    measurements = attempts.get(evidence_job)
+    if not measurements:
+        return None
+    latest, date = measurements[0]
+    if _method_changed(object_dict(latest["target_size_trace"]), date):
+        return fields
+    for event, _ in measurements:
         computer_key = str(event.get("encode_host_key") or "")
         if computer_key:
-            measured.setdefault(computer_key, str(event.get("size_search_tools") or "") or None)
-    if not measured:
+            hosts.add(computer_key)
+            if version := event.get("size_search_tools"):
+                tools.add(version)
+                versioned_hosts.add(computer_key)
+    if not hosts:
         return None
-    tried = {**object_dict(previous.get("size_search_computers")), **measured}
+    tried = {"hosts": sorted(hosts), "tools": sorted(tools), "versioned_hosts": sorted(versioned_hosts)}
     library = file.rel_path.partition("/")[0]
-    if any(computer.get("queue_active") and (not computer.get("allowed_libraries") or library in computer["allowed_libraries"])
-           and untried_size_search_computer(computer, tried) for computer in computers):
+    if any(untried_size_search_computer(computer, tried, library) for computer in computers):
         return {**fields, "size_search_computers": tried, "size_search_evidence_job": evidence_job}
     return None
