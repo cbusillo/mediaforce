@@ -13,7 +13,7 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import encode_jobs
 from mediaforce.encoding.duration_estimate import EncodeDurationSample
-from mediaforce.library.media_scopes import catalog_file_names
+from mediaforce.library.media_scopes import catalog_media_names
 from mediaforce.encoding.encode_queue import save_queue_state
 from mediaforce.web.runtime.app_activity import _running, _windows, activity_payload
 from mediaforce.web.runtime.encode_scheduler import encode_queue_schedule_profiles, schedule_policy_deps
@@ -62,7 +62,7 @@ def test_night_window_uses_real_hours_across_clock_change(tmp_path: Path) -> Non
 
 
 def test_running_progress_keeps_unknown_finish_and_names_the_file(connection: DBClient) -> None:
-    file_name = catalog_file_names(connection, {"tv": "tv"})
+    file_name = catalog_media_names(connection, {"tv": "tv"})
     job: dict[str, Any] = {"job_id": "a", "prefix": "tv/Show/Season 2", "progress": {
         "eta_seconds": None, "current_item_rel_path": "tv/Show/Season 2/Show.S02E03.mkv", "percent_complete": 4,
     }}

@@ -170,7 +170,7 @@ has to look up is a defect.
   facts: current file size, actual space saved, original-backup state, and the
   next safe destination.
 
-Use the title, cut or extra to name a movie file. Name an episode by its show, season and episode when the show is not already in view. The file page offers the original filename on request.
+Use the same plain name in every list, poster, card and file label. Announce the title once per item, with the season and episode, cut, extra or copy detail needed to tell it apart. Leave VR format tags out of the name. Offer the exact original filename on request.
 
 ## Design evidence
 

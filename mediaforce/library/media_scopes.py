@@ -1,19 +1,19 @@
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Mapping
+from typing import Any, Literal, Mapping, Protocol
 
 from sqlalchemy import and_, exists, literal, or_, select, true, union_all
 
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import library_items
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
-from mediaforce.library.movie_workflow import classify_movie_path, readable_media_stem
+from mediaforce.library.movie_workflow import classify_movie_path, readable_media_stem, without_vr_suffix
 
 ScopeDomain = Literal["tv", "movie", "other"]
 ScopeKind = Literal[
@@ -32,57 +32,72 @@ ScopeGroup = tuple[str, str, str, str]
 EPISODE_NUMBER = re.compile(r"s(\d+)e(\d+)", re.IGNORECASE)
 
 
+def _folder_title(name: str, domain: str) -> str:
+    if domain == "other":
+        return without_vr_suffix(name) or "Untitled folder"
+    return name
+
+
 def media_file_name(rel_path: str, media_type: str) -> str:
     path = PurePosixPath(rel_path)
-    stem = readable_media_stem(path.stem)
+    stem = readable_media_stem(path.stem, vr=media_type == "other")
     if media_type == "tv":
         if episode := EPISODE_NUMBER.search(path.stem):
             show = path.parts[1] if len(path.parts) > 2 else readable_media_stem(path.stem[:episode.start()])
             return f"{show}, Season {int(episode[1])}, Episode {int(episode[2])}".lstrip(", ")
         if len(path.parts) >= 3:
             return ", ".join(part for part in (*path.parts[1:-1], stem) if part)
-    fallback = path.parent.name if len(path.parts) > 2 else "Untitled video"
+    fallback = _folder_title(path.parent.name, media_type) if len(path.parts) > 2 else "Untitled video"
     if media_type != "movie" or len(path.parts) < 2:
         return stem or fallback
     movie = classify_movie_path(rel_path, root=path.parts[0])
     return movie.display_name(stem) if movie else stem or fallback
 
 
-def distinct_media_names(paths: Iterable[str], media_type: str) -> dict[str, str]:
+def distinct_media_names(paths: Iterable[str], media_type: str, folders: frozenset[str] = frozenset()) -> dict[str, str]:
     by_name: dict[str, list[str]] = defaultdict(list)
     for path in paths:
         by_name[media_file_name(path, media_type)].append(path)
+    for folder in folders:
+        by_name[_folder_title(PurePosixPath(folder).name, media_type)].append(folder)
     names = {}
     for name, members in by_name.items():
         if len(members) == 1:
             names[members[0]] = name
             continue
-        versions = {}
-        for path in members:
-            match = re.search(r"(?i)(?<![a-z0-9])(720p|1080[pi]|2160p|4k)(?![a-z0-9])", PurePosixPath(path).stem)
-            if match:
-                versions[path] = "4K" if match[1].lower() in {"2160p", "4k"} else match[1].lower()
-        if len(set(versions.values())) == len(members):
-            names.update({path: f"{name}, {version} copy" for path, version in versions.items()})
-            continue
-        for index, path in enumerate(sorted(members), 1):
-            names[path] = f"{name}, file {index}"
+        if media_type != "other":
+            versions = {}
+            for path in members:
+                match = re.search(r"(?i)(?<![a-z0-9])(720p|1080[pi]|2160p|4k)(?![a-z0-9])", PurePosixPath(path).stem)
+                if match:
+                    versions[path] = "4K" if match[1].lower() in {"2160p", "4k"} else match[1].lower()
+            if len(set(versions.values())) == len(members):
+                names.update({path: f"{name}, {version} copy" for path, version in versions.items()})
+                continue
+        for kind, copies in (("folder", folders.intersection(members)), ("file", set(members).difference(folders))):
+            for index, path in enumerate(sorted(copies), 1):
+                suffix = f"{kind} {index}" if len(copies) > 1 else kind
+                names[path] = f"{name}, {suffix}"
     return names
 
 
-_request_names: ContextVar[tuple[DBClient, Callable[[str], str]] | None] = ContextVar("media_file_names", default=None)
+class CatalogName(Protocol):
+    def __call__(self, path: str, *, folder: bool = False) -> str: ...
+
+
+_request_names: ContextVar[tuple[DBClient, CatalogName] | None] = ContextVar("catalog_media_names", default=None)
 
 
 @contextmanager
 def file_name_snapshot(connection: DBClient, library_types: Mapping[str, str]) -> Iterator[None]:
-    token = _request_names.set((connection, catalog_file_names(connection, library_types)))
+    token = _request_names.set((connection, catalog_media_names(connection, library_types)))
     try:
         yield
     finally:
         _request_names.reset(token)
 
 
-def catalog_file_names(connection: DBClient, library_types: Mapping[str, str]) -> Callable[[str], str]:
+def catalog_media_names(connection: DBClient, library_types: Mapping[str, str]) -> CatalogName:
     snapshot = _request_names.get()
     if snapshot is not None and snapshot[0] is connection:
         return snapshot[1]
@@ -91,17 +106,25 @@ def catalog_file_names(connection: DBClient, library_types: Mapping[str, str]) -
     def sibling_names(prefix: str, domain: str) -> dict[str, str]:
         scope = scope_descendant_filter(library_items.c.rel_path, prefix) if "/" in prefix else library_items.c.parent_dir == prefix
         paths = connection.scalars(select(library_items.c.rel_path).where(LIBRARY_ITEM_PRESENT, scope))
+        if domain == "other" and "/" not in prefix:
+            parents = connection.scalars(select(library_items.c.parent_dir).distinct().where(
+                library_items.c.media_root == prefix, LIBRARY_ITEM_PRESENT, library_items.c.parent_dir != prefix,
+            ))
+            folders = frozenset("/".join(parent.split("/", 2)[:2]) for parent in parents)
+            return distinct_media_names(paths, domain, folders)
         return distinct_media_names(paths, domain)
 
-    def name(path: str) -> str:
+    def name(path: str, *, folder: bool = False) -> str:
         root, _, member = path.partition("/")
-        domain = library_types.get(root, "other")
+        domain = _scope_domain(root, library_types)
+        if folder and (domain != "other" or not member or "/" in member):
+            return _folder_title(PurePosixPath(path).name, domain)
         if domain in {"movie", "other"}:
             prefix = f"{root}/{member.partition('/')[0]}" if "/" in member else root
             labels = sibling_names(prefix, domain)
             if path in labels:
                 return labels[path]
-        return media_file_name(path, domain)
+        return _folder_title(PurePosixPath(path).name, domain) if folder else media_file_name(path, domain)
 
     return name
 
@@ -127,6 +150,20 @@ class MediaScope:
     scope_label: str
     parent_prefix: str | None = None
     parent_title: str | None = None
+
+    def display_title(self, name: CatalogName) -> str:
+        if self.match == "exact_item":
+            return name(self.prefix)
+        if self.kind == "media_folder":
+            return name(self.prefix, folder=True)
+        return self.title
+
+    def for_display(self, name: CatalogName) -> "MediaScope":
+        parent = self.parent_title
+        parent_prefix = self.parent_prefix or ""
+        if self.domain == "other" and parent_prefix and parent_prefix != self.root:
+            parent = name(parent_prefix, folder=True)
+        return replace(self, title=self.display_title(name), parent_title=parent)
 
     def includes(self, rel_path: str) -> bool:
         return path_matches_scope(rel_path, self)
@@ -220,7 +257,7 @@ def media_scope_from_prefix(
         kind = "movie_file" if domain == "movie" and len(parts) == 2 else "media_file"
         if len(parts) > 1:
             parent_prefix = "/".join(parts[:-1])
-            parent_title = parts[-2].title() if len(parts) == 2 else parts[-2]
+            parent_title = parts[-2].title() if len(parts) == 2 else _folder_title(parts[-2], domain)
     elif domain == "tv" and len(parts) == 3:
         title = f"{parts[1]} · {parts[2]}"
         subtitle = parts[1]
@@ -244,12 +281,12 @@ def media_scope_from_prefix(
         parent_prefix = root
         parent_title = root_title
     elif len(parts) >= 2:
-        title = parts[-1]
+        title = _folder_title(parts[-1], domain)
         subtitle = root_title
         scope_label = "Title" if domain == "movie" and len(parts) == 2 else "Folder"
         kind = "movie_title" if domain == "movie" and len(parts) == 2 else "media_folder"
         parent_prefix = "/".join(parts[:-1])
-        parent_title = parts[-2].title() if len(parts) == 2 else parts[-2]
+        parent_title = parts[-2].title() if len(parts) == 2 else _folder_title(parts[-2], domain)
 
     return MediaScope(
         prefix=normalized,
