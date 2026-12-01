@@ -827,6 +827,8 @@ extension Words {
     static let noMatchingMovies = "No movies match."
     static let chooseMovie = "Choose a movie to see more about it."
 
+    static let removeAndReplace = "Remove and replace…"
+    static let addBeside = "Add beside"
     static let onlyExtras = "This folder has only extras. The movie is missing."
     static let movieRequested = "Waiting for Radarr to find the movie."
 
@@ -1375,7 +1377,6 @@ extension Words {
     }
 
     static func waitingReason(_ file: ItemFacts.File) -> String {
-        if file.replacingExtra == true, file.replacement == "prepared" { return replacementProblem("prepared_extra") }
         if let replacement = file.replacement { return replacementProblem(replacement) }
         if file.checkingPicture { return "Checking the original for damage." }
         if let check = file.pictureCheck, check.state == "damaged" {
@@ -1404,7 +1405,7 @@ extension Words {
     static func replacementAction(_ state: String?) -> String {
         switch state {
         case "deleted", "searched": "Search again"
-        case "prepared_extra", "returned_extra": "Remove and replace…"
+        case "prepared_extra", "returned_extra": removeAndReplace
         default: "Replace…"
         }
     }
@@ -1420,7 +1421,7 @@ extension Words {
         case "returned_extra": "The extra came back. Radarr is still missing the movie."
         case "returned_damaged": "The same copy came back. \(fileAppearsBroken) Choose a different release in the service or try Replace again."
         case "prepared": "\(fileAppearsBroken) Choose Replace to finish replacing it."
-        case "deleted": "The original was removed. Search again for a new copy."
+        case "deleted": "The file was removed. Search again for a new copy."
         default: "The replacement was interrupted. Choose Replace to continue."
         }
     }

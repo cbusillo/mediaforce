@@ -24,7 +24,7 @@ from mediaforce.library.candidate_selection import encode_candidate_decisions, s
 from mediaforce.library.movie_workflow import classify_movie_path, missing_movie_state
 from mediaforce.library.picture_damage import current_picture_check
 from mediaforce.library.media_scopes import EPISODE_NUMBER, MediaScope, catalog_media_names, resolve_media_scope
-from mediaforce.library.replacement_state import replacement_requests, replacement_state, requested_movie_folders
+from mediaforce.library.replacement_state import replacement_notice_state, replacement_requests, replacement_state, requested_movie_folders
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.library.motion_holds import compressible_motion_files, queue_motion_holds
 from mediaforce.library.motion_keep_state import library_item_source_sql, title_is_kept
@@ -180,7 +180,7 @@ def item_payload(
             "replace_fingerprint": fingerprint if replacement or (picture and picture.state == "damaged") else None,
             "extra_fingerprint": fingerprint if missing_movie and can_compress and not title_kept and not stage and
                                                item.state != "missing" and replacement in {None, "returned_extra"} else None,
-            "replacement": replacement,
+            "replacement": replacement_notice_state(replacement, request),
             "replacing_extra": bool(request and request.get("purpose") == "remove_extra" and replacement),
             "picture_check": asdict(picture) if picture else None,
             "original_bytes": int(stage.get("source_size_bytes") or 0) if replaced else None,

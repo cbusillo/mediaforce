@@ -66,16 +66,19 @@ def replaced_sources(connection: DBClient, ids: Collection[int] | None = None) -
             if requests[item_id]["state"] in {"prepared", "deleted", "searched"} and requests[item_id]["fingerprint"] != fingerprint}
 
 
+def replacement_notice_state(state: str | None, request: dict[str, Any] | None) -> str | None:
+    return "prepared_extra" if state == "prepared" and request and request.get("purpose") == "remove_extra" else state
+
+
 def replacements_needing_attention(connection: DBClient) -> list[dict[str, str]]:
     requests = replacement_requests(connection)
     if not requests:
         return []
     rows = connection.execute(select(library_items.c.id, library_items.c.rel_path, library_item_source_sql(),
                                      library_items.c.missing_since).where(library_items.c.id.in_(requests)))
-    return [{"path": path, "state": "prepared_extra" if state == "prepared" and requests[item_id].get("purpose") == "remove_extra" else state}
-            for item_id, path, fingerprint, missing in rows
-            if (state := replacement_state(requests[item_id], fingerprint, missing is not None))
-            in {"deleted", "prepared", "returned_damaged", "returned_extra"}]
+    return [{"path": path, "state": state} for item_id, path, fingerprint, missing in rows
+            if (state := replacement_notice_state(replacement_state(requests[item_id], fingerprint, missing is not None), requests[item_id]))
+            in {"deleted", "prepared", "prepared_extra", "returned_damaged", "returned_extra"}]
 
 
 def record_replacement(connection: DBClient, item_id: int, request: dict[str, Any], state: str) -> None:

@@ -87,7 +87,7 @@ class FileService:
                     matches.append((file, title["id"]))
         if len(matches) != 1:
             if movie_folder_only:
-                raise ReplacementRefused("Radarr doesn’t list this exact extra as its movie file. Choose Add beside to keep it and find the movie.")
+                raise ReplacementRefused("Radarr doesn’t list this exact extra as its movie file, so it can’t remove it.")
             raise ReplacementRefused(f"{self.service.title()} couldn’t identify this exact file in its library.")
         file, title_id = matches[0]
         file_id = int(file["id"])

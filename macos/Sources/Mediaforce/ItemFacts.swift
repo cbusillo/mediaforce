@@ -80,9 +80,8 @@ struct ItemFacts: Decodable, Sendable {
             return (.original, nil)
         }
 
-        var replacementAction: String {
-            Words.replacementAction(replacingExtra == true && replacement == "prepared" ? "prepared_extra" : replacement)
-        }
+        var isExtraReplacement: Bool { extraFingerprint != nil || replacingExtra == true }
+        var replacementAction: String { Words.replacementAction(replacement) }
 
         var checkingPicture: Bool { pictureCheck?.state == "checking" }
         var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" }
@@ -264,7 +263,7 @@ extension MediaforceClient {
             try await folderAction(file.relPath, "replace-damaged/\(file.id)",
                                    body: ["confirmed": confirmation != nil, "preview": confirmation == nil,
                                           "search_only": ["deleted", "searched"].contains(file.replacement),
-                                          "remove_extra": file.extraFingerprint != nil || file.replacingExtra == true,
+                                          "remove_extra": file.isExtraReplacement,
                                           "confirmation": confirmation ?? "", "fingerprint": file.extraFingerprint ?? file.replaceFingerprint ?? ""])
         case .compressAsIs: try await compressAsIs(prefix, [file.id], reconsiderKept: true)
         case .makeAgain: try await makeAgain(prefix, file.libraryItemId)

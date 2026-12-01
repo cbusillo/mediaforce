@@ -199,11 +199,13 @@ def _add_beside(connection: DBClient, client: FileService, item: dict[str, Any],
             extras.mkdir(exist_ok=True)
             _move_extra(path, kept_path)
         _check_original(item, kept_path)
-    _check_movie_folder(root, kept_path.relative_to(root), item["media_root"], loose_files=())
-    if tracked:
+    try:
+        _check_movie_folder(root, kept_path.relative_to(root), item["media_root"], loose_files=())
         client.rescan_movie(movie_id)
         _check_movie_folder(root, kept_path.relative_to(root), item["media_root"], loose_files=())
-    _search_missing_movie(client, movie_id)
+        _search_missing_movie(client, movie_id)
+    except ReplacementRefused as exc:
+        raise ReplacementRefused(f"{kept_path.name} was kept in {kept_path.parent.name}. {exc}") from None
     record_movie_search(connection, item["id"])
     return {"ok": True}
 
@@ -250,7 +252,7 @@ def _remove_reviewed_file(connection: DBClient, client: FileService,
     if _still_present(path, wait_seconds=REMOVAL_VISIBLE_SECONDS if remote is not None else 0):
         if remote is None:
             record_replacement(connection, item_id, plan, "changed")
-        raise ReplacementRefused("The original is still in the library. Check the file in the service before trying again.")
+        raise ReplacementRefused("The file is still in the library. Check it in the service before trying again.")
     if not root.is_dir():
         raise ReplacementRefused("Reconnect the library folder so Mediaforce can check that the file was removed.")
     connection.execute(update(library_items).where(library_items.c.id == item_id, library_items.c.fingerprint == item["fingerprint"])

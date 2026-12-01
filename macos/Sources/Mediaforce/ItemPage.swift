@@ -45,16 +45,16 @@ struct ItemPage: View {
                 Text(Words.workDetail(action))
             }
             .confirmationDialog(
-                replacement.map { $0.file.extraFingerprint != nil || $0.file.replacingExtra == true ? "Remove \($0.file.name)?" : "Replace \(Words.fileName($0.file))?" } ?? "",
+                replacement.map { $0.file.isExtraReplacement ? "Remove \($0.file.name)?" : "Replace \(Words.fileName($0.file))?" } ?? "",
                 isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
                 presenting: replacement
             ) { request in
-                Button(request.file.extraFingerprint != nil || request.file.replacingExtra == true ? "Remove extra and find movie" : "Delete original and search", role: .destructive) {
+                Button(request.file.isExtraReplacement ? "Remove extra and find movie" : "Delete original and search", role: .destructive) {
                     Task { await act(.replaceDamaged(request.confirmation), request.file) }
                 }
                 Button(Words.cancel, role: .cancel) {}
             } message: { request in
-                if request.file.extraFingerprint != nil || request.file.replacingExtra == true {
+                if request.file.isExtraReplacement {
                     Text("Radarr will delete this extra and search for the movie.\n\n\(request.target)")
                 } else {
                     Text("Replacing this file deletes the original and asks for a new copy.\n\n\(request.target)")
@@ -114,11 +114,11 @@ struct ItemPage: View {
                                                 ProgressView().controlSize(.small)
                                             } else {
                                                 HStack {
-                                                    Button("Remove and replace…") { Task { await act(.replaceDamaged(nil), file) } }
                                                     if facts.missingMovie == "movie_requested" {
                                                         Button("Search again") { Task { await act(.searchMovie, file) } }
                                                     } else {
-                                                        Button("Add beside") { Task { await act(.addBeside, file) } }
+                                                        Button(Words.removeAndReplace) { Task { await act(.replaceDamaged(nil), file) } }
+                                                        Button(Words.addBeside) { Task { await act(.addBeside, file) } }
                                                     }
                                                 }
                                                 if facts.missingMovie == "extras_only" {

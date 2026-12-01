@@ -45,7 +45,7 @@ from test_app_settings_library import _json_request, library_app  # noqa: F401
 @contextmanager
 def file_server(service: str, path: Path, *, record_missing: bool = False, removal_delay: float = 0,
                 folder: str = "/media/Show/Season 1", fail_first_search: bool = True, changed_record: bool = False, tracked: bool = True,
-                invalid_inventory: bool = False) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+                invalid_inventory: bool = False, stale_scan: bool = False) -> Iterator[tuple[str, list[dict[str, Any]]]]:
     tv = service == "sonarr"
     resource = "episodefile" if tv else "moviefile"
     file = {"id": 41, "size": path.stat().st_size, "path": f"{folder}/{path.name}"}
@@ -84,8 +84,8 @@ def file_server(service: str, path: Path, *, record_missing: bool = False, remov
         elif env["REQUEST_METHOD"] == "POST" and resource_path == "command":
             command = json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"])))
             searches.append(command)
-            if command["name"] == "RescanMovie" and not path.exists():
-                answers["moviefile?movieId=35"] = []
+            if command["name"] == "RescanMovie" and (not tracked or not path.exists()):
+                answers["moviefile?movieId=35"] = [file] if stale_scan else []
                 answers["command/93"] = {"status": "completed"}
             status = HTTPStatus.SERVICE_UNAVAILABLE if fail_first_search and len(searches) == 1 else HTTPStatus.CREATED
             data = {"id": 93}
@@ -202,7 +202,7 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
     assert fresh["replace_fingerprint"] is None and fresh["replacement"] is None and fresh["picture_check"] is None
 
 
-@pytest.mark.parametrize("purpose", ["add_beside", "retry_untracked", "invalid_inventory", "remove_extra", "different_service_file"])
+@pytest.mark.parametrize("purpose", ["add_beside", "retry_untracked", "invalid_inventory", "stale_scan", "remove_extra", "different_service_file"])
 def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_settings(
         config: MediaforceConfig, tmp_path: Path, key_store: KeyStore, purpose: str,
 ) -> None:
@@ -237,10 +237,15 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
             config.raw["metadata"] = {"radarr": {"base_url": address}}
             assert not choose()["ok"] and path.is_file() and commands == []
         return
-    with file_server("radarr", path, folder="/media/Show", fail_first_search=retry, tracked=not retry) as (address, commands):
+    with file_server("radarr", path, folder="/media/Show", fail_first_search=retry, tracked=not retry and purpose != "stale_scan",
+                     stale_scan=purpose == "stale_scan") as (address, commands):
         config.raw["metadata"] = {"radarr": {"base_url": address}}
         page = item_payload(config, title, sound=lambda _: None)
         assert page and page["missing_movie"] == "extras_only" and page["files"][0]["extra_fingerprint"] == fingerprint
+        if purpose == "stale_scan":
+            assert not choose()["ok"] and kept.read_bytes() == b"concert"
+            assert commands == [{"name": "RescanMovie", "movieId": 35}]
+            return
         if purpose == "remove_extra":
             offer = choose()
             token = offer["confirmation"]
@@ -266,7 +271,7 @@ def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_sett
             assert not path.exists() and not kept.exists()
         else:
             assert choose()["ok"] and kept.read_bytes() == b"concert"
-            assert commands[:-1] == ([commands[-1]] if retry else [{"name": "RescanMovie", "movieId": 35}])
+            assert commands[:-1] == [{"name": "RescanMovie", "movieId": 35}] * (2 if retry else 1)
             requested = item_payload(config, title, sound=lambda _: None)
             assert requested and requested["missing_movie"] == "movie_requested"
             assert choose(search_only=True)["ok"] and commands[-2:] == [{"name": "MoviesSearch", "movieIds": [35]}] * 2
@@ -322,6 +327,13 @@ def test_replacement_needs_local_confirmation_before_contacting_the_service(libr
         assert asyncio.run(route("tv/Show", 1, request)).status_code == 403
         assert asyncio.run(beside("tv/Show", 1, _json_request({}, {"host": "elsewhere.example"}))).status_code == 403
         action.assert_not_called()
+        action.return_value = {"ok": True}
+        preview = _json_request({"preview": True, "remove_extra": True, "fingerprint": "extra"})
+        assert asyncio.run(route("movies/Show/Bonus.mkv", 2, preview)).status_code == 200
+        assert action.call_args.kwargs["purpose"] == "remove_extra" and action.call_args.kwargs["confirmation"] is None
+        again = _json_request({"search_only": True, "fingerprint": "extra"})
+        assert asyncio.run(beside("movies/Show/Bonus.mkv", 2, again)).status_code == 200
+        assert action.call_args.kwargs["purpose"] == "add_beside" and action.call_args.kwargs["search_only"]
 
 
 def test_short_matroska_video_is_detected_even_when_the_audio_reaches_the_end(tmp_path: Path) -> None:
