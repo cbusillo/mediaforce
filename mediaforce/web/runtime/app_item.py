@@ -146,12 +146,12 @@ def item_payload(
             slot = _replacement_slot(item.rel_path, scope.domain)
             if not replacement or (request and slot and arrivals.get(slot, "") >= request["updated_at"]):
                 continue
-        check_original = (wait_reason or {}).get("code") == NO_QUALITY_SAFE_CANDIDATE
-        can_replace = (scope.domain in {"tv", "movie"} and can_compress and not stage
-                       and check_original and not episode.get("additional_wait_reasons"))
+        check_original = (scope.domain in {"tv", "movie"} and can_compress and not stage and not replacement
+                          and (wait_reason or {}).get("code") == NO_QUALITY_SAFE_CANDIDATE
+                          and not episode.get("additional_wait_reasons"))
         source = sources[item.item_id]
         picture = (current_picture_check(Path(source.source_path), source.duration_seconds or 0, source.stat_fingerprint, fingerprint)
-                   if can_replace and not replacement else None)
+                   if check_original else None)
         files.append({
             "library_item_id": item.item_id,
             "rel_path": item.rel_path,
@@ -171,7 +171,7 @@ def item_payload(
             "percent_complete": episode.get("percent_complete"),
             "size_question": episode.get("size_question"),
             "bytes": sources[item.item_id].size_bytes,
-            "replace_fingerprint": fingerprint if can_replace or replacement else None,
+            "replace_fingerprint": fingerprint if replacement or (picture and picture.state == "damaged") else None,
             "replacement": replacement,
             "picture_check": asdict(picture) if picture else None,
             "original_bytes": int(stage.get("source_size_bytes") or 0) if replaced else None,

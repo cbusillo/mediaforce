@@ -311,6 +311,9 @@ extension Words {
             : "Can't reach Mediaforce on this Mac.\(since)"
     }
 
+    private static let noSmallerSize = "Mediaforce couldn’t find a smaller size that keeps the picture looking right."
+    private static let fileAppearsBroken = "The original file appears to be broken."
+
     static func sampleFailure(_ code: String?) -> String? {
         switch code {
         case "arithmetic_infeasible", "bound_exhausted", "quality_conflict":
@@ -319,7 +322,7 @@ extension Words {
         case "size_under_target", "size_over_target", "size_unverified": "The sample came out the wrong size."
         case "no_access": "Mediaforce couldn't open the source files."
         case "sample_budget_unusable": "These settings leave no usable video size for a comparison. Review the size and sound settings before making another sample."
-        case "no_quality_safe_candidate": "None of the samples kept enough picture detail. Check that the original plays correctly."
+        case "no_quality_safe_candidate": noSmallerSize
         case "missing_clips": "Mediaforce couldn’t make a playable comparison. Check the original or the size goal before trying again."
         case "restarted": "It was interrupted by a restart."
         case "stopped": "It was stopped."
@@ -1340,7 +1343,7 @@ extension Words {
     }
 
     static func fileState(_ file: ItemFacts.File) -> String {
-        if file.pictureCheck?.state == "damaged" { return "Damaged original" }
+        if file.pictureCheck?.state == "damaged" { return "Original appears to be broken" }
         if file.checkingPicture { return "Checking original" }
         if file.replacement == "searched" { return "Waiting for a new copy" }
         if file.replacement != nil { return waitingReason(file) }
@@ -1370,14 +1373,17 @@ extension Words {
         if let replacement = file.replacement { return replacementProblem(replacement) }
         if file.checkingPicture { return "Checking the original for damage." }
         if let check = file.pictureCheck, check.state == "damaged" {
-            guard let end = check.stopsAt, let duration = check.duration else { return "The original file is damaged." }
-            return "The original file is damaged. Its picture stops at \(pictureTime(end)) of \(pictureTime(duration))."
+            guard let end = check.stopsAt, let duration = check.duration else { return fileAppearsBroken }
+            return "\(fileAppearsBroken) Its picture stops at \(pictureTime(end)) of \(pictureTime(duration))."
         }
         var reasons: [String] = []
         if let question = file.sizeQuestion {
             reasons.append("To look right it needs \(size(question.smallestQualitySafeBytes)), more than its \(size(question.goalBytes)) goal.")
         } else if file.stage == "needs_you" || file.waitReason?.code == "controller_work_window" {
             reasons.append(waitingReason(file.waitReason, validation: file.validation))
+        }
+        if ["unavailable", "unverified"].contains(file.pictureCheck?.state) {
+            reasons.append("Mediaforce couldn’t finish checking the original.")
         }
         reasons.append(contentsOf: (file.additionalWaitReasons ?? []).map { waitingReason($0) })
         return reasons.joined(separator: " ")
@@ -1400,8 +1406,8 @@ extension Words {
     static func replacementProblem(_ state: String) -> String {
         switch state {
         case "searched": "Waiting for a new copy to arrive."
-        case "returned_damaged": "The same damaged copy came back. Choose a different release in the service or try Replace again."
-        case "prepared": "The original is damaged. Choose Replace to finish replacing it."
+        case "returned_damaged": "The same copy came back. \(fileAppearsBroken) Choose a different release in the service or try Replace again."
+        case "prepared": "\(fileAppearsBroken) Choose Replace to finish replacing it."
         case "deleted": "The original was removed. Search again for a new copy."
         default: "The replacement was interrupted. Choose Replace to continue."
         }
@@ -1421,7 +1427,7 @@ extension Words {
         case "restart_stopped":
             "Mediaforce restarted while \(computer) was compressing it and can't tell whether that work ended. Check \(computer)."
         case "restart_stopped_last_attempt": "Mediaforce restarted during its last try."
-        case "no_quality_safe_candidate": "Mediaforce couldn’t verify its picture. Check the original, then retry this file."
+        case "no_quality_safe_candidate": noSmallerSize
         case "quality_floor_size_conflict": "To look right it needs more space than its size goal."
         case "final_size_target_miss": "The compressed copy didn't come out at its size goal."
         case "containment_unproven":
@@ -1452,7 +1458,7 @@ extension Words {
         case "size_held": "Much smaller than its sample"
         case "stopped": "Stopped"
         case "restart_stopped", "restart_stopped_last_attempt": "Stopped by a restart"
-        case "no_quality_safe_candidate": "Check the original"
+        case "no_quality_safe_candidate": "Couldn’t find a smaller size"
         case "quality_floor_size_conflict": "Needs more than its size goal"
         case "final_size_target_miss": "Missed its size goal"
         case "containment_unproven": "On hold until a computer is checked"
@@ -1534,7 +1540,7 @@ extension Words {
         case .allowLarger: "The larger size was not allowed"
         case .keepOriginal: "Not kept original"
         case .compressAsIs: "Compression didn’t start"
-        case .releaseHold: "Not tried again"
+        case .retryFile, .releaseHold: "Not tried again"
         }
     }
 

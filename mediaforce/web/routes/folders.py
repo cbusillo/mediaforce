@@ -48,7 +48,7 @@ def register_folder_routes(
     keep_redo_copy: Callable[[str, int], dict[str, Any]] | None = None,
     stop_season: Callable[[str], dict[str, Any]] | None = None,
     redo_season: Callable[[str], dict[str, Any]] | None = None,
-    queue_folder_encode_action: Callable[[str, str, bool, bool, str, bool], dict[str, Any]],
+    queue_folder_encode_action: Callable[[str, str, bool, bool, str, bool, str], dict[str, Any]],
     validate_folder_outputs_action: Callable[[str, str], dict[str, Any]],
     promote_folder_outputs_action: Callable[[str, str], dict[str, Any]],
     accept_ambiguous_motion_action: Callable[[str, list[int] | None, bool], dict[str, Any]] | None = None,
@@ -133,6 +133,7 @@ def register_folder_routes(
             _request_flag(body, "override_policy_holds"),
             str(body.get("scope_membership_token", "")),
             _request_flag(body, "release_hold"),
+            str(body.get("size_search_job") or ""),
         )
         return JSONResponse(result, status_code=200 if result.get("ok") else 409)
 

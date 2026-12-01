@@ -31,6 +31,7 @@ from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
 from mediaforce.library import picture_damage
 from mediaforce.library.picture_damage import PictureCheck, check_picture
 from mediaforce.web.runtime.replace_original import replace_original
+from mediaforce.web.runtime.size_exception import decide_size_exception
 from mediaforce.library.replacement_state import replacements_needing_attention
 from test_app_item import NOW, SEASON, _episode, config  # noqa: F401
 import test_scanner_runtime
@@ -126,12 +127,13 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         return replace_original(config, rel, item_id, sent, key_store, confirmation=offer["confirmation"], search_only=search_only)
 
     first = file_facts()
-    assert first["replace_fingerprint"] == fingerprint
+    assert first["replace_fingerprint"] is None
     assert first["picture_check"]["state"] == "checking"
     deadline = monotonic() + 5
     while (check := file_facts()["picture_check"])["state"] == "checking" and monotonic() < deadline:
         sleep(0.01)
     assert check["state"] == "damaged"
+    assert file_facts()["replace_fingerprint"] == fingerprint
     assert "Settings" in replace()["message"]
     key_store.write(service, "fixture")
     with file_server(service, path, record_missing=True) as (address, searches):
@@ -140,6 +142,11 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         assert file_facts()["replacement"] is None
     with file_server(service, path, removal_delay=0.6) as (address, searches):
         config.raw["metadata"] = {service: {"base_url": address}}
+        with patch("mediaforce.web.runtime.app_item.current_picture_check", return_value=PictureCheck("checked")):
+            assert file_facts()["replace_fingerprint"] is None
+            with patch("mediaforce.web.runtime.replace_original.FileService.find_file") as lookup:
+                assert not replace()["ok"] and path.exists() and not searches
+                lookup.assert_not_called()
         assert not replace("stale")["ok"]
         with patch("mediaforce.web.runtime.replace_original.check_picture", return_value=PictureCheck("checked")):
             assert not replace()["ok"] and path.exists() and not searches
@@ -176,6 +183,34 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         assert not build_folder_workflow_state(connection, SEASON).needs_owner
     assert item_id not in outcomes
     assert fresh["replace_fingerprint"] is None and fresh["replacement"] is None and fresh["picture_check"] is None
+
+
+def test_keep_after_an_unsuccessful_size_search_settles_only_the_named_episode(config: MediaforceConfig, tmp_path: Path) -> None:
+    with open_db(config.paths.db_path) as connection:
+        ids = [_episode(connection, tmp_path, n, size=80) for n in (1, 2)]
+        paths = [f"{SEASON}/Show.S01E{n:02d}.mkv" for n in (1, 2)]
+        manifest = tmp_path / "job.json"
+        manifest.write_text(json.dumps({"items": [{"library_item_id": i, "rel_path": p} for i, p in zip(ids, paths, strict=True)]}))
+        connection.execute(encode_jobs.insert().values(
+            job_id="search", job_kind="shard", prefix=SEASON, manifest_path=str(manifest), manifest_indexes_json="[1]",
+            status="needs_attention", created_at=NOW, updated_at=NOW, host_json="{}",
+            progress_json=json.dumps({"failure_detail": "no_quality_safe_candidate"}),
+        ))
+    with patch("mediaforce.web.runtime.app_item.current_picture_check", return_value=PictureCheck("checked")):
+        facts = item_payload(config, SEASON, sound=lambda _: None)
+    assert facts
+    first, second = facts["files"]
+    assert first["wait_reason"] is None
+    job_id = second["wait_reason"]["size_search_job"]
+    with open_db(config.paths.db_path) as connection:
+        assert not decide_size_exception(connection, job_id, allow=True, now_iso=lambda: NOW, sync_parent=lambda *_: None)["ok"]
+        assert decide_size_exception(connection, job_id, allow=False, now_iso=lambda: NOW, sync_parent=lambda *_: None)["ok"]
+    updated = item_payload(config, SEASON, sound=lambda _: None)
+    assert updated
+    assert updated["files"][0] == first
+    assert updated["files"][1]["stage"] == "kept_original"
+    assert not updated["files"][1]["needs_file_decision"]
+    assert all((tmp_path / path).exists() for path in paths)
 
 
 def test_replacement_needs_local_confirmation_before_contacting_the_service(library_app: tuple[FastAPI, Path]) -> None:

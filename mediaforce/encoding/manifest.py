@@ -460,7 +460,7 @@ def encode_one_item(
             }
         )
     lineage_identity_before = capture_production_identity(
-        item, source_path, quality_metric=quality_search_plan.metric_name,
+        item, source_path, quality_metric=quality_search_plan.metric_name, video_filter=quality_search_plan.video_filter,
         host=host, process_controller=process_controller,
     )
     stream_budget = _persisted_stream_budget(item)
@@ -1093,7 +1093,7 @@ def encode_one_item(
     size_ratio = (staged_stat.st_size / source_size_bytes) if source_size_bytes else None
 
     lineage_identity_after = capture_production_identity(
-        item, source_path, quality_metric=quality_result.metric,
+        item, source_path, quality_metric=quality_result.metric, video_filter=quality_search_plan.video_filter,
         host=host, process_controller=process_controller,
     )
     if item.get("redo_backup"):

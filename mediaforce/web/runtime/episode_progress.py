@@ -20,6 +20,7 @@ from mediaforce.library.staged_validation import AUTOMATIC_PUBLISH_ORIGINS, not_
 from mediaforce.library.workflow_state import ItemWorkflowState
 from mediaforce.web.runtime.controller_storage_recovery import controller_storage_admission_issue
 from mediaforce.web.runtime.encode_runtime import KEPT_ORIGINAL_TERMINAL_REASON, size_exception_question, unfinished_child_reason
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
 
 # Stages in the order the owner reads them: their part first, then work under way, then what is done.
@@ -118,6 +119,11 @@ def load_season_episode_progress(
             wait_reason = _run_wait_reason(reason, job)
             if wait_reason != episode["wait_reason"] and wait_reason not in reasons:
                 reasons.append(wait_reason)
+        primary = episode["wait_reason"]
+        if primary and primary["code"] == NO_QUALITY_SAFE_CANDIDATE and not reasons:
+            file = outcome.size_search_file
+            if file and file.rel_path == episode["rel_path"]:
+                primary["size_search_job"] = outcome.job["job_id"]
     return episodes
 
 

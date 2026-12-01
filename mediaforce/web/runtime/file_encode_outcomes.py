@@ -12,10 +12,10 @@ from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import encode_jobs
 from mediaforce.library.replacement_state import replaced_sources
 from mediaforce.core.type_defs import object_dict
-from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RECENT_ENCODE_JOB_STATUSES, encode_run_manifest_files, encode_run_rel_paths
+from mediaforce.encoding.encode_queue import EncodeRunFile, ACTIVE_ENCODE_JOB_STATUSES, RECENT_ENCODE_JOB_STATUSES, encode_run_manifest_files, encode_run_rel_paths
 from mediaforce.library.media_scopes import path_matches_scope
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
-from mediaforce.web.runtime.encode_runtime import encode_writer_cleanup_pending, retained_encode_writer_filter, unfinished_child_reason
+from mediaforce.web.runtime.encode_runtime import encode_writer_cleanup_pending, retained_encode_writer_filter, stopped_size_search_file, unfinished_child_reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +26,22 @@ class FileEncodeOutcome:
     @property
     def holds_file(self) -> bool:
         return bool(self.hold_jobs)
+
+    @property
+    def size_search_file(self) -> EncodeRunFile | None:
+        if any(hold["writer_cleanup_pending"] for hold in self.hold_jobs):
+            return None
+        return stopped_size_search_file(self.job)
+
+
+def current_size_search_file(connection: DBClient, job: Mapping[str, Any]) -> EncodeRunFile | None:
+    file = stopped_size_search_file(job)
+    if file is None:
+        return None
+    outcome = file_encode_outcomes(connection, {file.library_item_id: file.rel_path}).get(file.library_item_id)
+    if outcome and outcome.job["job_id"] == job["job_id"]:
+        return outcome.size_search_file
+    return None
 
 
 def file_encode_outcomes(

@@ -929,7 +929,7 @@ def _wider_run_filter(
 
 
 def _size_kept_path(row: DBRow) -> str | None:
-    if row["status"] != "needs_attention" or row["last_failure_kind"] == CONTAINMENT_UNPROVEN_FAILURE_KIND:
+    if row["status"] not in {"needs_attention", "failed"} or row["last_failure_kind"] == CONTAINMENT_UNPROVEN_FAILURE_KIND:
         return None
     progress = row["progress_json"] or ""
     if "owner_size_decision" not in progress:

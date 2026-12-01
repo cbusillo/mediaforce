@@ -206,6 +206,7 @@ def capture_production_identity(
     source_path: Path,
     *,
     quality_metric: str,
+    video_filter: str | None = None,
     host: dict[str, Any] | None,
     process_controller: Any,
 ) -> dict[str, Any] | None:
@@ -227,7 +228,7 @@ def capture_production_identity(
             ),
             "content_fingerprint": fingerprint,
             "toolchain": quality_toolchain_identity(
-                quality_metric=quality_metric,
+                quality_metric=quality_metric, video_filter=video_filter,
                 host=host,
                 process_controller=process_controller,
             ),

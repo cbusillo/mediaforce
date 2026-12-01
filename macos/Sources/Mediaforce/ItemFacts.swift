@@ -81,6 +81,10 @@ struct ItemFacts: Decodable, Sendable {
         var canPlayOriginal: Bool { replacement == nil && pictureCheck?.state != "damaged" }
         var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil }
 
+        var canRetrySizeSearch: Bool {
+            waitReason?.sizeSearchJob != nil && canPlayOriginal && !checkingPicture && sizeQuestion == nil
+        }
+
         var opensPlayerAutomatically: Bool { waitReason?.code != "no_quality_safe_candidate" || playerSides.comparedWith != nil }
 
         var compressed: Bool { stage == "published" }
@@ -106,6 +110,7 @@ struct ItemFacts: Decodable, Sendable {
         let computer: String?
         /// Why a failed copy could not be made again.
         let blockers: [String]?
+        var sizeSearchJob: String?
     }
 
     /// A copy held for the Director because it came out far smaller than expected: its size, and whether it is still
@@ -170,8 +175,8 @@ struct ItemFacts: Decodable, Sendable {
         return line
     }
     mutating func settleSizeQuestion(_ file: File, allowLarger: Bool) -> Bool {
-        guard let index = files.firstIndex(where: { $0.id == file.id && $0.sizeQuestion == file.sizeQuestion }),
-              file.sizeQuestion != nil else { return false }
+        guard let index = files.firstIndex(where: { $0.id == file.id && $0.sizeQuestion == file.sizeQuestion && $0.waitReason == file.waitReason }),
+              file.sizeQuestion != nil || (!allowLarger && file.waitReason?.sizeSearchJob != nil) else { return false }
         files[index].sizeQuestion = nil
         let remaining = files[index].additionalWaitReasons ?? []
         let stillWaiting = (files[index].replacement != nil && files[index].replacement != "searched") || !remaining.isEmpty
@@ -255,7 +260,13 @@ extension MediaforceClient {
         case .keepThisCopy: try await keepThisCopy(prefix, file.libraryItemId)
         case .putOriginalBack: try await putOriginalBack(prefix, file.libraryItemId)
         case .allowLarger: try await decideSize(file.sizeQuestion?.jobId ?? "", allow: true)
-        case .keepOriginal: try await decideSize(file.sizeQuestion?.jobId ?? "", allow: false)
+        case .keepOriginal: try await decideSize(file.sizeQuestion?.jobId ?? file.waitReason?.sizeSearchJob ?? "", allow: false)
+        case .retryFile:
+            if let job = file.waitReason?.sizeSearchJob {
+                try await folderAction(file.relPath, "queue-encode", body: ["size_search_job": job])
+            } else {
+                .refused("This file is no longer waiting for this size search.")
+            }
         case .releaseHold: try await releaseHold(file)
         }
     }

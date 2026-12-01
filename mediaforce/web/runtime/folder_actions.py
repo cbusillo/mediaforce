@@ -49,7 +49,7 @@ from mediaforce.web.runtime.season_redo import archived_redo_items, cartoon_redo
 from mediaforce.web.runtime.manifest_reads import ManifestReader, read_manifest
 from mediaforce.web.runtime.decision_evidence import CadenceSafetyPartition, cadence_queue_partition, \
     cadence_safety_partition, older_season_cadence_payload
-from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
+from mediaforce.web.runtime.file_encode_outcomes import current_size_search_file, file_encode_outcomes
 from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
 from mediaforce.web.runtime.production_holds import queue_mode, record_holds, release_holds
 from mediaforce.web.runtime.production_approval import NEARER_APPROVAL_CODE, approval_needs_fresh_sample_response, \
@@ -779,6 +779,7 @@ def queue_folder_encode_action(
         only_library_item_ids: Collection[int] | None = None,
         expected_approval_contract: ActionPayload | None = None,
         release_hold: bool = False,
+        size_search_job: str = "",
         season_redo: bool = False,
 ) -> ActionPayload:
     """Queue the folder's eligible files, leaving out each file with a problem and saying why.
@@ -891,6 +892,14 @@ def queue_folder_encode_action(
             override_older_seasons=override_older_seasons,
         )
         hold_approval = production_approval_identity(calibration_payload)
+        retry_parent = None
+        if size_search_job:
+            stopped = load_encode_job(connection, size_search_job)
+            file = current_size_search_file(connection, stopped) if stopped else None
+            if file is None or file.rel_path != normalized_prefix or stopped is None:
+                return {"ok": False, "message": "This file is no longer waiting for this size search."}
+            only_library_item_ids = [file.library_item_id]
+            retry_parent = stopped.get("parent_job_id")
         joining_held_files = only_library_item_ids is not None
         only_item_ids = {int(item_id) for item_id in only_library_item_ids or ()}
         calibration_video = object_dict(calibration_policy.get("video"))
@@ -971,6 +980,8 @@ def queue_folder_encode_action(
             # Held files join as their own run beside the scope's running one, minus any it is making.
             parent_ids = [job["job_id"] for job in load_active_encode_jobs_for_prefix(connection, normalized_prefix)
                           if job["job_kind"] == "folder" and list_child_encode_jobs(connection, job["job_id"])] if retry_redo else []
+            if retry_parent:
+                parent_ids.append(retry_parent)
             busy_item_ids = active_encode_library_item_ids(connection, normalized_prefix, exclude_job_ids=parent_ids)
             if busy_item_ids is None or not only_item_ids - busy_item_ids:
                 return {
