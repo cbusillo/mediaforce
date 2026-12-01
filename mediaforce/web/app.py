@@ -66,7 +66,7 @@ from mediaforce.library.folder_profiles import inspect_prefix
 from mediaforce.library.background_work import ensure_background_work_state
 from mediaforce.library.evidence_queue import ensure_evidence_queue_state
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
-from mediaforce.library.media_scopes import catalog_file_names, file_name_snapshot, media_group_scope_for_rel_path, resolve_media_scope, resolve_media_scopes, \
+from mediaforce.library.media_scopes import catalog_media_names, file_name_snapshot, media_group_scope_for_rel_path, resolve_media_scope, resolve_media_scopes, \
     scope_rel_path_filter, series_context_for_prefix
 from mediaforce.library.movie_library import load_movie_library_payload, load_movie_scope_payload
 from mediaforce.library.movie_workflow import classify_movie_path, movie_item_included
@@ -1397,7 +1397,7 @@ def create_app(
                 library_types=config.library_type_map,
             )
             if media_scope.match == "exact_item" and media_scope.domain != "tv":
-                name = catalog_file_names(connection, config.library_type_map)(normalized_prefix)
+                name = catalog_media_names(connection, config.library_type_map)(normalized_prefix)
                 media_scope = replace(media_scope, title=name)
             movie_context = None
             other_context = None

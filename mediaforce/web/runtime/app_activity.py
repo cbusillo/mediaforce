@@ -13,7 +13,7 @@ from mediaforce.encoding.plain_failure import plain_failure_summary
 from mediaforce.encoding.duration_estimate import estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples
 from mediaforce.encoding.encode_queue import EncodeRunFile, RUNNABLE_ENCODE_JOB_KINDS, encode_run_manifest_files, list_encode_jobs, load_queue_state
 from mediaforce.library.background_work import background_work_is_paused
-from mediaforce.library.media_scopes import catalog_file_names
+from mediaforce.library.media_scopes import catalog_media_names
 from mediaforce.library.scanner import VIDEO_EXTENSIONS
 from mediaforce.web.runtime.app_window import season_identity
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _host_allows_library
@@ -26,7 +26,7 @@ def activity_payload(
         connection: DBClient, config: MediaforceConfig, computers: list[dict[str, Any]], *, observed_at: datetime,
         next_season: str | None, storage_admits_work: bool,
 ) -> dict[str, Any]:
-    file_name = catalog_file_names(connection, config.library_type_map)
+    file_name = catalog_media_names(connection, config.library_type_map)
     until = observed_at + timedelta(hours=24)
     deps = schedule_policy_deps()
     profiles = encode_queue_schedule_profiles(config, deps)

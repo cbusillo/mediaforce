@@ -38,7 +38,7 @@ final class LibraryTests: XCTestCase {
         try await loads.wait(for: Set(rows.map { "/api/app/posters/" + $0.id }))
         XCTAssertEqual(Set(rows.map(\.kind)), [.tv, .movies, .other])
         for (row, item) in zip(rows, finished) {
-            let cards = labels.filter { $0.contains(row.name) }
+            let cards = labels.filter { $0.hasPrefix(row.name + ", ") }
             XCTAssertEqual(cards.count, 2, "\(row.name): \(labels)")
             for label in cards {
                 XCTAssertEqual(label.components(separatedBy: row.name).count, 2, label)

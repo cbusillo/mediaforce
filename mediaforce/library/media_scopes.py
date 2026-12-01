@@ -3,7 +3,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Mapping
@@ -13,7 +13,7 @@ from sqlalchemy import and_, exists, literal, or_, select, true, union_all
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import library_items
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
-from mediaforce.library.movie_workflow import classify_movie_path, readable_media_stem
+from mediaforce.library.movie_workflow import classify_movie_path, readable_media_stem, without_vr_suffix
 
 ScopeDomain = Literal["tv", "movie", "other"]
 ScopeKind = Literal[
@@ -34,7 +34,7 @@ EPISODE_NUMBER = re.compile(r"s(\d+)e(\d+)", re.IGNORECASE)
 
 def _folder_title(name: str, domain: str) -> str:
     if domain == "other":
-        return readable_media_stem(name, vr=True) or "Untitled folder"
+        return without_vr_suffix(name) or "Untitled folder"
     return name
 
 
@@ -54,10 +54,12 @@ def media_file_name(rel_path: str, media_type: str) -> str:
     return movie.display_name(stem) if movie else stem or fallback
 
 
-def distinct_media_names(paths: Iterable[str], media_type: str) -> dict[str, str]:
+def distinct_media_names(paths: Iterable[str], media_type: str, folders: frozenset[str] = frozenset()) -> dict[str, str]:
     by_name: dict[str, list[str]] = defaultdict(list)
     for path in paths:
         by_name[media_file_name(path, media_type)].append(path)
+    for folder in folders:
+        by_name[_folder_title(PurePosixPath(folder).name, media_type)].append(folder)
     names = {}
     for name, members in by_name.items():
         if len(members) == 1:
@@ -73,7 +75,8 @@ def distinct_media_names(paths: Iterable[str], media_type: str) -> dict[str, str
                 names.update({path: f"{name}, {version} copy" for path, version in versions.items()})
                 continue
         for index, path in enumerate(sorted(members), 1):
-            names[path] = f"{name}, file {index}"
+            kind = "folder" if path in folders else "file"
+            names[path] = f"{name}, {kind} {index}"
     return names
 
 
@@ -82,14 +85,14 @@ _request_names: ContextVar[tuple[DBClient, Callable[[str], str]] | None] = Conte
 
 @contextmanager
 def file_name_snapshot(connection: DBClient, library_types: Mapping[str, str]) -> Iterator[None]:
-    token = _request_names.set((connection, catalog_file_names(connection, library_types)))
+    token = _request_names.set((connection, catalog_media_names(connection, library_types)))
     try:
         yield
     finally:
         _request_names.reset(token)
 
 
-def catalog_file_names(connection: DBClient, library_types: Mapping[str, str]) -> Callable[[str], str]:
+def catalog_media_names(connection: DBClient, library_types: Mapping[str, str]) -> Callable[[str], str]:
     snapshot = _request_names.get()
     if snapshot is not None and snapshot[0] is connection:
         return snapshot[1]
@@ -98,11 +101,19 @@ def catalog_file_names(connection: DBClient, library_types: Mapping[str, str]) -
     def sibling_names(prefix: str, domain: str) -> dict[str, str]:
         scope = scope_descendant_filter(library_items.c.rel_path, prefix) if "/" in prefix else library_items.c.parent_dir == prefix
         paths = connection.scalars(select(library_items.c.rel_path).where(LIBRARY_ITEM_PRESENT, scope))
+        if domain == "other" and "/" not in prefix:
+            parents = connection.scalars(select(library_items.c.parent_dir).distinct().where(
+                library_items.c.media_root == prefix, LIBRARY_ITEM_PRESENT, library_items.c.parent_dir != prefix,
+            ))
+            folders = frozenset("/".join(parent.split("/", 2)[:2]) for parent in parents)
+            return distinct_media_names(paths, domain, folders)
         return distinct_media_names(paths, domain)
 
     def name(path: str) -> str:
         root, _, member = path.partition("/")
         domain = library_types.get(root, "other")
+        if domain == "spatial":
+            domain = "other"
         if domain in {"movie", "other"}:
             prefix = f"{root}/{member.partition('/')[0]}" if "/" in member else root
             labels = sibling_names(prefix, domain)
@@ -319,6 +330,7 @@ def resolve_media_scopes(
                 )
             ).scalars().all()
         )
+    catalog_name = catalog_media_names(connection, library_types or {})
     scopes_by_prefix: dict[str, MediaScope] = {}
     for prefix in unique_prefixes:
         exact_rows = exact_presence.get(prefix, [])
@@ -335,11 +347,16 @@ def resolve_media_scopes(
                 f"Media scope {prefix!r} is ambiguous because it is both an item and a folder prefix."
             )
         exact_match = bool(active_exact_count or (exact_rows and not active_descendant_match))
-        scopes_by_prefix[prefix] = media_scope_from_prefix(
+        scope = media_scope_from_prefix(
             prefix,
             match="exact_item" if exact_match else "descendants",
             library_types=library_types,
         )
+        if scope.domain == "other" and scope.kind == "media_folder" and scope.parent_prefix == scope.root:
+            scope = replace(scope, title=catalog_name(prefix))
+        if scope.domain == "other" and scope.parent_prefix and scope.parent_prefix.count("/") == 1:
+            scope = replace(scope, parent_title=catalog_name(scope.parent_prefix))
+        scopes_by_prefix[prefix] = scope
     return [scopes_by_prefix[prefix] for prefix in normalized_prefixes if prefix in scopes_by_prefix]
 
 

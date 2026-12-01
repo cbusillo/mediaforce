@@ -76,9 +76,10 @@ def load_other_library_payload(
     visible_prefixes = ordered_prefixes[:OTHER_LIBRARY_CATALOG_MAX_WORK_UNITS]
     work_unit_limit_reached = len(ordered_prefixes) > OTHER_LIBRARY_CATALOG_MAX_WORK_UNITS
     if include_details:
-        visible_prefixes = [scope.prefix for scope in resolve_media_scopes(
+        scopes = {scope.prefix: scope for scope in resolve_media_scopes(
             connection, visible_prefixes, library_types=config.library_type_map, omit_ambiguous=True,
-        )]
+        )}
+        visible_prefixes = list(scopes)
     incomplete_prefix = ""
     if item_limit_reached and rows:
         last_scope = other_group_scope_for_rel_path(str(rows[-1]["rel_path"]), config)

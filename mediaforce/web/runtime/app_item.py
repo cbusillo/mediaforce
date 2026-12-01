@@ -22,7 +22,7 @@ from mediaforce.core.type_defs import int_value
 from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
 from mediaforce.library.picture_damage import current_picture_check
-from mediaforce.library.media_scopes import EPISODE_NUMBER, MediaScope, catalog_file_names, resolve_media_scope
+from mediaforce.library.media_scopes import EPISODE_NUMBER, MediaScope, catalog_media_names, resolve_media_scope
 from mediaforce.library.replacement_state import replacement_requests, replacement_state
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.library.motion_holds import compressible_motion_files, queue_motion_holds
@@ -113,7 +113,7 @@ def item_payload(
         motion_choices = motion_holds.as_is | compressible_motion_files(connection, list(kept)).keys()
         removed = confirmed_originals_removed_item_ids(connection)
         lifecycle = scope_lifecycle_payload_from_decisions(scope.prefix, decisions, motion_holds)
-        file_name = catalog_file_names(connection, config.library_type_map)
+        file_name = catalog_media_names(connection, config.library_type_map)
         names = {item.rel_path: file_name(item.rel_path) for item in items}
         sound_facts = sound(scope.prefix) if scope.domain == "tv" else None
     movie_decisions = {decision.item_id: decision for decision in decisions} if scope.domain == "movie" else {}

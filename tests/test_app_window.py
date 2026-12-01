@@ -22,6 +22,7 @@ from mediaforce.core.db_tables import calibration_jobs, evidence_queue_state, en
     motion_keep_decisions, staged_artifacts
 from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, save_queue_state
+from mediaforce.library.media_scopes import catalog_media_names
 from mediaforce.library.movie_workflow import infer_edition_label
 from mediaforce.library.background_work import background_work_is_paused, set_background_work_paused
 from mediaforce.library.evidence_hosts import ControllerDigestWindow
@@ -1101,14 +1102,17 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
     scenes = f"{movie}/Copper.Moon.Deleted.Scenes.1080p.mkv"
     theatrical = [f"{movie}/Copper.Moon.2015.{resolution}.mkv" for resolution in ("1080p", "2160p")]
     other = "other/Sample_Trip_S01E02-3d-7680x3840-60fps-oculusrift_uhq.mp4"
-    collection = "other/Oculus Field Notes 5K"
+    collection = "other/Dr. Cedar Field Notes 5K"
+    second_collection = "other/Dr. Cedar Field Notes 8K"
     clips = {
         f"{collection}/Morning Walk - 4096x2048_2160p.mp4": "Morning Walk",
         f"{collection}/Morning Walk - 5400x2700_1080p.mp4": "Morning Walk",
         f"{collection}/Harbor_7k_180_LR.mp4": "Harbor",
         f"{collection}/Courtyard 5K 3D.mp4": "Courtyard",
         f"{collection}/Old Pier Oculus.mp4": "Old Pier",
-        f"{collection}/Oculus Trail 60fps.mp4": "Oculus Trail",
+        f"{collection}/Oculus Trail 59.94fps.mp4": "Oculus Trail",
+        f"{collection}/Painted Arch 3D.mp4": "Painted Arch 3D",
+        f"{collection}/Harbor 5K Run.mp4": "Harbor 5K Run",
     }
     with open_db(window_config.paths.db_path) as db:
         for path in (episode, film, other, *theatrical):
@@ -1118,6 +1122,10 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
         _item(db, scenes)
         for path in clips:
             _item(db, path)
+        _item(db, f"{second_collection}/Evening walk.mp4")
+        spatial_name = catalog_media_names(db, {"other": "spatial"})
+        assert spatial_name(other) == "Sample Trip S01E02"
+        assert len({spatial_name(path) for path in clips}) == len(clips)
 
     app = create_app(window_config.paths.config_path)
     item = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")
@@ -1147,14 +1155,21 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
     decision = next(row for row in window["work"]["titles_needing_you"] if row["prefix"] == movie)
     assert decision["file_choice_names"] == {extra: names[extra], scenes: names[scenes]}
     rows = json.loads(_get_response(app, "/api/app/other").body)["items"]
-    assert {row["prefix"]: row["title"] for row in rows} == {other: names[other], collection: "Oculus Field Notes"}
+    titles = {row["prefix"]: row["title"] for row in rows}
+    assert titles[other] == names[other]
+    assert titles[collection] != titles[second_collection]
+    for prefix in (collection, second_collection):
+        assert titles[prefix].startswith("Dr. Cedar Field Notes")
+        assert "5K" not in titles[prefix] and "8K" not in titles[prefix]
+        assert json.loads(item(prefix).body)["title"] == titles[prefix]
     files = json.loads(item(collection).body)["files"]
     assert {file["rel_path"]: file["name"] for file in files} == {path: Path(path).name for path in clips}
     assert len({file["display_name"] for file in files}) == len(clips)
     for file in files:
         expected = clips[file["rel_path"]]
         if expected == "Morning Walk":
-            assert file["display_name"].startswith(f"{expected}, file ")
+            assert file["display_name"].startswith(expected)
+            assert not any(tag in file["display_name"] for tag in ("4096", "5400", "2160p", "1080p", "4K"))
         else:
             assert file["display_name"] == expected
 

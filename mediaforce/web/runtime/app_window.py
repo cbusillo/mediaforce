@@ -28,7 +28,7 @@ from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import original_check_wait_reasons, paused_check_folders
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import (
-    MediaScopeConflict, catalog_file_names, media_scope_from_prefix, resolve_media_scopes,
+    MediaScopeConflict, catalog_media_names, media_scope_from_prefix, resolve_media_scopes,
 )
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
 from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, build_folder_workflow_states_for_scopes, unfinished_file_states
@@ -138,7 +138,7 @@ def app_window_payload(
     cards = [card for card in season_cards if card.get("prefix")]
     kinds = list(kinds)
     unfinished = [item for item in items if item.kind != "tv" and not item.promoted]
-    file_name = catalog_file_names(connection, library_types)
+    file_name = catalog_media_names(connection, library_types)
     replacements = replacements_needing_attention(connection)
     for replacement in replacements:
         path = replacement["path"]
@@ -232,7 +232,7 @@ def _present_items(
     if media_roots is not None:
         query = query.where(library_items.c.media_root.in_(media_roots))
     rows = connection.execute(query).mappings()
-    file_name = catalog_file_names(connection, library_types)
+    file_name = catalog_media_names(connection, library_types)
     return [
         _Item(
             file_name=file_name,
@@ -433,7 +433,7 @@ def catalog_title_cards(
 ) -> list[dict[str, Any]]:
     workflows = [(title["prefix"], title_workflow(title, title.get("workflow_state") or {}), None) for title in titles]
     states = card_page_states(connection, config, workflows, sources)
-    file_name = catalog_file_names(connection, config.library_type_map)
+    file_name = catalog_media_names(connection, config.library_type_map)
     cards = []
     for title in titles:
         state = states[title["prefix"]]
@@ -810,7 +810,7 @@ def library_file_sample_cards(
         return []
     workflows = build_folder_workflow_states_for_scopes(connection, scopes)
     states = card_page_states(connection, config, [(scope.prefix, workflows[scope.prefix].to_payload(), None) for scope in scopes], sources)
-    file_name = catalog_file_names(connection, types)
+    file_name = catalog_media_names(connection, types)
     return [
         {**file_identity(scope.prefix, file_name(scope.prefix) if scope.match == "exact_item" else scope.title, scope.domain),
          "page_state": states[scope.prefix]}
