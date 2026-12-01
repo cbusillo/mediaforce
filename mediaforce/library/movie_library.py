@@ -681,6 +681,10 @@ def adapt_movie_workflow_payload(
             },
         }
     if payload.get("state") == "held":
+        if members and all(member["role"] == "extra" for member in members):
+            return {**payload, "state": "extras_only", "label": "Movie missing",
+                    "detail": "This folder has only extras. The movie is missing.",
+                    "next_action": {"kind": "review_scope", "label": "Find the movie", "enabled": True, "target_prefix": payload["prefix"]}}
         explicit_count = sum(member["role"] in {"extra", "uncertain"} for member in members)
         return {
             **payload,

@@ -23,7 +23,7 @@ from mediaforce.library.candidate_selection import encode_candidate_decisions, s
     workflow_eligibility
 from mediaforce.library.picture_damage import current_picture_check
 from mediaforce.library.media_scopes import EPISODE_NUMBER, MediaScope, catalog_media_names, resolve_media_scope
-from mediaforce.library.replacement_state import replacement_requests, replacement_state
+from mediaforce.library.replacement_state import replacement_requests, replacement_state, requested_movie_folders
 from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.library.motion_holds import compressible_motion_files, queue_motion_holds
 from mediaforce.library.motion_keep_state import library_item_source_sql, title_is_kept
@@ -62,6 +62,7 @@ def item_payload(
             library_types=config.library_type_map,
         )
         title_kept = bool(connection.scalar(select(title_is_kept(literal(scope.prefix)))))
+        movie_requested = scope.kind == "movie_title" and scope.prefix in requested_movie_folders(connection)
         requests = replacement_requests(connection, [item.item_id for item in workflow.items])
         items = [item for item in workflow.items if item.state != "missing" or item.item_id in requests]
         if not items:
@@ -120,11 +121,14 @@ def item_payload(
     movie_decisions = {decision.item_id: decision for decision in decisions} if scope.domain == "movie" else {}
     can_compress = scope.root in config.source_root_map
     arrivals: dict[tuple[str, ...], str] = {}
+    present = [item for item in items if item.state != "missing"]
+    extras_only = (scope.kind == "movie_title" and bool(present) and
+                   all(item.item_id in movie_decisions and movie_decisions[item.item_id].media_role == "extra" for item in present))
     if requests:
         for sibling in items:
             movie = movie_decisions.get(sibling.item_id)
             slot = _replacement_slot(sibling.rel_path, scope.domain)
-            if slot and sibling.state != "missing" and (movie is None or movie.production_included):
+            if slot and sibling.state != "missing" and (movie is None or movie.media_role == "feature"):
                 arrivals[slot] = max(arrivals.get(slot, ""), sources[sibling.item_id].discovered_at)
     files = []
     for item in items:
@@ -172,7 +176,10 @@ def item_payload(
             "size_question": episode.get("size_question"),
             "bytes": sources[item.item_id].size_bytes,
             "replace_fingerprint": fingerprint if replacement or (picture and picture.state == "damaged") else None,
+            "extra_fingerprint": fingerprint if extras_only and not movie_requested and can_compress and not title_kept and not stage and
+                                               item.state != "missing" and not replacement else None,
             "replacement": replacement,
+            "replacing_extra": bool(request and request.get("purpose") == "remove_extra" and replacement),
             "picture_check": asdict(picture) if picture else None,
             "original_bytes": int(stage.get("source_size_bytes") or 0) if replaced else None,
             "original_backup": replaced and bool(stage.get("archived_source_path")) and item.item_id not in removed,
@@ -190,6 +197,8 @@ def item_payload(
         "files": files,
         "sound": _sound(sound_facts),
         "movie_queue": queue,
+        "extras_only": extras_only,
+        "movie_requested": extras_only and movie_requested,
         "leave_as_is": title_kept if scope.kind in TITLE_KINDS else None,
         "still_airing": _still_airing(lifecycle) if scope.domain == "tv" else None,
     }
@@ -198,7 +207,7 @@ def item_payload(
 def _replacement_slot(rel_path: str, domain: str) -> tuple[str, ...]:
     path = PurePosixPath(rel_path)
     if domain == "movie" and len(path.parts) > 2:
-        return path.parent.parts
+        return path.parts[:2]
     episode = EPISODE_NUMBER.search(path.name)
     return (*path.parent.parts, *episode.groups()) if domain == "tv" and episode else ()
 

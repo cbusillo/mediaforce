@@ -1040,8 +1040,8 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     movies = {row["prefix"]: row for row in read("movies")["movies"]}
     others = read("other")["items"]
     assert [row["prefix"] for row in tv_rows] == [tv]
-    assert movies[choice]["state"] == "needs_file_choice"
-    assert movies[choice]["file_choices"] == [f"{choice}/Extras/Bonus.mkv"]
+    assert movies[choice]["state"] == "extras_only"
+    assert "file_choices" not in movies[choice]
     assert movies[budget]["state"] == "cannot_start"
     budget_file = json.loads(
         _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(budget).body

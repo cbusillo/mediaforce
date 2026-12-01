@@ -1,4 +1,5 @@
 import json
+import time
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import PurePosixPath
 from typing import Any
@@ -41,12 +42,26 @@ class FileService:
         finally:
             connection.close()
 
-    def find_file(self, relative: PurePosixPath, size: int) -> dict[str, Any]:
-        roots = [PurePosixPath(root["path"]) for root in self.request("GET", "rootfolder") if root.get("path")]
-        expected = {root / relative for root in roots}
+    def movie_folder(self, relative: PurePosixPath) -> dict[str, Any]:
+        roots = self.request("GET", "rootfolder")
+        expected = {PurePosixPath(root["path"]) / relative.parts[0] for root in roots}
+        matches = [movie for movie in self.request("GET", "movie") if PurePosixPath(movie["path"]) in expected]
+        if len(matches) != 1:
+            raise ReplacementRefused("Radarr couldn’t identify this movie folder.")
+        return matches[0]
+
+    def find_file(self, relative: PurePosixPath, size: int, *, movie_folder_only: bool = False) -> dict[str, Any]:
+        if movie_folder_only:
+            movie = self.movie_folder(relative)
+            titles = [movie]
+            expected = {PurePosixPath(movie["path"], *relative.parts[1:])}
+        else:
+            roots = [PurePosixPath(root["path"]) for root in self.request("GET", "rootfolder") if root.get("path")]
+            expected = {root / relative for root in roots}
+            titles = self.request("GET", "series" if self.service == "sonarr" else "movie")
         tv = self.service == "sonarr"
         matches = []
-        for title in self.request("GET", "series" if tv else "movie"):
+        for title in titles:
             folder = PurePosixPath(title["path"])
             if not any(path.is_relative_to(folder) for path in expected):
                 continue
@@ -69,3 +84,19 @@ class FileService:
             command = {"name": "MoviesSearch", "movieIds": [title_id]}
         return {"address": self.address, "service": self.service, "file_id": file_id,
                 "path": file["path"], "size": size, "command": command}
+
+    def rescan_movie(self, movie_id: int) -> None:
+        command = self.request("POST", "command", {"name": "RescanMovie", "movieId": movie_id})
+        deadline = time.monotonic() + REQUEST_TIMEOUT_SECONDS
+        while True:
+            status = self.request("GET", f"command/{int(command['id'])}")["status"]
+            if status == "completed":
+                return
+            if status not in {"queued", "started"} or time.monotonic() >= deadline:
+                raise ReplacementRefused("The extra is safe in Extras. Once Radarr finishes scanning, choose Add beside again.")
+            time.sleep(0.5)
+
+    def search(self, command: dict[str, Any]) -> None:
+        response = self.request("POST", "command", command)
+        if not isinstance(response, dict) or not response.get("id"):
+            raise ReplacementRefused("The search was not confirmed.")

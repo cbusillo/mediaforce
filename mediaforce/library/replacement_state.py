@@ -24,11 +24,27 @@ def replacement_requests(connection: DBClient, ids: Collection[int] | None = Non
 
 
 def replacement_state(request: dict[str, Any] | None, fingerprint: str, missing: bool) -> str | None:
-    if not request or request["fingerprint"] != fingerprint or request["state"] == "changed":
+    if not request or request.get("purpose") == "add_beside" or request["fingerprint"] != fingerprint or request["state"] == "changed":
         return None
     if not missing and request["state"] in {"deleted", "searched"}:
-        return "returned_damaged"
+        return "returned_extra" if request.get("purpose") == "remove_extra" else "returned_damaged"
     return request["state"]
+
+
+def requested_movie_folders(connection: DBClient) -> set[str]:
+    requests = replacement_requests(connection)
+    kept = {request["kept_path"]: request["kept_fingerprint"] for request in requests.values()
+            if request.get("purpose") == "add_beside"}
+    original_ids = {item_id for item_id, request in requests.items() if request.get("purpose") == "add_beside"}
+    removed = {item_id for item_id, request in requests.items() if request.get("purpose") == "remove_extra" and request["state"] == "searched"}
+    if not kept and not removed:
+        return set()
+    rows = connection.execute(select(library_items.c.rel_path, library_item_source_sql(), library_items.c.id, library_items.c.missing_since)
+                              .where(library_items.c.rel_path.in_(kept) | library_items.c.id.in_(original_ids | removed)))
+    return {"/".join(path.split("/")[:2]) for path, fingerprint, item_id, missing in rows
+            if (missing is None and (kept.get(path) == fingerprint or
+                                     (item_id in original_ids and fingerprint == requests[item_id]["fingerprint"])))
+            or (missing is not None and item_id in removed)}
 
 
 def replaced_sources(connection: DBClient, ids: Collection[int] | None = None) -> dict[str, str]:
@@ -38,7 +54,7 @@ def replaced_sources(connection: DBClient, ids: Collection[int] | None = None) -
     rows = connection.execute(select(library_items.c.id, library_items.c.rel_path, library_item_source_sql())
                               .where(library_items.c.id.in_(requests)))
     return {path: requests[item_id]["updated_at"] for item_id, path, fingerprint in rows
-            if requests[item_id]["state"] in {"prepared", "deleted", "searched"} and requests[item_id]["fingerprint"] != fingerprint}
+            if requests[item_id].get("purpose") != "add_beside" and requests[item_id]["state"] in {"prepared", "deleted", "searched"} and requests[item_id]["fingerprint"] != fingerprint}
 
 
 def replacements_needing_attention(connection: DBClient) -> list[dict[str, str]]:
@@ -49,7 +65,7 @@ def replacements_needing_attention(connection: DBClient) -> list[dict[str, str]]
                                      library_items.c.missing_since).where(library_items.c.id.in_(requests)))
     return [{"path": path, "state": state} for item_id, path, fingerprint, missing in rows
             if (state := replacement_state(requests[item_id], fingerprint, missing is not None))
-            in {"deleted", "prepared", "returned_damaged"}]
+            in {"deleted", "prepared", "returned_damaged", "returned_extra"}]
 
 
 def record_replacement(connection: DBClient, item_id: int, request: dict[str, Any], state: str) -> None:

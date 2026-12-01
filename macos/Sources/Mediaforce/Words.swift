@@ -827,11 +827,16 @@ extension Words {
     static let noMatchingMovies = "No movies match."
     static let chooseMovie = "Choose a movie to see more about it."
 
+    static let onlyExtras = "This folder has only extras. The movie is missing."
+    static let movieRequested = "Waiting for Radarr to find the movie."
+
     static func movieState(_ code: String, _ action: String? = nil) -> String {
         switch code {
         case "view_only": "View only"
         case "finished": "Finished"
         case "cannot_start": "Can't start"
+        case "extras_only": onlyExtras
+        case "movie_requested": movieRequested
         case "needs_file_choice": "Needs a file choice"
         case "needs_motion_choice": "Needs a motion decision"
         case "needs_attention": "Needs attention"
@@ -1370,6 +1375,7 @@ extension Words {
     }
 
     static func waitingReason(_ file: ItemFacts.File) -> String {
+        if file.replacingExtra == true, file.replacement == "prepared" { return "Choose Remove and replace to finish replacing the extra." }
         if let replacement = file.replacement { return replacementProblem(replacement) }
         if file.checkingPicture { return "Checking the original for damage." }
         if let check = file.pictureCheck, check.state == "damaged" {
@@ -1406,6 +1412,7 @@ extension Words {
     static func replacementProblem(_ state: String) -> String {
         switch state {
         case "searched": "Waiting for a new copy to arrive."
+        case "returned_extra": "The extra came back. Radarr is still missing the movie."
         case "returned_damaged": "The same copy came back. \(fileAppearsBroken) Choose a different release in the service or try Replace again."
         case "prepared": "\(fileAppearsBroken) Choose Replace to finish replacing it."
         case "deleted": "The original was removed. Search again for a new copy."
@@ -1533,7 +1540,7 @@ extension Words {
 
     static func actionRefused(_ action: ItemAction) -> String {
         switch action {
-        case .replaceDamaged: "Replacement needs attention"
+        case .replaceDamaged, .addBeside: "Replacement needs attention"
         case .makeAgain: "Not made again"
         case .keepThisCopy: "Not kept"
         case .putOriginalBack: "The original was not put back"

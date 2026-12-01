@@ -49,12 +49,16 @@ struct ItemPage: View {
                 isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
                 presenting: replacement
             ) { request in
-                Button("Delete original and search", role: .destructive) {
+                Button(request.file.extraFingerprint != nil || request.file.replacingExtra == true ? "Remove extra and find movie" : "Delete original and search", role: .destructive) {
                     Task { await act(.replaceDamaged(request.confirmation), request.file) }
                 }
                 Button(Words.cancel, role: .cancel) {}
             } message: { request in
-                Text("Replacing this file deletes the original and asks for a new copy.\n\n\(request.target)")
+                if request.file.extraFingerprint != nil || request.file.replacingExtra == true {
+                    Text("Radarr will delete this extra and search for the movie.\n\n\(request.target)")
+                } else {
+                    Text("Replacing this file deletes the original and asks for a new copy.\n\n\(request.target)")
+                }
             }
             .confirmationDialog(
                 Words.motionQuestion,
@@ -98,6 +102,26 @@ struct ItemPage: View {
                                             buttons.buttonStyle(.bordered)
                                         } else {
                                             buttons.buttonStyle(.borderedProminent)
+                                        }
+                                    }
+                                }
+                                if facts.extrasOnly == true {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text(Words.onlyExtras).font(.headline)
+                                        if facts.movieRequested == true {
+                                            Text(Words.movieRequested)
+                                        } else if let file, file.extraFingerprint != nil {
+                                            Text(file.name)
+                                            if actingFiles.contains(file.id) {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                HStack {
+                                                    Button("Remove and replace…") { Task { await act(.replaceDamaged(nil), file) } }
+                                                    Button("Add beside") { Task { await act(.addBeside, file) } }
+                                                }
+                                                Text("Add beside keeps this file in the Extras folder before Radarr searches.")
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
                                     }
                                 }
@@ -162,7 +186,7 @@ struct ItemPage: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 if let file {
-                                    if file.canPlayOriginal && (file.opensPlayerAutomatically || requestedOriginal == file.id) {
+                                    if file.canPlayOriginal && ((facts.extrasOnly != true && file.opensPlayerAutomatically) || requestedOriginal == file.id) {
                                         FilePlayer(file: file, model: model) {
                                             Task { await act(.putOriginalBack, file) }
                                         }
@@ -329,7 +353,7 @@ struct ItemPage: View {
             }
             if result.ok {
                 facts = model.afterFileAnswer(action, file, in: facts)
-                if action == .keepOriginal || action == .allowLarger { await model.refresh() }
+                if action == .keepOriginal || action == .allowLarger || action == .addBeside { await model.refresh() }
             } else {
                 notice = ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message))
             }
@@ -355,7 +379,7 @@ struct ItemPage: View {
 }
 
 enum ItemAction: Equatable {
-    case replaceDamaged(String?)
+    case replaceDamaged(String?), addBeside
     case retryFile, makeAgain, keepThisCopy, putOriginalBack, allowLarger, keepOriginal, releaseHold, compressAsIs
 }
 

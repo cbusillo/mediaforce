@@ -24,6 +24,7 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import open_db
 from mediaforce.core.db_tables import encode_jobs, library_items
 from mediaforce.core.utils import content_version_fingerprint, file_fingerprint
+from mediaforce.library.candidate_selection import encode_candidate_decisions
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.library.service_keys import KeyStore
 from mediaforce.web.runtime.app_item import item_payload
@@ -36,22 +37,26 @@ from mediaforce.library.replacement_state import replacements_needing_attention
 from test_app_item import NOW, SEASON, _episode, config  # noqa: F401
 import test_scanner_runtime
 from mediaforce.library.scanner import scan_library
+from test_app_window import _item
 from test_app_settings_computers import _endpoint
 from test_app_settings_library import _json_request, library_app  # noqa: F401
 
 
 @contextmanager
-def file_server(service: str, path: Path, *, record_missing: bool = False, removal_delay: float = 0) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+def file_server(service: str, path: Path, *, record_missing: bool = False, removal_delay: float = 0,
+                folder: str = "/media/Show/Season 1", fail_first_search: bool = True, changed_record: bool = False, tracked: bool = True) -> Iterator[tuple[str, list[dict[str, Any]]]]:
     tv = service == "sonarr"
     resource = "episodefile" if tv else "moviefile"
-    file = {"id": 41, "size": path.stat().st_size, "path": f"/media/Show/Season 1/{path.name}"}
+    file = {"id": 41, "size": path.stat().st_size, "path": f"{folder}/{path.name}"}
     answers = {
         "rootfolder": [{"path": "/media"}],
         ("series" if tv else "movie"): [{"id": 35, "path": "/media/Show"}],
         f"{resource}?{'seriesId' if tv else 'movieId'}=35": [file],
         "episode?episodeFileId=41": [{"id": episode, "episodeFileId": 41, "seriesId": 35} for episode in (10, 11)],
-        f"{resource}/41": file,
+        f"{resource}/41": {**file, "path": "/media/Show/Different.mkv"} if changed_record else file,
     }
+    if not tracked:
+        answers["moviefile?movieId=35"] = []
     if record_missing:
         del answers[f"{resource}/41"]
     searches: list[dict[str, Any]] = []
@@ -73,8 +78,12 @@ def file_server(service: str, path: Path, *, record_missing: bool = False, remov
             Timer(removal_delay, path.unlink).start()
             del answers[resource_path]
         elif env["REQUEST_METHOD"] == "POST" and resource_path == "command":
-            searches.append(json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"]))))
-            status = HTTPStatus.SERVICE_UNAVAILABLE if len(searches) == 1 else HTTPStatus.CREATED
+            command = json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"])))
+            searches.append(command)
+            if command["name"] == "RescanMovie" and not path.exists():
+                answers["moviefile?movieId=35"] = []
+                answers["command/93"] = {"status": "completed"}
+            status = HTTPStatus.SERVICE_UNAVAILABLE if fail_first_search and len(searches) == 1 else HTTPStatus.CREATED
             data = {"id": 93}
         else:
             status = HTTPStatus.NOT_FOUND
@@ -91,15 +100,19 @@ def file_server(service: str, path: Path, *, record_missing: bool = False, remov
             thread.join()
 
 
-@pytest.mark.parametrize("service", ["sonarr", "radarr"])
-def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
-        config: MediaforceConfig, tmp_path: Path, key_store: KeyStore, service: str,
-) -> None:
+def _use_compression_defaults(config: MediaforceConfig) -> None:
     with (Path(__file__).parent / "fixtures" / "defaults.toml").open("rb") as fixture:
         defaults = tomllib.load(fixture)
     for section in ("video", "audio", "subtitle", "planning"):
         config.raw[section] = defaults[section]
     config.raw["media"]["output_container"] = defaults["media"]["output_container"]
+
+
+@pytest.mark.parametrize("service", ["sonarr", "radarr"])
+def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
+        config: MediaforceConfig, tmp_path: Path, key_store: KeyStore, service: str,
+) -> None:
+    _use_compression_defaults(config)
     config.raw["media"]["libraries"][0]["type"] = "tv" if service == "sonarr" else "movie"
     config.raw["media"]["libraries"][0]["availability"] = "production"
     rel = f"{SEASON}/Show.S01E01.mkv"
@@ -185,6 +198,73 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
     assert fresh["replace_fingerprint"] is None and fresh["replacement"] is None and fresh["picture_check"] is None
 
 
+@pytest.mark.parametrize("purpose", ["add_beside", "retry_untracked", "remove_extra", "different_service_file"])
+def test_extras_only_choices_find_the_movie_and_keep_its_normal_compression_settings(
+        config: MediaforceConfig, tmp_path: Path, key_store: KeyStore, purpose: str,
+) -> None:
+    _use_compression_defaults(config)
+    config.raw["media"]["libraries"][0].update(type="movie", availability="production")
+    title = "tv/Show"
+    rel = f"{title}/Show BONUS Concert.mkv"
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"concert")
+    fingerprint = content_version_fingerprint(path, path.stat())
+    with open_db(config.paths.db_path) as connection:
+        item_id = _item(connection, rel, size=path.stat().st_size)
+        connection.execute(update(library_items).values(source_path=str(path), content_version_fingerprint=fingerprint,
+                                                       fingerprint=file_fingerprint(path, path.stat(), None)))
+    key_store.write("radarr", "fixture")
+
+    def choose(confirmation: str | None = None) -> dict[str, Any]:
+        return replace_original(config, rel, item_id, fingerprint, key_store, confirmation=confirmation,
+                                purpose={"different_service_file": "remove_extra", "retry_untracked": "add_beside"}.get(purpose, purpose))
+
+    film = path.with_name("Show.mkv")
+    kept = path.parent / "Extras" / path.name
+    if purpose == "different_service_file":
+        with file_server("radarr", path, folder="/media/Show", changed_record=True) as (address, commands):
+            config.raw["metadata"] = {"radarr": {"base_url": address}}
+            assert not choose(choose()["confirmation"])["ok"] and path.is_file() and commands == []
+        return
+    retry = purpose == "retry_untracked"
+    with file_server("radarr", path, folder="/media/Show", fail_first_search=retry, tracked=not retry) as (address, commands):
+        config.raw["metadata"] = {"radarr": {"base_url": address}}
+        page = item_payload(config, title, sound=lambda _: None)
+        assert page and page["extras_only"] and page["files"][0]["extra_fingerprint"] == fingerprint
+        if purpose == "remove_extra":
+            offer = choose()
+            token = offer["confirmation"]
+            assert path.name in offer["target"] and address in offer["target"] and path.is_file() and commands == []
+            assert not choose("wrong")["ok"]
+            film.write_bytes(b"movie already here")
+            assert not choose(token)["ok"] and path.is_file() and commands == []
+            film.unlink()
+            assert choose(token)["ok"]
+            assert not path.exists() and not kept.exists()
+        else:
+            if retry:
+                assert not choose()["ok"] and kept.read_bytes() == b"concert"
+            assert choose()["ok"] and kept.read_bytes() == b"concert"
+            assert choose()["ok"]
+            assert commands[:-1] == ([commands[-1]] if retry else [{"name": "RescanMovie", "movieId": 35}])
+            requested = item_payload(config, title, sound=lambda _: None)
+            assert requested and requested["movie_requested"]
+        assert commands[-1] == {"name": "MoviesSearch", "movieIds": [35]}
+
+    film.write_bytes(b"movie arrived")
+    probe = test_scanner_runtime.ScannerRuntimeTests._successful_probe_summary()
+    with open_db(config.paths.db_path) as connection, patch("mediaforce.library.scanner.probe_media", return_value=probe):
+        scan_library(connection, config, work_window_check=lambda: None)
+        included = {decision.row["rel_path"] for decision in encode_candidate_decisions(connection, config, prefixes=[title])
+                    if decision.production_included}
+    assert included == {f"{title}/Show.mkv"}
+    page = item_payload(config, title, sound=lambda _: None)
+    assert page and not page["extras_only"] and not any(f["extra_fingerprint"] for f in page["files"])
+    assert {f["name"] for f in page["files"]} == ({film.name, kept.name} if purpose != "remove_extra" else {film.name})
+    assert "confirmation" not in choose() and film.read_bytes() == b"movie arrived"
+
+
 def test_keep_after_an_unsuccessful_size_search_settles_only_the_named_episode(config: MediaforceConfig, tmp_path: Path) -> None:
     with open_db(config.paths.db_path) as connection:
         ids = [_episode(connection, tmp_path, n, size=80) for n in (1, 2)]
@@ -215,11 +295,13 @@ def test_keep_after_an_unsuccessful_size_search_settles_only_the_named_episode(c
 
 def test_replacement_needs_local_confirmation_before_contacting_the_service(library_app: tuple[FastAPI, Path]) -> None:
     app, _ = library_app
+    beside = _endpoint(app, "/api/folders/{prefix:path}/add-movie-beside/{item_id}", "POST")
     route = _endpoint(app, "/api/folders/{prefix:path}/replace-damaged/{item_id}", "POST")
     with patch("mediaforce.web.routes.folders.replace_original") as action:
         assert asyncio.run(route("tv/Show", 1, _json_request({"confirmed": False}))).status_code == 400
         request = _json_request({"confirmed": True}, {"host": "elsewhere.example"})
         assert asyncio.run(route("tv/Show", 1, request)).status_code == 403
+        assert asyncio.run(beside("tv/Show", 1, _json_request({}, {"host": "elsewhere.example"}))).status_code == 403
         action.assert_not_called()
 
 

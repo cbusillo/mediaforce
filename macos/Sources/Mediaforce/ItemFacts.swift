@@ -16,6 +16,8 @@ struct ItemFacts: Decodable, Sendable {
     let stillAiring: StillAiring?
     let movieQueue: MovieQueue?
     var seasonRedo: SeasonRedo?
+    var extrasOnly: Bool?
+    var movieRequested: Bool?
 
     struct SeasonRedo: Decodable, Sendable {
         let state: String
@@ -54,6 +56,8 @@ struct ItemFacts: Decodable, Sendable {
         var sizeQuestion: SizeQuestion?
         let bytes: Int64
         let originalBytes: Int64?
+        var extraFingerprint: String?
+        var replacingExtra: Bool?
         var replaceFingerprint: String?
         var replacement: String?
         var pictureCheck: PictureCheck?
@@ -66,7 +70,7 @@ struct ItemFacts: Decodable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case libraryItemId, relPath, name, displayName, season, episode, stage, validation, waitReason, additionalWaitReasons, keptReason, heldReason
-            case needsFileDecision, canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement, pictureCheck
+            case needsFileDecision, canCompressAsIs, percentComplete, sizeQuestion, bytes, originalBytes, originalBackup, redoWait, heldCopy, replaceFingerprint, replacement, pictureCheck, extraFingerprint, replacingExtra
         }
 
         /// What the player shows: a held copy against the file as it is, a compressed file against its backup, or the
@@ -250,11 +254,14 @@ extension MediaforceClient {
     /// One file's answer, from its season's page or from Needs you.
     func answer(_ action: ItemAction, in prefix: String, for file: ItemFacts.File) async throws -> ItemActionResult {
         switch action {
+        case .addBeside:
+            try await folderAction(file.relPath, "add-movie-beside/\(file.id)", body: ["fingerprint": file.extraFingerprint ?? ""])
         case .replaceDamaged(let confirmation):
             try await folderAction(file.relPath, "replace-damaged/\(file.id)",
                                    body: ["confirmed": confirmation != nil, "preview": confirmation == nil,
                                           "search_only": ["deleted", "searched"].contains(file.replacement),
-                                          "confirmation": confirmation ?? "", "fingerprint": file.replaceFingerprint ?? ""])
+                                          "remove_extra": file.extraFingerprint != nil || file.replacingExtra == true,
+                                          "confirmation": confirmation ?? "", "fingerprint": file.extraFingerprint ?? file.replaceFingerprint ?? ""])
         case .compressAsIs: try await compressAsIs(prefix, [file.id], reconsiderKept: true)
         case .makeAgain: try await makeAgain(prefix, file.libraryItemId)
         case .keepThisCopy: try await keepThisCopy(prefix, file.libraryItemId)
