@@ -32,16 +32,22 @@ ScopeGroup = tuple[str, str, str, str]
 EPISODE_NUMBER = re.compile(r"s(\d+)e(\d+)", re.IGNORECASE)
 
 
+def _folder_title(name: str, domain: str) -> str:
+    if domain == "other":
+        return readable_media_stem(name, vr=True) or "Untitled folder"
+    return name
+
+
 def media_file_name(rel_path: str, media_type: str) -> str:
     path = PurePosixPath(rel_path)
-    stem = readable_media_stem(path.stem)
+    stem = readable_media_stem(path.stem, vr=media_type == "other")
     if media_type == "tv":
         if episode := EPISODE_NUMBER.search(path.stem):
             show = path.parts[1] if len(path.parts) > 2 else readable_media_stem(path.stem[:episode.start()])
             return f"{show}, Season {int(episode[1])}, Episode {int(episode[2])}".lstrip(", ")
         if len(path.parts) >= 3:
             return ", ".join(part for part in (*path.parts[1:-1], stem) if part)
-    fallback = path.parent.name if len(path.parts) > 2 else "Untitled video"
+    fallback = _folder_title(path.parent.name, media_type) if len(path.parts) > 2 else "Untitled video"
     if media_type != "movie" or len(path.parts) < 2:
         return stem or fallback
     movie = classify_movie_path(rel_path, root=path.parts[0])
@@ -57,14 +63,15 @@ def distinct_media_names(paths: Iterable[str], media_type: str) -> dict[str, str
         if len(members) == 1:
             names[members[0]] = name
             continue
-        versions = {}
-        for path in members:
-            match = re.search(r"(?i)(?<![a-z0-9])(720p|1080[pi]|2160p|4k)(?![a-z0-9])", PurePosixPath(path).stem)
-            if match:
-                versions[path] = "4K" if match[1].lower() in {"2160p", "4k"} else match[1].lower()
-        if len(set(versions.values())) == len(members):
-            names.update({path: f"{name}, {version} copy" for path, version in versions.items()})
-            continue
+        if media_type != "other":
+            versions = {}
+            for path in members:
+                match = re.search(r"(?i)(?<![a-z0-9])(720p|1080[pi]|2160p|4k)(?![a-z0-9])", PurePosixPath(path).stem)
+                if match:
+                    versions[path] = "4K" if match[1].lower() in {"2160p", "4k"} else match[1].lower()
+            if len(set(versions.values())) == len(members):
+                names.update({path: f"{name}, {version} copy" for path, version in versions.items()})
+                continue
         for index, path in enumerate(sorted(members), 1):
             names[path] = f"{name}, file {index}"
     return names
@@ -220,7 +227,7 @@ def media_scope_from_prefix(
         kind = "movie_file" if domain == "movie" and len(parts) == 2 else "media_file"
         if len(parts) > 1:
             parent_prefix = "/".join(parts[:-1])
-            parent_title = parts[-2].title() if len(parts) == 2 else parts[-2]
+            parent_title = parts[-2].title() if len(parts) == 2 else _folder_title(parts[-2], domain)
     elif domain == "tv" and len(parts) == 3:
         title = f"{parts[1]} · {parts[2]}"
         subtitle = parts[1]
@@ -244,12 +251,12 @@ def media_scope_from_prefix(
         parent_prefix = root
         parent_title = root_title
     elif len(parts) >= 2:
-        title = parts[-1]
+        title = _folder_title(parts[-1], domain)
         subtitle = root_title
         scope_label = "Title" if domain == "movie" and len(parts) == 2 else "Folder"
         kind = "movie_title" if domain == "movie" and len(parts) == 2 else "media_folder"
         parent_prefix = "/".join(parts[:-1])
-        parent_title = parts[-2].title() if len(parts) == 2 else parts[-2]
+        parent_title = parts[-2].title() if len(parts) == 2 else _folder_title(parts[-2], domain)
 
     return MediaScope(
         prefix=normalized,

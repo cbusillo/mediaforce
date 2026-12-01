@@ -1093,26 +1093,37 @@ def test_next_poll_collects_a_read_that_finished_after_the_request_timed_out() -
 
 def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: MediaforceConfig) -> None:
     _enable_library_types(window_config)
-    season = "tv/Star Trek (1966)/Season 2"
-    episode = f"{season}/Remastered.S02E24.The.Ultimate.Computer.1080p.BDRip.mkv"
-    movie = "movies/The Martian (2015)"
-    film = f"{movie}/The.Martian.2015.Extended.Cut.PROPER.UHD.BluRay.mkv"
-    extra = f"{movie}/The.Martian.2015.Extras.1080p.BluRay.Remux.mkv"
-    scenes = f"{movie}/The.Martian.Deleted.Scenes.1080p.mkv"
-    theatrical = [f"{movie}/The.Martian.2015.{resolution}.mkv" for resolution in ("1080p", "2160p")]
-    other = "other/Coastal_Trip_S01E02_4096p_8K_LR_180.mp4"
+    season = "tv/Lantern Watch (2021)/Season 2"
+    episode = f"{season}/Remastered.S02E24.The.Night.Bell.1080p.BDRip.mkv"
+    movie = "movies/Copper Moon (2015)"
+    film = f"{movie}/Copper.Moon.2015.Extended.Cut.PROPER.UHD.BluRay.mkv"
+    extra = f"{movie}/Copper.Moon.2015.Extras.1080p.BluRay.Remux.mkv"
+    scenes = f"{movie}/Copper.Moon.Deleted.Scenes.1080p.mkv"
+    theatrical = [f"{movie}/Copper.Moon.2015.{resolution}.mkv" for resolution in ("1080p", "2160p")]
+    other = "other/Sample_Trip_S01E02-3d-7680x3840-60fps-oculusrift_uhq.mp4"
+    collection = "other/Oculus Field Notes 5K"
+    clips = {
+        f"{collection}/Morning Walk - 4096x2048_2160p.mp4": "Morning Walk",
+        f"{collection}/Morning Walk - 5400x2700_1080p.mp4": "Morning Walk",
+        f"{collection}/Harbor_7k_180_LR.mp4": "Harbor",
+        f"{collection}/Courtyard 5K 3D.mp4": "Courtyard",
+        f"{collection}/Old Pier Oculus.mp4": "Old Pier",
+        f"{collection}/Oculus Trail 60fps.mp4": "Oculus Trail",
+    }
     with open_db(window_config.paths.db_path) as db:
         for path in (episode, film, other, *theatrical):
             item_id = _replaced(db, path, saved=600, at=NOW)
             _event(db, item_id, "promotion_completed", NOW)
         _item(db, extra)
         _item(db, scenes)
+        for path in clips:
+            _item(db, path)
 
     app = create_app(window_config.paths.config_path)
     item = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")
-    names = {episode: "Star Trek (1966), Season 2, Episode 24", film: f"The Martian (2015), {infer_edition_label('Extended Cut')}",
-             extra: "The Martian (2015), Extras", other: "Coastal Trip S01E02", scenes: "The Martian (2015), Deleted scenes",
-             theatrical[0]: "The Martian (2015), 1080p copy", theatrical[1]: "The Martian (2015), 4K copy"}
+    names = {episode: "Lantern Watch (2021), Season 2, Episode 24", film: f"Copper Moon (2015), {infer_edition_label('Extended Cut')}",
+             extra: "Copper Moon (2015), Extras", other: "Sample Trip S01E02", scenes: "Copper Moon (2015), Deleted scenes",
+             theatrical[0]: "Copper Moon (2015), 1080p copy", theatrical[1]: "Copper Moon (2015), 4K copy"}
     for prefix in (season, movie, extra, other, *theatrical):
         detail = json.loads(item(prefix).body)
         for file in detail["files"]:
@@ -1135,8 +1146,17 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
         assert finished[path] == names[path]
     decision = next(row for row in window["work"]["titles_needing_you"] if row["prefix"] == movie)
     assert decision["file_choice_names"] == {extra: names[extra], scenes: names[scenes]}
-    [row] = json.loads(_get_response(app, "/api/app/other").body)["items"]
-    assert (row["prefix"], row["title"]) == (other, names[other])
+    rows = json.loads(_get_response(app, "/api/app/other").body)["items"]
+    assert {row["prefix"]: row["title"] for row in rows} == {other: names[other], collection: "Oculus Field Notes"}
+    files = json.loads(item(collection).body)["files"]
+    assert {file["rel_path"]: file["name"] for file in files} == {path: Path(path).name for path in clips}
+    assert len({file["display_name"] for file in files}) == len(clips)
+    for file in files:
+        expected = clips[file["rel_path"]]
+        if expected == "Morning Walk":
+            assert file["display_name"].startswith(f"{expected}, file ")
+        else:
+            assert file["display_name"] == expected
 
     missing = theatrical[0]
     with open_db(window_config.paths.db_path) as db:

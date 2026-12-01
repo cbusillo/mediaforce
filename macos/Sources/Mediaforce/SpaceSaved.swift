@@ -253,6 +253,7 @@ struct BackupShowTiles: View {
                 Button { choose(show.prefix) } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         poster(show)
+                            .accessibilityHidden(true)
                             .frame(width: 120, height: 180)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .overlay {

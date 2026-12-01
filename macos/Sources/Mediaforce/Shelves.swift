@@ -35,7 +35,7 @@ struct PosterView: View {
     let show: String
     let image: NSImage?
     let headline: String
-    let detail: String
+    let detail: String?
     var width: CGFloat = 84
 
     var body: some View {
@@ -64,11 +64,13 @@ struct PosterView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .monospacedDigit()
                     .minimumScaleFactor(0.75)
-                Text(detail)
-                    .font(.system(size: 10))
-                    .opacity(0.82)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .opacity(0.82)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .lineLimit(1)
             .foregroundStyle(.white)
@@ -108,7 +110,7 @@ struct FinishedShelf: View {
                                 show: item.show,
                                 image: posters.image(for: item.showPrefix),
                                 headline: Words.finishedSaved(item),
-                                detail: item.season.map { "Season \($0)" } ?? item.show
+                                detail: item.season.map { "Season \($0)" }
                             )
                             Text(item.show)
                                 .font(.caption.weight(.semibold)).lineLimit(1)
@@ -120,6 +122,8 @@ struct FinishedShelf: View {
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
+                    .accessibilityLabel([Words.season(item.show, item.season), Words.finishedSaved(item), Words.day(item.finishedAt)]
+                        .filter { !$0.isEmpty }.joined(separator: ", "))
                     .help(Words.finishedSummary(item))
                 }
             }
@@ -149,6 +153,7 @@ struct SampleShelf: View {
                             }
                             .buttonStyle(.plain)
                             .pointerStyle(.link)
+                            .accessibilityLabel("\(Words.season(sample.show, sample.season)), \(Words.sampleState(sample))")
                             .help([Words.season(sample.show, sample.season), Words.sampleFailure(sample.failure)].compactMap { $0 }.joined(separator: ": "))
                             if let action = Words.sampleAction(sample.action) {
                                 let open = { openSample(sample.prefix) }

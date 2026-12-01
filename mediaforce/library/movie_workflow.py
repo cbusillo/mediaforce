@@ -66,11 +66,24 @@ _RELEASE_TAG = re.compile(
 )
 
 
-def readable_media_stem(stem: str) -> str:
+_VR_TAG = re.compile(
+    r"(?<!\w)(?:\d{3,5}[x×]\d{3,5}|\d{2,3}fps|[2-9]k|3d|oculus(?:[ -]?rift)?|uhq|"
+    r"(?:180|360)[ -](?:lr|sbs|tb)|(?:lr|sbs|tb)[ -](?:180|360))(?!\w)", re.IGNORECASE,
+)
+
+
+def readable_media_stem(stem: str, *, vr: bool = False) -> str:
     words = stem.replace(".", " ").replace("_", " ")
     title, *technical = _RELEASE_TAG.split(words, maxsplit=1)
     if technical:
         title = re.sub(r"\bPROPER[ ._-]*$", "", title, flags=re.IGNORECASE)
+    if vr:
+        end = len(title)
+        for tag in reversed(list(_VR_TAG.finditer(title))):
+            if title[tag.end():end].strip(" -()[]") or not tag.start():
+                break
+            end = tag.start()
+        title = title[:end]
     return " ".join(title.split()).rstrip(" -([")
 
 
