@@ -109,8 +109,8 @@ def prepare_changed_search(
     transform = object_dict(previous.get("cadence_decision")).get("transform")
     if transform and cadence.get("transform") and transform != cadence["transform"]:
         return fields
-    evidence_job = job["job_id"]
-    previous_job = previous.get("size_search_evidence_job")
+    evidence_job = str(job["job_id"])
+    previous_job = str(previous.get("size_search_evidence_job") or "")
     events = connection.execute(select(item_events.c.details_json, item_events.c.created_at).where(
         item_events.c.library_item_id == file.library_item_id, item_events.c.event_type == "encoding_needs_review",
     ).order_by(item_events.c.id.desc()))
