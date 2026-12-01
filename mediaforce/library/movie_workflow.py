@@ -60,18 +60,42 @@ _EDITION_PATTERNS = (
 _TITLE_YEAR_SUFFIX = re.compile(r"\s*[([{](?:18|19|20)\d{2}[)\]}]\s*$")
 
 
-_RELEASE_TAG = re.compile(
-    r"(?<!\w)(?:\d{3,4}[pi]|[468]k|uhd|blu[- ]?ray|bdrip|web[- ]?(?:rip|dl)|remux|(?:lr|sbs|tb)[ -](?:180|360)|"
-    r"[hx] ?26[45]|hevc|avc|av1|truehd|e?ac3|dts|aac\d{0,2}|ddp?\d{1,2}|\d{1,2}bit)(?![a-z0-9])", re.IGNORECASE,
-)
+def _tag_pattern(*alternatives: str) -> re.Pattern[str]:
+    tags = "|".join(alternatives)
+    return re.compile(r"(?<![^\W_])(?P<tag>" + tags + r")(?![^\W_])", re.IGNORECASE)
 
 
-def readable_media_stem(stem: str) -> str:
+_STEREO_PROJECTION = r"(?:lr|sbs|tb)[ ._-](?:180|360)|(?:180|360)[ ._-](?:lr|sbs|tb)"
+_ENCODE_TAG = (r"\d{3,4}[pi]|uhd|blu[- ]?ray|bdrip|web[- ]?(?:rip|dl)|remux|"
+               r"[hx] ?26[45]|hevc|avc|av1|truehd|e?ac3|dts|aac\d{0,2}|ddp?\d{1,2}|\d{1,2}bit")
+_RELEASE_TAG = _tag_pattern(_ENCODE_TAG, r"[468]k", _STEREO_PROJECTION)
+_ENCODE_MARKER = _tag_pattern(_ENCODE_TAG)
+_VR_TAG = _tag_pattern(_ENCODE_TAG, _STEREO_PROJECTION, r"\d{3,5}[x×]\d{3,5}|\d{2,3}(?:\.\d{1,3})?fps|[2-9]k|3d|oculus(?:[ ._-]?rift)?|uhq")
+
+
+def without_vr_suffix(name: str) -> str:
+    start = len(name)
+    has_format = False
+    for tag in reversed(list(_VR_TAG.finditer(name))):
+        if name[tag.end():start].strip(" ._-()[]"):
+            break
+        word = tag["tag"].casefold()
+        if tag.start() == 0 and word in {"oculus", "3d"}:
+            break
+        start = tag.start()
+        has_format = has_format or word != "3d"
+    return name[:start].rstrip(" ._-([") if has_format else name
+
+
+def readable_media_stem(stem: str, *, vr: bool = False) -> str:
     words = stem.replace(".", " ").replace("_", " ")
-    title, *technical = _RELEASE_TAG.split(words, maxsplit=1)
-    if technical:
-        title = re.sub(r"\bPROPER[ ._-]*$", "", title, flags=re.IGNORECASE)
-    return " ".join(title.split()).rstrip(" -([")
+    release = _ENCODE_MARKER if vr else _RELEASE_TAG
+    if technical := release.search(words):
+        stem = re.sub(r"(?<![^\W_])PROPER[ ._-]*$", "", stem[:technical.start()], flags=re.IGNORECASE)
+    if vr:
+        stem = without_vr_suffix(stem)
+    return " ".join(stem.replace(".", " ").replace("_", " ").split()).rstrip(" -([")
+
 
 
 @dataclass(frozen=True, slots=True)

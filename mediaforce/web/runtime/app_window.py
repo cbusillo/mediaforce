@@ -28,7 +28,7 @@ from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import original_check_wait_reasons, paused_check_folders
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import (
-    MediaScopeConflict, catalog_file_names, media_scope_from_prefix, resolve_media_scopes,
+    CatalogName, MediaScopeConflict, catalog_media_names, media_scope_from_prefix, resolve_media_scopes,
 )
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
 from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, build_folder_workflow_states_for_scopes, unfinished_file_states
@@ -138,7 +138,7 @@ def app_window_payload(
     cards = [card for card in season_cards if card.get("prefix")]
     kinds = list(kinds)
     unfinished = [item for item in items if item.kind != "tv" and not item.promoted]
-    file_name = catalog_file_names(connection, library_types)
+    file_name = catalog_media_names(connection, library_types)
     replacements = replacements_needing_attention(connection)
     for replacement in replacements:
         path = replacement["path"]
@@ -232,7 +232,7 @@ def _present_items(
     if media_roots is not None:
         query = query.where(library_items.c.media_root.in_(media_roots))
     rows = connection.execute(query).mappings()
-    file_name = catalog_file_names(connection, library_types)
+    file_name = catalog_media_names(connection, library_types)
     return [
         _Item(
             file_name=file_name,
@@ -433,13 +433,13 @@ def catalog_title_cards(
 ) -> list[dict[str, Any]]:
     workflows = [(title["prefix"], title_workflow(title, title.get("workflow_state") or {}), None) for title in titles]
     states = card_page_states(connection, config, workflows, sources)
-    file_name = catalog_file_names(connection, config.library_type_map)
+    file_name = catalog_media_names(connection, config.library_type_map)
     cards = []
     for title in titles:
         state = states[title["prefix"]]
         card: dict[str, Any] = {**title, "page_state": state}
-        if title.get("scope_mode") in {"exact_file", "single_file"}:
-            card["title"] = file_name(title["prefix"])
+        if title.get("scope_mode") in {"exact_file", "single_file", "folder"}:
+            card["title"] = file_name(title["prefix"], folder=title["scope_mode"] == "folder")
         if state["key"] == "needs_file_choice":
             card["file_choice_names"] = {member["prefix"]: file_name(member["prefix"]) for member in title.get("members", [])
                                          if member["role"] in {"extra", "uncertain"} and (member.get("workflow_state") or {}).get("state") == "held"}
@@ -810,9 +810,9 @@ def library_file_sample_cards(
         return []
     workflows = build_folder_workflow_states_for_scopes(connection, scopes)
     states = card_page_states(connection, config, [(scope.prefix, workflows[scope.prefix].to_payload(), None) for scope in scopes], sources)
-    file_name = catalog_file_names(connection, types)
+    file_name = catalog_media_names(connection, types)
     return [
-        {**file_identity(scope.prefix, file_name(scope.prefix) if scope.match == "exact_item" else scope.title, scope.domain),
+        {**file_identity(scope.prefix, scope.display_title(file_name), scope.domain),
          "page_state": states[scope.prefix]}
         for scope in scopes
     ]
@@ -841,13 +841,13 @@ def _samples(cards: list[Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return {"waiting_on_you": waiting, "approved_not_started": approved}
 
 
-def _work_identity(prefix: str, library_types: Mapping[str, str], files: Mapping[str, _Item]) -> dict[str, Any]:
+def _work_identity(prefix: str, library_types: Mapping[str, str], files: Mapping[str, _Item], name: CatalogName) -> dict[str, Any]:
     if library_types.get(prefix.partition("/")[0]) == "tv":
         return season_identity(prefix)
     if item := files.get(prefix):
         return file_identity(prefix, item.file_name(prefix), item.kind)
     scope = media_scope_from_prefix(prefix, match="descendants", library_types=library_types)
-    return file_identity(prefix, scope.title, scope.domain)
+    return file_identity(prefix, scope.display_title(name), scope.domain)
 
 
 def _work(
@@ -857,6 +857,7 @@ def _work(
         computers: list[dict[str, Any]],
         library_types: Mapping[str, str], files: Mapping[str, _Item],
 ) -> dict[str, Any]:
+    name = catalog_media_names(connection, library_types)
     paused = bool(load_queue_state(connection).get("is_paused")) or background_work_is_paused(connection)
     waiting_count = count_pending_encode_work(connection)
     running_count = sum(running_encode_counts_by_host(connection).values())
@@ -876,10 +877,10 @@ def _work(
     return {
         "state": state,
         "paused_by_owner": paused,
-        "paused_check_seasons": [_work_identity(folder, library_types, files) for folder in paused_check_folders(connection)],
+        "paused_check_seasons": [_work_identity(folder, library_types, files, name) for folder in paused_check_folders(connection)],
         "stop_reasons": stop_reasons,
         "running_count": running_count,
-        "running_seasons": _running_seasons(connection, library_types, files),
+        "running_seasons": _running_seasons(connection, library_types, files, name),
         "waiting_count": waiting_count,
         "original_check_wait_reasons": original_check_wait_reasons(connection),
         "storage": [
@@ -889,7 +890,7 @@ def _work(
     }
 
 
-def _running_seasons(connection: DBClient, library_types: Mapping[str, str], files: Mapping[str, _Item]) -> list[dict[str, Any]]:
+def _running_seasons(connection: DBClient, library_types: Mapping[str, str], files: Mapping[str, _Item], name: CatalogName) -> list[dict[str, Any]]:
     """The seasons or titles being compressed now, oldest job first, each named once."""
     prefixes = connection.execute(
         select(encode_jobs.c.prefix)
@@ -897,7 +898,7 @@ def _running_seasons(connection: DBClient, library_types: Mapping[str, str], fil
         .where(encode_jobs.c.job_kind.in_(RUNNABLE_ENCODE_JOB_KINDS))
         .order_by(encode_jobs.c.created_at.asc())
     ).scalars().all()
-    return [_work_identity(prefix, library_types, files) for prefix in dict.fromkeys(str(prefix) for prefix in prefixes)]
+    return [_work_identity(prefix, library_types, files, name) for prefix in dict.fromkeys(str(prefix) for prefix in prefixes)]
 
 
 def _computers_whose_window_fits_no_waiting_file(

@@ -1,8 +1,55 @@
-import Foundation
+import SwiftUI
 import XCTest
 @testable import Mediaforce
 
 final class LibraryTests: XCTestCase {
+    @MainActor
+    func testPosterButtonsAnnounceEachTitleOnceWithItsDetails() async throws {
+        let loads = RenderLoads()
+        let (client, session) = Self.client(renderLoads: loads)
+        defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
+        PartialLibraryServer.mode = .complete
+        let rows = try await MediaRow.load(client).rows
+        let posters = PosterStore(client: client)
+        let finished = rows.map { row in
+            MainWindowFacts.FinishedSeason(prefix: row.id, showPrefix: row.id, show: row.name, season: row.kind == .tv ? 2 : nil,
+                                           episodeCount: 1, keptOriginalCount: 0, bytesSaved: 2_000_000_000,
+                                           finishedAt: "2026-11-30T12:00:00Z", mediaType: row.kind == .movies ? "movie" : row.kind.rawValue)
+        }
+        let shelves = MediaShelves(rows: rows, posters: posters, open: { _ in }, showOnly: { _ in })
+        let host = NSHostingView(rootView: VStack {
+            FinishedShelf(items: finished, posters: posters) { _ in }
+            HStack { ForEach(rows, content: shelves.posterButton) }
+        }.environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 1000),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.displayIfNeeded()
+        host.layoutSubtreeIfNeeded()
+
+        func buttonLabels(_ element: AnyObject) -> [String] {
+            if element.accessibilityRole?() == .button {
+                return [element.accessibilityLabel?() ?? element.accessibilityTitle?() ?? ""]
+            }
+            let children = element.accessibilityChildren?() ?? []
+            return children.flatMap { buttonLabels($0 as AnyObject) }
+        }
+        let labels = buttonLabels(host)
+        try await loads.wait(for: Set(rows.map { "/api/app/posters/" + $0.id }))
+        XCTAssertEqual(Set(rows.map(\.kind)), [.tv, .movies, .other])
+        for (row, item) in zip(rows, finished) {
+            let cards = labels.filter { $0.hasPrefix(row.name + ", ") }
+            XCTAssertEqual(cards.count, 2, "\(row.name): \(labels)")
+            for label in cards {
+                XCTAssertEqual(label.components(separatedBy: row.name).count, 2, label)
+            }
+            let size = row.savedBytes > 0 ? row.savedBytes : row.bytes
+            XCTAssertTrue(cards.contains { $0.contains(Words.size(size)) })
+            XCTAssertTrue(cards.contains { $0.contains(Words.season(row.name, item.season)) &&
+                $0.contains(Words.finishedSaved(item)) && $0.contains(Words.day(item.finishedAt)) })
+        }
+    }
+
     @MainActor
     func testUnmeasuredRowsKeepTheirTitlesKindsAndStates() async throws {
         let (client, session) = Self.client()
@@ -139,11 +186,11 @@ final class LibraryTests: XCTestCase {
     }
 
     @MainActor
-    private static func client() -> (MediaforceClient, URLSession) {
+    private static func client(renderLoads: RenderLoads? = nil) -> (MediaforceClient, URLSession) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PartialLibraryServer.self]
         let session = URLSession(configuration: config)
-        return (MediaforceClient(baseURL: URL(string: "http://mediaforce.invalid")!, session: session), session)
+        return (MediaforceClient(baseURL: URL(string: "http://mediaforce.invalid")!, session: session, renderLoads: renderLoads), session)
     }
 
     @MainActor

@@ -331,8 +331,7 @@ struct MediaPoster: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: width > 60 ? 6 : 3, style: .continuous))
-        // A small poster sits beside its name, which already says it.
-        .accessibilityHidden(width <= 60)
+        .accessibilityHidden(true)
     }
 }
 
@@ -406,23 +405,25 @@ struct MediaShelves: View {
                         .help(Words.showOnly(group))
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: 14) {
-                                ForEach(members) { row in
-                                    Button { open(row.id) } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            MediaPoster(row: row, posters: posters, width: 96)
-                                            Text(row.name).font(.callout).lineLimit(1)
-                                            Text(row.savedBytes > 0 ? "Saves about \(Words.size(row.savedBytes))" : Words.size(row.bytes))
-                                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                                        }
-                                        .frame(width: 96)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                                ForEach(members, content: posterButton)
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    func posterButton(_ row: MediaRow) -> some View {
+        Button { open(row.id) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                MediaPoster(row: row, posters: posters, width: 96)
+                Text(row.name).font(.callout).lineLimit(1)
+                Text(row.savedBytes > 0 ? "Saves about \(Words.size(row.savedBytes))" : Words.size(row.bytes))
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .frame(width: 96)
+        }
+        .buttonStyle(.plain)
     }
 }
