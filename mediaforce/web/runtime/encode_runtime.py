@@ -1806,7 +1806,7 @@ def aggregate_encode_parent_job(
 _UNFINISHED_REASON_LABELS = {
     "retrying": "trying again soon",
     "stopped": "stopped",
-    NO_QUALITY_SAFE_CANDIDATE: "its picture could not be verified",
+    NO_QUALITY_SAFE_CANDIDATE: "no smaller size kept the picture looking right",
     "quality_floor_size_conflict": "waiting for your OK to use more space",
     "size_exception_declined": "kept as the original, your choice",
     "final_size_target_miss": "didn't pass the final size check",
@@ -1882,7 +1882,7 @@ def unfinished_child_reason(child: Mapping[str, Any]) -> tuple[str, str, bool]:
     return reason, _UNFINISHED_REASON_LABELS[reason], reason != "size_exception_declined"
 
 
-def size_search_keep_file(child: Mapping[str, Any]) -> EncodeRunFile | None:
+def stopped_size_search_file(child: Mapping[str, Any]) -> EncodeRunFile | None:
     if (child.get("status") not in {"failed", "needs_attention"} or child.get("job_kind") not in {"single", "shard"}
             or unfinished_child_reason(child)[0] != NO_QUALITY_SAFE_CANDIDATE):
         return None

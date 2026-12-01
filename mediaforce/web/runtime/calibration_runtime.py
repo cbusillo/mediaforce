@@ -1083,7 +1083,7 @@ def _run_sampled_calibration_on_host(
     toolchain_identity_before = (
         object_dict(
             deps.quality_toolchain_identity(
-                quality_metric=selected_quality_metric,
+                quality_metric=selected_quality_metric, video_filter=video_filter,
                 host=quality_host,
                 process_controller=process_controller,
             )
@@ -1207,7 +1207,7 @@ def _run_sampled_calibration_on_host(
     toolchain_identity_after = (
         object_dict(
             deps.quality_toolchain_identity(
-                quality_metric=sample_result.metric,
+                quality_metric=sample_result.metric, video_filter=video_filter,
                 host=quality_host,
                 process_controller=process_controller,
             )

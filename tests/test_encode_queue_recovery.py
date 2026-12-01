@@ -28744,12 +28744,12 @@ raise SystemExit(0)
         return calibration
 
     def _retry_stopped_season(
-            self, queue_config: MediaforceConfig, prefix: str = "tv/show/Season 1", *, release_hold: bool = False,
+            self, queue_config: MediaforceConfig, prefix: str = "tv/show/Season 1", *, release_hold: bool = False, size_search_job: str = "",
     ) -> folder_actions_runtime.ActionPayload:
         calibration = self._season_calibration(queue_config)
         with patch.object(folder_actions_runtime, "load_config", return_value=queue_config):
             return self._queue_folder_encode(
-                queue_config, prefix, "", False, True, release_hold=release_hold,
+                queue_config, prefix, "", False, True, release_hold=release_hold, size_search_job=size_search_job,
                 load_calibration_state=lambda *_args, **_kwargs: calibration,
                 prepare_terminal_encode_job_for_requeue_fn=lambda connection, job: (
                     encode_runtime.prepare_terminal_encode_job_for_requeue(
@@ -29060,6 +29060,23 @@ raise SystemExit(0)
                 **self._existing_job(connection, "exact-retry"), "prefix": "tv/show/Season 1/Episode 1.mkv", "job_kind": "single",
             })
             self.assertNotEqual(season_lane(connection)[0], "attention")
+
+    def test_retrying_one_size_search_leaves_its_running_sibling_alone_and_expires_the_old_keep(self) -> None:
+        queue_config = self._complete_queue_config()
+        item_ids, _partials = self._stopped_season_on_two_computers(queue_config, [{}, {}])
+        first = item_ids["Episode 1.mkv"]
+        path = "tv/show/Season 1/Episode 1.mkv"
+        with open_db(self.config.paths.db_path) as connection:
+            connection.execute(update(library_items).where(library_items.c.id == first).values(status="planned"))
+            save_encode_job(connection, {**self._existing_job(connection, "stopped-season"), "status": "running"})
+            save_encode_job(connection, {**self._existing_job(connection, "stopped-1"), "status": "running"})
+            save_encode_job(connection, {**self._existing_job(connection, "stopped-0"), "status": "needs_attention",
+                                         "error": "no_quality_safe_candidate", "progress": {"failure_detail": "no_quality_safe_candidate"}})
+        result = self._retry_stopped_season(queue_config, path, size_search_job="stopped-0")
+        self.assertEqual(result.get("queued_library_item_ids"), [first], result)
+        with open_db(self.config.paths.db_path) as connection:
+            self.assertFalse(self._decide_size(connection, "stopped-0", allow=False)["ok"])
+            self.assertEqual(self._existing_job(connection, "stopped-1")["status"], "running")
 
     def test_retrying_exactly_the_held_file_without_the_owners_release_changes_nothing(self) -> None:
         queue_config = self._complete_queue_config()

@@ -17,7 +17,8 @@ from mediaforce.core.db_tables import item_events
 from mediaforce.core.type_defs import int_value, object_dict, object_list
 from mediaforce.encoding.encode_queue import load_encode_job, save_encode_job
 from mediaforce.web.runtime.encode_runtime import apply_quality_floor_size_exception, restore_manifest_item, \
-    size_exception_question, size_search_keep_file
+    size_exception_question
+from mediaforce.web.runtime.file_encode_outcomes import current_size_search_file
 from mediaforce.web.runtime.folder_actions import active_encode_library_item_ids
 
 SyncParentFn = Callable[[DBClient, dict[str, Any]], Any]
@@ -78,7 +79,7 @@ def _decide(
         library_item_id = int_value(original_item.get("library_item_id"))
         rel_path = question["rel_path"]
         sizes = {key: question[key] for key in ("goal_bytes", "smallest_quality_safe_bytes")}
-    elif not allow and (keep := size_search_keep_file(child)) is not None:
+    elif not allow and (keep := current_size_search_file(connection, child)) is not None:
         original_item = {}
         library_item_id, rel_path = keep
         analysis["item_rel_path"] = rel_path

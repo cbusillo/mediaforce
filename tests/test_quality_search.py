@@ -180,6 +180,9 @@ class QualityToolchainIdentityTests(unittest.TestCase):
         with patch("mediaforce.encoding.quality._run_quality_command", side_effect=results):
             identity = quality_toolchain_identity(quality_metric="VMAF")
 
+        with patch("mediaforce.encoding.quality._run_quality_command", side_effect=results):
+            aligned = quality_toolchain_identity(quality_metric="VMAF", video_filter="fieldmatch,decimate")
+        self.assertNotEqual(aligned["metric_runtime_signature_id"], identity["metric_runtime_signature_id"])
         self.assertEqual(identity["status"], "available")
         self.assertEqual(identity["quality_tool_version"], "ab-av1 0.11.3")
         self.assertEqual(identity["encoder_version"], "SVT-AV1 Encoder Lib v4.2.0")

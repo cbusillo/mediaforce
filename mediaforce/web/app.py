@@ -1873,6 +1873,7 @@ def create_app(
             season_redo: bool = False,
             admission_blocker: Callable[[DBClient, MediaforceConfig], ActionPayload | None] | None = None,
             release_hold: bool = False,
+            size_search_job: str = "",
     ) -> ActionPayload:
         current_config = load_config(config.paths.config_path)
         return queue_folder_encode_action(
@@ -1887,6 +1888,7 @@ def create_app(
             expected_approval_contract=expected_approval_contract,
             season_redo=season_redo,
             release_hold=release_hold,
+            size_search_job=size_search_job,
             now_iso=_now_iso,
             load_job_state=_load_job_state,
             load_calibration_state=_load_calibration_state,
@@ -2038,6 +2040,7 @@ def create_app(
             override_policy_holds: bool = False,
             scope_membership_token: str = "",
             release_hold: bool = False,
+            size_search_job: str = "",
     ) -> ActionPayload:
         return _queue_encode_action(
             normalized_prefix,
@@ -2046,6 +2049,7 @@ def create_app(
             override_policy_holds=override_policy_holds,
             scope_membership_token=scope_membership_token,
             release_hold=release_hold,
+            size_search_job=size_search_job,
         )
 
     def _accept_ambiguous_motion_action(normalized_prefix: str, library_item_ids: list[int] | None, reconsider_kept: bool) -> ActionPayload:

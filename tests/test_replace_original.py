@@ -201,7 +201,7 @@ def test_keep_after_an_unsuccessful_size_search_settles_only_the_named_episode(c
     assert facts
     first, second = facts["files"]
     assert first["wait_reason"] is None
-    job_id = second["wait_reason"]["keep_job_id"]
+    job_id = second["wait_reason"]["size_search_job"]
     with open_db(config.paths.db_path) as connection:
         assert not decide_size_exception(connection, job_id, allow=True, now_iso=lambda: NOW, sync_parent=lambda *_: None)["ok"]
         assert decide_size_exception(connection, job_id, allow=False, now_iso=lambda: NOW, sync_parent=lambda *_: None)["ok"]

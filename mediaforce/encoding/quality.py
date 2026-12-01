@@ -324,6 +324,7 @@ SVT_ENCODER_VERSION_RE = re.compile(r"SVT-AV1 Encoder Lib v[^\s]+", re.IGNORECAS
 def quality_toolchain_identity(
         *,
         quality_metric: str,
+        video_filter: str | None = None,
         host: dict[str, object] | None = None,
         process_controller: ManagedProcessController | None = None,
 ) -> dict[str, object]:
@@ -393,11 +394,10 @@ def quality_toolchain_identity(
         'ffmpeg_version_output': _normalized_command_output(ffmpeg_result),
         'encoder_build_identity': _svt_encoder_build_identity(encoder_result),
     })[:32]}"
-    metric_runtime_signature_id = f"qmri1_{stable_json_hash({
-        'metric': normalized_metric,
-        'filter': metric_filter,
-        'filter_help_output': _normalized_command_output(metric_result),
-    })[:32]}"
+    metric_runtime = {"metric": normalized_metric, "filter": metric_filter, "filter_help_output": _normalized_command_output(metric_result)}
+    if timing := _quality_timing_args(video_filter, normalized_metric):
+        metric_runtime["timing"] = " ".join(timing)
+    metric_runtime_signature_id = f"qmri1_{stable_json_hash(metric_runtime)[:32]}"
     payload = {
         "schema_version": QUALITY_TOOLCHAIN_SCHEMA_VERSION,
         "status": "available",
@@ -615,13 +615,12 @@ def select_quality_metric(
     return preferred_value, 41.0
 
 
+def _quality_timing_args(video_filter: str | None, metric: str) -> list[str]:
+    return [f"--{metric}-fps", "0"] if video_filter and "decimate" in video_filter.split(",") else []
+
+
 def _quality_filter_args(video_filter: str | None, metric: str) -> list[str]:
-    if not video_filter:
-        return []
-    args = ["--vfilter", video_filter]
-    if "decimate" in video_filter.split(","):
-        args.extend([f"--{metric}-fps", "0"])
-    return args
+    return ["--vfilter", video_filter, *_quality_timing_args(video_filter, metric)] if video_filter else []
 
 
 def run_crf_search(

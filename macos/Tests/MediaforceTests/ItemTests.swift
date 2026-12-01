@@ -52,7 +52,7 @@ final class ItemTests: XCTestCase {
 
     @MainActor
     func testSameSizeSearchStopOffersRetryOrReplaceAccordingToThePictureCheck() throws {
-        let season = try facts([file(14, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate","keep_job_id":"job-14"}"#)])
+        let season = try facts([file(14, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate","size_search_job":"job-14"}"#)])
         var episode = season.files[0]
         episode.replaceFingerprint = "original"
         episode.pictureCheck = .init(state: "checked", stopsAt: nil, duration: nil)
