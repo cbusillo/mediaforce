@@ -1382,6 +1382,9 @@ extension Words {
         } else if file.stage == "needs_you" || file.waitReason?.code == "controller_work_window" {
             reasons.append(waitingReason(file.waitReason, validation: file.validation))
         }
+        if ["unavailable", "unverified"].contains(file.pictureCheck?.state) {
+            reasons.append("Mediaforce couldn’t finish checking the original.")
+        }
         reasons.append(contentsOf: (file.additionalWaitReasons ?? []).map { waitingReason($0) })
         return reasons.joined(separator: " ")
     }

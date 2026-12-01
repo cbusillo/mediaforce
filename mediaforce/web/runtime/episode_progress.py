@@ -19,7 +19,8 @@ from mediaforce.library.staged_validation import AUTOMATIC_PUBLISH_ORIGINS, not_
     stopped_publish_state
 from mediaforce.library.workflow_state import ItemWorkflowState
 from mediaforce.web.runtime.controller_storage_recovery import controller_storage_admission_issue
-from mediaforce.web.runtime.encode_runtime import KEPT_ORIGINAL_TERMINAL_REASON, size_exception_question, unfinished_child_reason
+from mediaforce.web.runtime.encode_runtime import KEPT_ORIGINAL_TERMINAL_REASON, size_exception_question, size_search_keep_file, unfinished_child_reason
+from mediaforce.tuning.target_size_search import NO_QUALITY_SAFE_CANDIDATE
 from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
 
 # Stages in the order the owner reads them: their part first, then work under way, then what is done.
@@ -214,6 +215,8 @@ def _episode(
                     episode["owner_action"] = "review_file"
                 episode["size_question"] = size_exception_question(run)
                 episode["wait_reason"] = _run_wait_reason(reason, run)
+                if reason == NO_QUALITY_SAFE_CANDIDATE and (keep := size_search_keep_file(run)) and keep.rel_path == item.rel_path:
+                    episode["wait_reason"]["keep_job_id"] = run["job_id"]
             else:
                 episode["stage"] = "waiting"
             episode["detail"] = label

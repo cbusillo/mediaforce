@@ -17,7 +17,7 @@ from mediaforce.core.db_tables import item_events
 from mediaforce.core.type_defs import int_value, object_dict, object_list
 from mediaforce.encoding.encode_queue import load_encode_job, save_encode_job
 from mediaforce.web.runtime.encode_runtime import apply_quality_floor_size_exception, restore_manifest_item, \
-    size_exception_question
+    size_exception_question, size_search_keep_file
 from mediaforce.web.runtime.folder_actions import active_encode_library_item_ids
 
 SyncParentFn = Callable[[DBClient, dict[str, Any]], Any]
@@ -66,16 +66,26 @@ def _decide(
         on_rollback: Callable[[Callable[[], None]], None],
 ) -> dict[str, Any]:
     child = load_encode_job(connection, str(job_id or "").strip())
-    question = size_exception_question(child) if child is not None else None
-    if child is None or question is None:
+    if child is None:
         return {"ok": False, "message": NOT_WAITING_MESSAGE}
     progress = dict(object_dict(child.get("progress")))
     analysis = dict(object_dict(progress.get("failure_analysis")))
     manifest_path = Path(str(child.get("manifest_path") or ""))
     index = int_value(analysis.get("manifest_index"))
-    original_item = _manifest_item(manifest_path, index)
-    library_item_id = int_value(original_item.get("library_item_id"))
-    name = Path(question["rel_path"]).name
+    question = size_exception_question(child)
+    if question is not None:
+        original_item = _manifest_item(manifest_path, index)
+        library_item_id = int_value(original_item.get("library_item_id"))
+        rel_path = question["rel_path"]
+        sizes = {key: question[key] for key in ("goal_bytes", "smallest_quality_safe_bytes")}
+    elif not allow and (keep := size_search_keep_file(child)) is not None:
+        original_item = {}
+        library_item_id, rel_path = keep
+        analysis["item_rel_path"] = rel_path
+        sizes = {}
+    else:
+        return {"ok": False, "message": NOT_WAITING_MESSAGE}
+    name = Path(rel_path).name
     if allow:
         # The file's own folder run is still active while its siblings encode; only its active parts count.
         active_item_ids = active_encode_library_item_ids(
@@ -103,8 +113,7 @@ def _decide(
     decision = {
         "answer": "allow" if allow else "keep_original",
         "recorded_at": now,
-        "goal_bytes": question["goal_bytes"],
-        "smallest_quality_safe_bytes": question["smallest_quality_safe_bytes"],
+        **sizes,
     }
     analysis["owner_size_decision"] = decision
     progress["failure_analysis"] = analysis
@@ -142,7 +151,7 @@ def _decide(
         "ok": True,
         "action": "size_exception_allowed" if allow else "size_exception_declined",
         "job_id": child["job_id"],
-        "rel_path": question["rel_path"],
+        "rel_path": rel_path,
         "message": (
             f"{name} will be made again at the larger size."
             if allow

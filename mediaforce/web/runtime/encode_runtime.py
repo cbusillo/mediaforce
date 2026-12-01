@@ -44,7 +44,7 @@ from mediaforce.core.evidence import stable_json_hash, stable_policy_hash, stabl
 from mediaforce.library.season_redo import backup_encode_host
 from mediaforce.core.db_tables import season_redos
 from mediaforce.encoding.encode_queue import ACTIVE_ENCODE_JOB_STATUSES, RUNNABLE_ENCODE_JOB_KINDS, remove_kept_encode_files, ensure_queue_state, \
-    encode_run_manifest_files, encode_run_manifest_indexes, list_child_encode_jobs, load_encode_job, load_queue_state, persisted_encode_host_payload, save_encode_job, save_queue_state, size_answer_keeps_original
+    EncodeRunFile, encode_run_manifest_files, encode_run_manifest_indexes, list_child_encode_jobs, load_encode_job, load_queue_state, persisted_encode_host_payload, save_encode_job, save_queue_state, size_answer_keeps_original
 from mediaforce.core.process_control import (
     ManagedProcessController,
     ProcessCancelledError,
@@ -1882,6 +1882,14 @@ def unfinished_child_reason(child: Mapping[str, Any]) -> tuple[str, str, bool]:
     return reason, _UNFINISHED_REASON_LABELS[reason], reason != "size_exception_declined"
 
 
+def size_search_keep_file(child: Mapping[str, Any]) -> EncodeRunFile | None:
+    if (child.get("status") not in {"failed", "needs_attention"} or child.get("job_kind") not in {"single", "shard"}
+            or unfinished_child_reason(child)[0] != NO_QUALITY_SAFE_CANDIDATE):
+        return None
+    files = encode_run_manifest_files(child, strict_indexes=True)
+    return files[0] if len(files) == 1 and files[0].library_item_id > 0 and files[0].rel_path else None
+
+
 def size_exception_question(child: Mapping[str, Any]) -> dict[str, Any] | None:
     """The one-file size question a waiting child puts to the owner, or None when it has none.
 
@@ -1889,7 +1897,7 @@ def size_exception_question(child: Mapping[str, Any]) -> dict[str, Any] | None:
     handles the rest, and a goal the saved compression intent cannot authorize needs that goal
     confirmed first.
     """
-    if str(child.get("status") or "") != "needs_attention" or no_reachable_quality_setting(str(child.get("error") or "")):
+    if child.get("status") != "needs_attention" or _attention_child_reason(child) == NO_QUALITY_SAFE_CANDIDATE:
         return None
     analysis = object_dict(object_dict(child.get("progress")).get("failure_analysis"))
     if (

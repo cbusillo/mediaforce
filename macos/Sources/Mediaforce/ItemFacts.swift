@@ -82,7 +82,7 @@ struct ItemFacts: Decodable, Sendable {
         var leadsWithReplacement: Bool { !canPlayOriginal && replaceFingerprint != nil }
 
         var canRetrySizeSearch: Bool {
-            pictureCheck?.state == "checked" && waitReason?.code == "no_quality_safe_candidate" &&
+            ["checked", "unavailable", "unverified"].contains(pictureCheck?.state) && waitReason?.code == "no_quality_safe_candidate" &&
                 replacement == nil && sizeQuestion == nil && (additionalWaitReasons ?? []).isEmpty
         }
 
@@ -111,6 +111,7 @@ struct ItemFacts: Decodable, Sendable {
         let computer: String?
         /// Why a failed copy could not be made again.
         let blockers: [String]?
+        var keepJobId: String?
     }
 
     /// A copy held for the Director because it came out far smaller than expected: its size, and whether it is still
@@ -260,7 +261,7 @@ extension MediaforceClient {
         case .keepThisCopy: try await keepThisCopy(prefix, file.libraryItemId)
         case .putOriginalBack: try await putOriginalBack(prefix, file.libraryItemId)
         case .allowLarger: try await decideSize(file.sizeQuestion?.jobId ?? "", allow: true)
-        case .keepOriginal: try await decideSize(file.sizeQuestion?.jobId ?? "", allow: false)
+        case .keepOriginal: try await decideSize(file.sizeQuestion?.jobId ?? file.waitReason?.keepJobId ?? "", allow: false)
         case .retryFile: try await retryUnfinished(file.relPath)
         case .releaseHold: try await releaseHold(file)
         }

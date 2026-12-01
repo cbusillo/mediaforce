@@ -52,17 +52,21 @@ final class ItemTests: XCTestCase {
 
     @MainActor
     func testSameSizeSearchStopOffersRetryOrReplaceAccordingToThePictureCheck() throws {
-        let season = try facts([file(14, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate"}"#)])
+        let season = try facts([file(14, stage: "needs_you", bytes: 500, waitReason: #"{"code":"no_quality_safe_candidate","keep_job_id":"job-14"}"#)])
         var episode = season.files[0]
         episode.replaceFingerprint = "original"
         episode.pictureCheck = .init(state: "checked", stopsAt: nil, duration: nil)
         let healthy = NeedsYouItem.fileAsk(episode, season: season.prefix)
-        XCTAssertEqual(healthy.answers.count, 1)
+        XCTAssertEqual(healthy.answers.map(\.title), [Words.tryAgain, Words.keepTheOriginal])
         guard case .file(.retryFile, _, let retry) = healthy.answers.first?.action else {
             return XCTFail("A healthy file should offer its own size search again.")
         }
         XCTAssertEqual(retry.relPath, episode.relPath)
         XCTAssertTrue(healthy.line.contains("smaller size"))
+        episode.pictureCheck = .init(state: "unavailable", stopsAt: nil, duration: nil)
+        let unchecked = NeedsYouItem.fileAsk(episode, season: season.prefix)
+        XCTAssertEqual(unchecked.answers.map(\.title), healthy.answers.map(\.title))
+        XCTAssertTrue(unchecked.line.contains("couldn’t finish checking"))
         episode.pictureCheck = .init(state: "damaged", stopsAt: 25, duration: 60)
         let broken = NeedsYouItem.fileAsk(episode, season: season.prefix)
         XCTAssertEqual(broken.answers.map(\.title), [Words.replacementAction(nil)])
