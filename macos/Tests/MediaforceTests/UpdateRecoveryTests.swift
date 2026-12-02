@@ -6,16 +6,17 @@ final class UpdateRecoveryTests: XCTestCase {
         let resource = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "update_apps", withExtension: "js"))
         let script = try String(contentsOf: resource, encoding: .utf8) + """
 
-        let opens = 0, checks = 0, record;
+        let opens = 0, notices = 0, checks = 0, record;
         function runningApps() { return []; }
         function openForUpdate() { opens++; }
+        function showUpdateNotice() { notices++; }
         function waitForNextCheck() {
           if (++checks === 4) $.NSFileManager.defaultManager.removeItemAtPathError(record, null);
         }
         function run(argv) {
           record = argv[1];
-          recover(argv[0], record, 'proof');
-          return opens;
+          recover(argv[0], record, 'live');
+          return JSON.stringify({opens, notices});
         }
         """
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -24,20 +25,20 @@ final class UpdateRecoveryTests: XCTestCase {
         let record = folder.appending(path: "intent.json")
         for phase in ["prepared", "downloading", "rolling-back"] {
             try JSONEncoder().encode(["phase": phase]).write(to: record)
-            let process = Process(), output = Pipe(), notices = Pipe()
+            let process = Process(), output = Pipe(), diagnostics = Pipe()
             process.executableURL = URL(filePath: "/usr/bin/osascript")
             process.arguments = ["-l", "JavaScript", "-e", script, folder.appending(path: "Missing.app").path, record.path]
             process.standardOutput = output
-            process.standardError = notices
+            process.standardError = diagnostics
             try process.run()
             process.waitUntilExit()
-            let messages = String(decoding: notices.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let messages = String(decoding: diagnostics.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             XCTAssertEqual(process.terminationStatus, 0, messages)
-            let attempts = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            let opens = try XCTUnwrap(Int(attempts.trimmingCharacters(in: .whitespacesAndNewlines)))
+            let counts = try JSONDecoder().decode([String: Int].self, from: output.fileHandleForReading.readDataToEndOfFile())
+            let opens = try XCTUnwrap(counts["opens"])
             if phase == "prepared" { XCTAssertGreaterThan(opens, 0) }
             else { XCTAssertEqual(opens, 0, phase) }
-            XCTAssertEqual(messages.split(separator: "\n").count, 1, phase)
+            XCTAssertEqual(counts["notices"], 1, phase)
         }
     }
 }
