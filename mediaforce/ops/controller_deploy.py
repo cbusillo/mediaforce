@@ -284,30 +284,54 @@ def install_release(
             **evidence, "previous_build": saved.build or ("unknown" if saved.bundled else "clone runtime")})
 
 
-# Lists running apps as "pid<TAB>bundle path" lines, or asks the app with one pid to quit as it would from its menu.
-RUNNING_APPS_SCRIPT = """ObjC.import('AppKit');
-function run(argv) {
-  if (argv[0] === 'quit') { $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[1])).terminate; return ''; }
-  const recovering = argv[0] === 'recover';
-  if (recovering && !$.NSFileManager.defaultManager.fileExistsAtPath(argv[2])) return;
-  const apps = $.NSWorkspace.sharedWorkspace.runningApplications, lines = [];
+SHOW_UPDATE_NOTICE = """function showUpdateNotice(message) {
+  ObjC.import('CoreFoundation');
+  const status = $.CFUserNotificationDisplayNotice(0, $.kCFUserNotificationNoteAlertLevel, null, null, null,
+      $('Mediaforce updates need attention'), $(message), null);
+  if (status !== 0) throw Error('Could not show the update notice (' + status + ')');
+}
+"""
+RUNNING_APPS_SCRIPT = SHOW_UPDATE_NOTICE + """ObjC.import('AppKit');
+function runningApps() {
+  const apps = $.NSWorkspace.sharedWorkspace.runningApplications, rows = [];
   for (let i = 0; i < apps.count; i++) {
     const app = apps.objectAtIndex(i);
-    if (app.bundleURL.isNil()) continue;
-    if (recovering && app.bundleURL.URLByResolvingSymlinksInPath.path.js === argv[1]) return;
-    lines.push(app.processIdentifier + '\\t' + app.bundleURL.path.js);
+    if (!app.bundleURL.isNil()) rows.push([app.processIdentifier, app.bundleURL.URLByResolvingSymlinksInPath.path.js]);
   }
-  if (recovering) {
-    const url = $.NSURL.fileURLWithPath(argv[1]);
-    const options = $.NSWorkspaceLaunchWithoutActivation | $.NSWorkspaceLaunchAndHide;
-    if ($.NSWorkspace.sharedWorkspace.launchApplicationAtURLOptionsConfigurationError(url, options, $({}), null).isNil()) {
-      ObjC.import('CoreFoundation');
-      $.CFUserNotificationDisplayNotice(0, $.kCFUserNotificationNoteAlertLevel, null, null, null,
-          $('Mediaforce update paused'), $('Open Mediaforce to finish its update. Your work is on hold.'), null);
+  return rows;
+}
+function recoveryPhase(record) {
+  const text = $.NSString.stringWithContentsOfFileEncodingError(record, $.NSUTF8StringEncoding, null);
+  try { return JSON.parse(ObjC.unwrap(text))?.phase; } catch { return null; }
+}
+function openForUpdate(url) {
+  const options = $.NSWorkspaceLaunchWithoutActivation | $.NSWorkspaceLaunchAndHide;
+  $.NSWorkspace.sharedWorkspace.launchApplicationAtURLOptionsConfigurationError(url, options, $({}), null);
+}
+function recover(path, record) {
+  const url = $.NSURL.fileURLWithPath(path).URLByResolvingSymlinksInPath;
+  let missing = false, notified = false;
+  while ($.NSFileManager.defaultManager.fileExistsAtPath(record)) {
+    const phase = recoveryPhase(record);
+    if (phase === 'installing' || runningApps().some(row => row[1] === url.path.js)) {
+      missing = notified = false;
+    } else {
+      if (['saving', 'prepared', 'starting', 'restoring', 'failed'].includes(phase)) {
+        openForUpdate(url);
+      }
+      if (missing && !notified) {
+        showUpdateNotice('Open Mediaforce to finish its update. Your work is on hold.');
+        notified = true;
+      }
+      missing = true;
     }
-    return;
+    delay(60);
   }
-  return lines.join('\\n');
+}
+function run(argv) {
+  if (argv[0] === 'recover') return recover(argv[1], argv[2]);
+  if (argv[0] === 'quit') { $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[1])).terminate; return ''; }
+  return runningApps().map(row => row.join('\\t')).join('\\n');
 }"""
 APP_QUIT_SECONDS = 30
 
@@ -340,10 +364,7 @@ def _apps_running_from(install: Path, run: CommandRunner) -> list[int]:
     return [int(pid) for pid, path in rows if Path(path).resolve() == install.resolve()]
 
 
-UPDATE_APP_NOTICE = """ObjC.import('CoreFoundation');
-const status = $.CFUserNotificationDisplayNotice(0, $.kCFUserNotificationNoteAlertLevel, null, null, null,
-    $('Mediaforce updates need attention'), $('Open Mediaforce and choose Check for Updates.'), null);
-if (status !== 0) throw Error('Could not show the update notice (' + status + ')');"""
+UPDATE_APP_NOTICE = SHOW_UPDATE_NOTICE + "showUpdateNotice('Open Mediaforce and choose Check for Updates.');"
 
 
 def _run_update_app_command(command: list[str]) -> subprocess.CompletedProcess[str]:

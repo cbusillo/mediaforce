@@ -125,8 +125,10 @@ Source servers and command-line smoke runs skip this check.
 Before the app saves and stops the service, it registers a temporary recovery
 login item. If registration fails, the service stays up. While work is held,
 the item checks at login and every minute. If the window app has exited, it
-opens that installation in the background. If macOS cannot open it, a notice
-asks you to open Mediaforce to finish the update. After a restart, this runs
+opens that installation in the background. While Sparkle may be replacing the
+app or a rollback may be putting it back, it waits. If the app is still absent
+on the next check, a notice asks you to open Mediaforce to finish the update.
+The separate command-line installer handles its own recovery. After a restart, this runs
 when you sign in. The reopened app uses the saved transaction and its usual
 build, database and work checks. Finishing or backing out removes the login item.
 
