@@ -439,7 +439,7 @@ def _switch(job: ReleaseInstall, evidence: dict[str, str]) -> None:
             raise UpdateRefused("The repaired app could not be saved. Work stays held until repair completes.")
         backup_database(job.config.paths.db_path, repaired / "before.sqlite", pause_queue=True)
         retain_deploy_stage(job.support, repaired)
-    _end_intent(job.support, job.service)
+    _end_update(job.support, job.service)
 
 
 def _resume_installed_encode_queue(config: MediaforceConfig) -> None:
@@ -558,7 +558,7 @@ def _restore_previous(job: ReleaseInstall, failure: Exception, *, app_replaced: 
         _hold_for_reconciliation(job, failure)
         return
     if intent is not None:
-        _end_intent(job.support, job.service)
+        _end_update(job.support, job.service)
 
 
 def _previous_still_serving(job: ReleaseInstall) -> bool:
@@ -816,7 +816,7 @@ def back_out_update(update: AppUpdate, *, aborted_build: str | None = None) -> N
             _atomic_write(update.paths.plist, saved.read_bytes())
             start_saved_launch_item(update.paths.plist, recovering=True)
         wait_until_healthy(update.base_url, DEFAULT_STARTUP_TIMEOUT)
-    _end(update)
+    _end_update(update.support, update.paths)
 
 
 def _finish(update: AppUpdate, intent: dict) -> None:
@@ -848,7 +848,7 @@ def _finish(update: AppUpdate, intent: dict) -> None:
         _record_failed_build(update.support, intent["to"])
         raise
     relocate_rollback_items(update.support, replacements, stage)
-    _end(update)
+    _end_update(update.support, update.paths)
 
 
 def rollback_update(update: AppUpdate) -> str | None:
@@ -896,7 +896,7 @@ def rollback_update(update: AppUpdate) -> str | None:
     _atomic_write(update.paths.plist, (stage / "launch-item.before.plist").read_bytes())
     start_saved_launch_item(update.paths.plist)
     wait_until_healthy(update.base_url, DEFAULT_STARTUP_TIMEOUT)
-    _end(update)
+    _end_update(update.support, update.paths)
     return None if restore_app else "rolled back without the app: the saved launch item runs the clone runtime"
 
 
@@ -932,14 +932,14 @@ def require_update_startup_allowed(database: Path, app: Path) -> None:
     raise UpdateRefused(f"an update to build {intent.get('to')} is {intent.get('phase')}; open Mediaforce to finish it")
 
 
-def _end(update: AppUpdate) -> None:
-    _end_intent(update.support, update.paths)
+def _end_update(support: Path, paths: LoginItemPaths) -> None:
+    _end_intent(support)
+    _remove_update_recovery(paths)
 
 
-def _end_intent(support: Path, paths: LoginItemPaths) -> None:
+def _end_intent(support: Path) -> None:
     """Removing the record lifts the hold; every pause a person set was never touched."""
     (support / "runtime" / UPDATE_INTENT_NAME).unlink()
-    _remove_update_recovery(paths)
 
 
 def _remove_update_recovery(paths: LoginItemPaths) -> None:
