@@ -126,20 +126,24 @@ def enable_login_item(paths: LoginItemPaths, *, runner: CommandRunner | None = N
     install_state = install_login_item(paths)
     domain = _launch_domain()
     target = _launch_target(paths.label)
-    _bootout(command_runner, target)
-    _wait_until_unloaded(command_runner, target)
+    unload_login_item(paths.label, command_runner)
     rotate_login_item_logs(paths)
     _require_success(command_runner(["/bin/launchctl", "enable", target]), "enable the login item")
     _bootstrap(command_runner, domain, paths.plist)
     return install_state
 
 
+def unload_login_item(label: str, runner: CommandRunner) -> None:
+    target = _launch_target(label)
+    _bootout(runner, target)
+    _wait_until_unloaded(runner, target)
+
+
 def disable_login_item(paths: LoginItemPaths, *, runner: CommandRunner | None = None) -> None:
     _require_supported_platform()
     command_runner = runner or _run_command
     target = _launch_target(paths.label)
-    _bootout(command_runner, target)
-    _wait_until_unloaded(command_runner, target)
+    unload_login_item(paths.label, command_runner)
     _require_success(command_runner(["/bin/launchctl", "disable", target]), "disable the login item")
 
 
@@ -477,5 +481,6 @@ __all__ = [
     "rotate_login_item_logs",
     "run_login_item_command",
     "uninstall_login_item",
+    "unload_login_item",
     "verify_bundled_startup",
 ]
