@@ -142,7 +142,8 @@ a check or install is under way. A proof copy chooses it when its driver runs
 
 `scripts/build-mac-app.sh proof OUTPUT CACHE BUILD FEED KEY` builds a copy for
 update proofs with its own app ID, service label, port, support folder and
-logs. Run its service from a folder on the internal drive: a launchd agent
+logs. An interrupted proof update writes its instruction to the proof service’s error log.
+Run its service from a folder on the internal drive: a launchd agent
 stalled reading an app on an external volume.
 
 `release OUTPUT CACHE BUILD` builds the copy a [notarized release](release-flow.md#notarized-releases)

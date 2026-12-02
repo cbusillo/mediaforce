@@ -284,55 +284,7 @@ def install_release(
             **evidence, "previous_build": saved.build or ("unknown" if saved.bundled else "clone runtime")})
 
 
-SHOW_UPDATE_NOTICE = """function showUpdateNotice(message) {
-  ObjC.import('CoreFoundation');
-  const status = $.CFUserNotificationDisplayNotice(0, $.kCFUserNotificationNoteAlertLevel, null, null, null,
-      $('Mediaforce updates need attention'), $(message), null);
-  if (status !== 0) throw Error('Could not show the update notice (' + status + ')');
-}
-"""
-RUNNING_APPS_SCRIPT = SHOW_UPDATE_NOTICE + """ObjC.import('AppKit');
-function runningApps() {
-  const apps = $.NSWorkspace.sharedWorkspace.runningApplications, rows = [];
-  for (let i = 0; i < apps.count; i++) {
-    const app = apps.objectAtIndex(i);
-    if (!app.bundleURL.isNil()) rows.push([app.processIdentifier, app.bundleURL.URLByResolvingSymlinksInPath.path.js]);
-  }
-  return rows;
-}
-function recoveryPhase(record) {
-  const text = $.NSString.stringWithContentsOfFileEncodingError(record, $.NSUTF8StringEncoding, null);
-  try { return JSON.parse(ObjC.unwrap(text))?.phase; } catch { return null; }
-}
-function openForUpdate(url) {
-  const options = $.NSWorkspaceLaunchWithoutActivation | $.NSWorkspaceLaunchAndHide;
-  $.NSWorkspace.sharedWorkspace.launchApplicationAtURLOptionsConfigurationError(url, options, $({}), null);
-}
-function recover(path, record) {
-  const url = $.NSURL.fileURLWithPath(path).URLByResolvingSymlinksInPath;
-  let missing = false, notified = false;
-  while ($.NSFileManager.defaultManager.fileExistsAtPath(record)) {
-    const phase = recoveryPhase(record);
-    if (phase === 'installing' || runningApps().some(row => row[1] === url.path.js)) {
-      missing = notified = false;
-    } else {
-      if (['saving', 'prepared', 'starting', 'restoring', 'failed'].includes(phase)) {
-        openForUpdate(url);
-      }
-      if (missing && !notified) {
-        showUpdateNotice('Open Mediaforce to finish its update. Your work is on hold.');
-        notified = true;
-      }
-      missing = true;
-    }
-    delay(60);
-  }
-}
-function run(argv) {
-  if (argv[0] === 'recover') return recover(argv[1], argv[2]);
-  if (argv[0] === 'quit') { $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[1])).terminate; return ''; }
-  return runningApps().map(row => row.join('\\t')).join('\\n');
-}"""
+UPDATE_APP_COMMAND = ["/usr/bin/osascript", "-l", "JavaScript", "-e", Path(__file__).with_name("update_apps.js").read_text()]
 APP_QUIT_SECONDS = 30
 
 
@@ -345,7 +297,7 @@ def relaunch_installed_app(install: Path, runner: CommandRunner | None = None) -
     if not pids:
         return "not running"
     for pid in pids:
-        run(["/usr/bin/osascript", "-l", "JavaScript", "-e", RUNNING_APPS_SCRIPT, "quit", str(pid)])
+        run([*UPDATE_APP_COMMAND, "quit", str(pid)])
     for _ in range(APP_QUIT_SECONDS):
         running = _apps_running_from(install, run)
         if not running:
@@ -358,13 +310,10 @@ def relaunch_installed_app(install: Path, runner: CommandRunner | None = None) -
 
 
 def _apps_running_from(install: Path, run: CommandRunner) -> list[int]:
-    listed = run(["/usr/bin/osascript", "-l", "JavaScript", "-e", RUNNING_APPS_SCRIPT, "list"])
+    listed = run([*UPDATE_APP_COMMAND, "list"])
     _require_success(listed, "list running apps")
     rows = (line.split("\t", 1) for line in listed.stdout.splitlines() if "\t" in line)
     return [int(pid) for pid, path in rows if Path(path).resolve() == install.resolve()]
-
-
-UPDATE_APP_NOTICE = SHOW_UPDATE_NOTICE + "showUpdateNotice('Open Mediaforce and choose Check for Updates.');"
 
 
 def _run_update_app_command(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -405,7 +354,7 @@ class UpdateAppWatch:
                 _require_success(_run_update_app_command(["/usr/bin/open", "-g", "-j", str(self.app)]), "open Mediaforce for updates")
         finally:
             if previously_missing and self.reopening and self.live and not self.notified:
-                _require_success(_run_update_app_command(["/usr/bin/osascript", "-l", "JavaScript", "-e", UPDATE_APP_NOTICE]),
+                _require_success(_run_update_app_command([*UPDATE_APP_COMMAND, "notice", "Open Mediaforce and choose Check for Updates."]),
                                  "show the update warning")
                 self.notified = True
 
@@ -739,8 +688,9 @@ def _arm_update_recovery(update: AppUpdate) -> None:
         unload_login_item(plist.stem, _run_command)
     _atomic_write(plist, plistlib.dumps({
         "Label": plist.stem, "StartInterval": 60, "RunAtLoad": True,
-        "ProgramArguments": ["/usr/bin/osascript", "-l", "JavaScript", "-e", RUNNING_APPS_SCRIPT,
-                             "recover", str(update.app.resolve()), str(update.file(UPDATE_INTENT_NAME))],
+        "StandardErrorPath": str(update.paths.stderr_log),
+        "ProgramArguments": [*UPDATE_APP_COMMAND, "recover", str(update.app.resolve()), str(update.file(UPDATE_INTENT_NAME)),
+                             "live" if update.paths.label == SERVICE_LABEL else "proof"],
     }))
     start_saved_launch_item(plist)
 
