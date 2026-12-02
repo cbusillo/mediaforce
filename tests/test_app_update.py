@@ -215,6 +215,52 @@ def test_quiet_server_saves_complete_old_pair_before_sparkle_may_install(update:
         deploy.require_update_startup_allowed(app_update.config.paths.db_path, app_update.app)
 
 
+def test_recovery_registration_must_succeed_before_service_stop(update: Update) -> None:
+    app_update, server = update
+    service = deploy._launch_target(app_update.paths.label)
+
+    def refuse_bootstrap(command: list[str]) -> subprocess.CompletedProcess[str]:
+        if command[1] == "bootstrap":
+            return subprocess.CompletedProcess(command, 1, "", "registration failed")
+        return server.run(command)
+
+    with patch.object(deploy, "_run_command", side_effect=refuse_bootstrap), pytest.raises(deploy.LoginItemError):
+        deploy.prepare_update(app_update, "2")
+    deploy.require_update_startup_allowed(app_update.config.paths.db_path, app_update.app)
+    assert ["bootout", service] not in server.launchctl and ["disable", service] not in server.launchctl
+
+
+def test_login_during_app_backup_restarts_the_registered_old_service(update: Update) -> None:
+    app_update, server = update
+    with patch.object(deploy, "_copy_app", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        deploy.prepare_update(app_update, "2")
+    service = deploy._launch_target(app_update.paths.label)
+    saved = Path(_intent(app_update)["stage"]) / "launch-item.before.plist"
+    assert saved.read_bytes() == app_update.paths.plist.read_bytes()
+    server.launchctl.clear()
+
+    def after_login(command: list[str]) -> subprocess.CompletedProcess[str]:
+        if command[1:] == ["print", service]:
+            return subprocess.CompletedProcess(command, 0, "registered", "")
+        return server.run(command)
+
+    with patch.object(deploy, "_run_command", side_effect=after_login):
+        deploy.reconcile_update(app_update)
+    assert ["kickstart", service] in server.launchctl and _phase(app_update) is None
+    assert list(app_update.paths.plist.parent.iterdir()) == [app_update.paths.plist]
+
+
+def test_recovery_item_cleanup_failure_does_not_roll_back_a_validated_build(update: Update) -> None:
+    app_update, _ = update
+    deploy.prepare_update(app_update, "2")
+    _install(app_update, build="2")
+    with patch.object(deploy, "unload_login_item", side_effect=deploy.LoginItemError("busy")):
+        assert deploy.reconcile_update(app_update) == "updated"
+    assert _phase(app_update) is None and not _work(app_update)[2]
+    deploy.reconcile_update(app_update)
+    assert list(app_update.paths.plist.parent.iterdir()) == [app_update.paths.plist]
+
+
 def test_newer_offer_while_prepared_reuses_the_saved_pair(update: Update) -> None:
     app_update, server = update
     deploy.prepare_update(app_update, "2")
@@ -239,7 +285,8 @@ def test_failure_before_replacement_restarts_unchanged_old_service(update: Updat
         assert _phase(app_update) == "saving"
         deploy.reconcile_update(app_update)
     assert retained_deploy_stage(app_update.support) == previous
-    assert app_update.paths.plist.read_bytes() == saved_plist and server.launchctl[-1][0] == "kickstart"
+    assert app_update.paths.plist.read_bytes() == saved_plist
+    assert ["kickstart", deploy._launch_target(app_update.paths.label)] in server.launchctl
     assert _work(app_update) == (True, False, False) and _phase(app_update) is None
 
 

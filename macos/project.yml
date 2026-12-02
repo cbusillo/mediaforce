@@ -62,6 +62,8 @@ targets:
     platform: macOS
     sources:
       - path: Tests/MediaforceTests
+      - path: ../mediaforce/ops/update_apps.js
+        buildPhase: resources
       - path: ../tests/fixtures/original-confirmation.json
         buildPhase: resources
       - path: ../tests/fixtures/original-dismissal.json
