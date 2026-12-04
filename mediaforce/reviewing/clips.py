@@ -180,11 +180,9 @@ def generate_compare_clips(
         output_dir: Path,
         duration_seconds: float,
         timestamps: list[float] | None,
-        play: bool,
         process_controller: Any = None,
         auto_timestamps: Callable[..., list[float]],
         generate_compare_clips_for_pair_fn: Callable[..., list[Any]],
-        subprocess_run: Callable[[list[str]], Any],
 ) -> list[Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     generated: list[Any] = []
@@ -218,9 +216,6 @@ def generate_compare_clips(
                 process_controller=process_controller,
             )
         )
-
-    if play and generated:
-        subprocess_run(["ffplay", "-autoexit", str(generated[0].output_path)])
 
     return generated
 

@@ -1,5 +1,4 @@
 import re
-import subprocess
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -135,12 +134,8 @@ def generate_compare_clips(
         output_dir: Path,
         duration_seconds: float,
         timestamps: list[float] | None,
-        play: bool,
         process_controller: ManagedProcessController | None = None,
 ) -> list[CompareClip]:
-    def ffplay_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(args, capture_output=True, encoding="utf-8")
-
     return generate_compare_clips_impl(
         connection,
         manifest,
@@ -148,11 +143,9 @@ def generate_compare_clips(
         output_dir=output_dir,
         duration_seconds=duration_seconds,
         timestamps=timestamps,
-        play=play,
         process_controller=process_controller,
         auto_timestamps=_auto_timestamps,
         generate_compare_clips_for_pair_fn=generate_compare_clips_for_pair,
-        subprocess_run=ffplay_runner,
     )
 
 

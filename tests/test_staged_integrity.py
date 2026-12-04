@@ -370,7 +370,6 @@ class StagedIntegrityTests(unittest.TestCase):
                     connection, self.config,
                     {"library_item_id": item_id, "source_path": str(source), "rel_path": rel_path,
                      "source_size_bytes": 10_000},
-                    force=False,
                 )
         self.assertTrue(source.exists())
 

@@ -653,7 +653,7 @@ class LibraryLifecycleTests(unittest.TestCase):
             "mediaforce_discovered",
         )
 
-    def test_selection_recomputes_recommendation_before_bucket_filtering(self) -> None:
+    def test_selection_recomputes_a_stale_recommendation(self) -> None:
         config = self._config(mode="off")
         with open_db(config.paths.db_path) as connection:
             item_id = self._insert_item(
@@ -676,7 +676,6 @@ class LibraryLifecycleTests(unittest.TestCase):
                 config,
                 prefixes=["tv/Show"],
                 limit=None,
-                buckets=["priority_encode"],
             )
 
         self.assertEqual([row["id"] for row in rows], [item_id])

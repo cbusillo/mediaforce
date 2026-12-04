@@ -399,7 +399,7 @@ def _publish_file(
             "The original changed during checking. Check it before making a replacement.",
         )
         return
-    promote_one_item(connection, config, item, force=False)
+    promote_one_item(connection, config, item)
 
 
 def _remake_or_keep_failed_copy(

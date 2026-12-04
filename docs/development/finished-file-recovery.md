@@ -138,4 +138,5 @@ queue action. Saved streamed outputs remain controller-owned copies even if the
 remote host is removed or its media access changes. When an output path is
 missing, a saved host staging root can reconstruct it; without that provenance,
 cleanup waits instead of guessing the controller path. Active queue membership,
-output paths and standalone CLI ownership also protect exact-file actions.
+output paths and standalone CLI ownership recorded by earlier versions also
+protect exact-file actions.

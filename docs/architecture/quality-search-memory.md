@@ -14,7 +14,8 @@ Measured facts have higher authority than inferred guidance.
 
 Measured facts are:
 
-- a queue or CLI encode completed, validated, and was promoted
+- a queue encode, or a CLI encode from an earlier version, completed,
+  validated, and was promoted
 - its source codec and promoted output resolution
 - its search objective, quality metric, target, minimum score, and selected CRF
 - for target-size searches, its total size goal and duration-normalized target
@@ -38,8 +39,9 @@ authoritative.
 The read-only loader uses the latest `staged_artifacts` row for each library
 item. A row is eligible only when all of these conditions hold:
 
-- `encode_origin` is `queue`, `cli-production`, `cli-review`, or legacy `cli`;
-  a CLI review contributes only after its full file is manually published
+- `encode_origin` is `queue`, or `cli-production`, `cli-review` or `cli` from
+  earlier versions; a CLI review contributes only if its full file was
+  published
 - the library item is still `promoted`
 - validation reports `passed: true`
 - encode completion, staging, validation, and promotion timestamps are present
