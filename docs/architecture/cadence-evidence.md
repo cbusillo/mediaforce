@@ -81,11 +81,13 @@ file held for its motion pattern, including one `Compress it as it is` could acc
 choice is stored per file in `motion_keep_decisions`, bound to the source
 fingerprint the evidence uses, and audited in `item_events`. While the source is
 unchanged, the queue's motion-pattern gate puts the file in its own kept group:
-no queue, check, or held-files sweep takes it, `Compress it as it is` leaves it out unless named for that file, and
-pages count it as settled rather than as work, with its reason still listed. A
-season whose remaining files are all published or kept original is finished.
-Choosing `Compress it as it is` for one kept file clears the keep and accepts it
-as-is, and an earlier production hold lets it join production.
+no queue, check, or held-files sweep takes it, `Compress it as it is` for a group
+of files leaves it out, and pages count it as settled rather than as work, with
+its reason still listed. A season whose remaining files are all published or
+kept original is finished. A kept file that `Compress it as it is` could accept
+offers it on its own row; choosing it there clears the keep, audited in
+`item_events`, and accepts the file as-is. A kept file it could not accept, such
+as a partly interlaced one, is refused.
 
 Keeping is refused, naming the files, while any of them has encode work queued,
 running or retrying, or a copy not yet published; the owner lets that work

@@ -25753,6 +25753,11 @@ raise SystemExit(0)
         self.assertFalse(compress("Season 1/C.mkv", kept=True)["ok"])
         self.assertTrue(compress("Season 1/B.mkv", kept=True)["ok"])
         self.assertEqual(self._kept_rows(), {show.item_ids["Season 1/C.mkv"]})
+        with open_db(self.config.paths.db_path) as connection:
+            undone = connection.execute(select(item_events.c.library_item_id).where(
+                item_events.c.event_type == "motion_keep_original_undone",
+            )).scalars().all()
+        self.assertEqual(undone, [show.item_ids["Season 1/B.mkv"]])
         lifecycle = self._motion_page(show, season).lifecycle
         self.assertEqual(lifecycle["eligible_candidate_count"], 2)
         self.assertEqual(lifecycle["motion_as_is_candidate_count"], 0)
