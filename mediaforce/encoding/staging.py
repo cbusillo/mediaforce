@@ -686,7 +686,6 @@ def promote_one_item(
         config: MediaforceConfig,
         item: dict[str, Any],
         *,
-        force: bool,
         probe_media: Callable[[Path], Any],
         file_fingerprint: Callable[[Path, Any, float | None], str],
         timestamp: Callable[[], str],
@@ -708,7 +707,7 @@ def promote_one_item(
         raise FileNotFoundError(f"No staged artifact found for item {item['library_item_id']}")
     if stage_row.get("promoted_at") is not None:
         return Path(str(stage_row["promoted_path"]))
-    # The owner's choice to keep the original wins over any copy made before or despite it, even forced.
+    # The owner's choice to keep the original wins over any copy made before or despite it.
     if library_item_ids_kept_original(connection, [int(item["library_item_id"])]):
         raise PromotionWaiting(
             "This file is kept original. Undo that on its page to publish this copy.",
@@ -726,10 +725,9 @@ def promote_one_item(
         item = saved
     validation = json.loads(stage_row["validation_json"] or "{}")
     if item.get("redo_season"):
-        force = False
         if not probe_media_path(Path(item["source_path"])).is_file:
             raise PromotionWaiting("The current library file is unavailable.")
-    if not force and not validation.get("passed"):
+    if not validation.get("passed"):
         raise RuntimeError(f"Item {item['library_item_id']} must be validated before promotion")
     # The stage-time record can say "passed" before the size check ever ran, so the hold is enforced here too.
     staged_size_bytes = int_value(stage_row.get("staging_size_bytes"))
@@ -739,11 +737,11 @@ def promote_one_item(
         if info is not None and probe.is_file:
             staged_size_bytes = info.st_size
     size_prediction = staged_size_prediction(object_dict(validation), staged_size_bytes)
-    if not force and size_prediction is not None and size_prediction["held"]:
+    if size_prediction is not None and size_prediction["held"]:
         raise PromotionWaiting(
             "It came out far smaller than its sample predicted. Keep it or make it again before it is replaced."
         )
-    if not force and stage_row.get("validated_at") is None:
+    if stage_row.get("validated_at") is None:
         raise RuntimeError(f"Item {item['library_item_id']} must be validated before promotion")
 
     source_path = Path(item["source_path"])

@@ -3,7 +3,6 @@ import logging
 import time
 import uuid
 from datetime import UTC, datetime
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
@@ -23,7 +22,6 @@ from mediaforce.core.evidence import stable_json_hash, stable_policy_hash, stabl
 from mediaforce.library.source_evidence import observe_file, record_generated_output
 from mediaforce.core.process_control import ProcessCancelledError, ProcessDeadlineEnforcementError
 from mediaforce.core.type_defs import float_value, int_value, object_dict, object_list
-from mediaforce.encoding.dispatch_coordination import STANDALONE_CLI_ENCODE_ORIGINS, locked_encode_dispatch
 from mediaforce.encoding.cadence import CadenceResolutionError, cadence_filter
 from mediaforce.encoding.quality import (
     QualitySearchError,
@@ -1608,18 +1606,14 @@ def _publish_encode_started(
         record_event: Callable[..., None], *, timestamp: Callable[[], str],
         before_publish: Callable[[], None] | None = None,
 ) -> str:
-    standalone = str(details.get("encode_origin") or "") in STANDALONE_CLI_ENCODE_ORIGINS
-    if standalone:
-        connection.commit()
-    with locked_encode_dispatch(connection, blocking=True) if standalone else nullcontext():
-        if before_publish is not None:
-            before_publish()
-        started_at = timestamp()
-        record_event(connection, library_item_id, "encoding_started", {**details, "encode_started_at": started_at})
-        connection.execute(update(library_items).where(library_items.c.id == library_item_id).values(
-            status="encoding", updated_at=started_at,
-        ))
-        connection.commit()
+    if before_publish is not None:
+        before_publish()
+    started_at = timestamp()
+    record_event(connection, library_item_id, "encoding_started", {**details, "encode_started_at": started_at})
+    connection.execute(update(library_items).where(library_items.c.id == library_item_id).values(
+        status="encoding", updated_at=started_at,
+    ))
+    connection.commit()
     return started_at
 
 
@@ -1641,7 +1635,6 @@ def _encode_event_details(
         "source_duration_seconds": _item_float(item, "duration_seconds"),
         "source_video_codec": _item_text(item, "video_codec"),
         "encode_origin": _encode_context_text(encode_context, "origin"),
-        "encode_owner_pid": _encode_context_int(encode_context, "owner_pid"),
         "encode_job_id": _encode_context_text(encode_context, "encode_job_id"),
         "encode_worker_id": _encode_context_text(encode_context, "encode_worker_id"),
         "encode_host_key": _host_text(host, "key", fallback_key="host"),
@@ -1776,11 +1769,6 @@ def _final_size_growth_authorization(
         job_id=job_id,
     )
     return evidence, decision
-
-
-def _encode_context_int(encode_context: dict[str, Any] | None, key: str) -> int | None:
-    value = int_value(object_dict(encode_context).get(key))
-    return value or None
 
 
 def _host_text(host: dict[str, Any] | None, key: str, *, fallback_key: str | None = None) -> str | None:

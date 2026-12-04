@@ -432,7 +432,6 @@ def promote_manifest_items(
         config: MediaforceConfig,
         manifest: dict[str, Any],
         indexes: list[int],
-        force: bool,
 ) -> PromotionResult:
     """Try every file; one file that cannot be published is held with its reason and the rest continue."""
     promoted_paths: list[Path] = []
@@ -441,7 +440,7 @@ def promote_manifest_items(
         item = manifest["items"][index]
         rel_path = str(item.get("rel_path") or item.get("source_path") or "")
         try:
-            promoted_paths.append(promote_one_item(connection, config, item, force=force))
+            promoted_paths.append(promote_one_item(connection, config, item))
             continue
         except PromotionWaiting as exc:
             held.append(HeldFile(rel_path, str(exc), waiting=True))
@@ -465,8 +464,7 @@ def promote_manifest_items(
     return PromotionResult(promoted_paths=promoted_paths, held=held)
 
 
-def promote_one_item(connection: DBClient, config: MediaforceConfig, item: dict[str, Any], *,
-                     force: bool) -> Path:
+def promote_one_item(connection: DBClient, config: MediaforceConfig, item: dict[str, Any]) -> Path:
     connection.commit()
     with delivery_lock(config.paths.db_path, int(item["library_item_id"])), archive_activity(config.paths.db_path) as available:
         if not available:
@@ -477,7 +475,6 @@ def promote_one_item(connection: DBClient, config: MediaforceConfig, item: dict[
             connection,
             config,
             item,
-            force=force,
             probe_media=probe_media,
             file_fingerprint=file_fingerprint,
             timestamp=timestamp,
