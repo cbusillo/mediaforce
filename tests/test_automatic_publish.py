@@ -308,10 +308,10 @@ def test_temporary_publish_failure_retries_without_holding_siblings(config: Medi
     ready_id, _, _ = _stage(config, "tv/Show/Season 1/ready.mkv", checked=True)
     promote = delivery.promote_one_item
 
-    def sometimes_wait(connection: DBClient, config: MediaforceConfig, item: dict[str, Any]) -> Path:
+    def sometimes_wait(publish_connection: DBClient, publish_config: MediaforceConfig, item: dict[str, Any]) -> Path:
         if item["library_item_id"] == waiting_id:
             raise PromotionWaiting("Waiting for enough free space.")
-        return promote(connection, config, item)
+        return promote(publish_connection, publish_config, item)
 
     with patch.object(delivery, "promote_one_item", side_effect=sometimes_wait):
         _run(config)
