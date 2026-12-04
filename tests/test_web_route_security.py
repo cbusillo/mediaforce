@@ -65,7 +65,7 @@ class WebRouteSecurityTests(unittest.TestCase):
             self.assertEqual(raised.exception.status_code, 400)
         self.assertEqual(len(calls), 1)
 
-    def test_keep_motion_original_routes_take_a_file_list_and_reject_invalid_ids(self) -> None:
+    def test_keep_motion_original_route_takes_a_file_list_and_rejects_invalid_ids(self) -> None:
         app = FastAPI()
         calls: list[tuple[str, str, object]] = []
         register_folder_routes(
@@ -77,13 +77,10 @@ class WebRouteSecurityTests(unittest.TestCase):
             validate_folder_outputs_action=lambda *_args: {},
             promote_folder_outputs_action=lambda *_args: {},
             keep_motion_held_originals_action=lambda prefix, ids: calls.append(("keep", prefix, ids)) or {"ok": True},
-            undo_motion_keep_action=lambda prefix, ids: calls.append(("undo", prefix, ids)) or {"ok": False},
         )
         keep = _route_endpoint(app, "/api/folders/{prefix:path}/keep-motion-original", "POST")
-        undo = _route_endpoint(app, "/api/folders/{prefix:path}/undo-keep-motion-original", "POST")
         self.assertEqual(asyncio.run(keep("/tv/Show/", _json_request({"library_item_ids": [7, 8]}))).status_code, 200)
-        self.assertEqual(asyncio.run(undo("tv/Show", _json_request({"library_item_ids": [7]}))).status_code, 409)
-        self.assertEqual(calls, [("keep", "tv/Show", [7, 8]), ("undo", "tv/Show", [7])])
+        self.assertEqual(calls, [("keep", "tv/Show", [7, 8])])
         for payload in (
             {},
             {"library_item_ids": []},
@@ -92,11 +89,10 @@ class WebRouteSecurityTests(unittest.TestCase):
             {"library_item_ids": ["7"]},
             {"library_item_ids": 7},
         ):
-            for endpoint in (keep, undo):
-                with self.subTest(payload=payload), self.assertRaises(HTTPException) as raised:
-                    asyncio.run(endpoint("tv/Show", _json_request(payload)))
-                self.assertEqual(raised.exception.status_code, 400)
-        self.assertEqual(len(calls), 2)
+            with self.subTest(payload=payload), self.assertRaises(HTTPException) as raised:
+                asyncio.run(keep("tv/Show", _json_request(payload)))
+            self.assertEqual(raised.exception.status_code, 400)
+        self.assertEqual(len(calls), 1)
 
     def test_put_original_back_route_takes_exactly_one_file(self) -> None:
         app = FastAPI()

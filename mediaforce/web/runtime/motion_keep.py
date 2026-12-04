@@ -1,10 +1,9 @@
-"""The owner's choice to keep files held for their motion pattern original, and undoing it.
+"""The owner's choice to keep files held for their motion pattern original.
 
 Some held files have no conversion Mediaforce can trust, so the owner can settle them instead: a kept
 file stops counting as work, keeps its reason on the page, and lets its season finish. The choice is
 stored per file and bound to the file's source. A changed source lapses it, so the new source is
-checked like any other file. Undoing it returns the file to held, where an earlier production hold
-lets it join production again once its motion pattern clears.
+checked like any other file.
 """
 
 import json
@@ -72,39 +71,6 @@ def keep_motion_held_originals(
         "ok": True,
         "kept_count": count,
         "message": f"Kept {_count(count, noun)} original.",
-    }
-
-
-def undo_motion_keep(
-        config: MediaforceConfig,
-        prefix: str,
-        library_item_ids: Collection[int],
-        *,
-        now_iso: str,
-) -> dict[str, Any]:
-    """Undo the keep-original choice for each named file in this scope, returning it to held."""
-    try:
-        with open_db(config.paths.db_path) as connection:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
-            noun, rows = _scoped_rows(connection, config, prefix, library_item_ids)
-            kept_ids = set(
-                connection.execute(
-                    select(motion_keep_decisions.c.library_item_id).where(
-                        motion_keep_decisions.c.library_item_id.in_(sorted(rows)),
-                    )
-                ).scalars()
-            )
-            if not kept_ids:
-                raise _Refused(f"These {noun}s are not kept original anymore. Refresh the page to see where they are.")
-            clear_motion_keep(connection, prefix, [rows[item_id] for item_id in sorted(kept_ids)], now_iso)
-    except _Refused as refused:
-        return refused.payload()
-    count = len(kept_ids)
-    held = "is held for its" if count == 1 else "are held for their"
-    return {
-        "ok": True,
-        "undone_count": count,
-        "message": f"{_count(count, noun).capitalize()} {held} motion pattern again.",
     }
 
 
