@@ -109,7 +109,7 @@ def test_real_local_work_entrypoints_wait_before_touching_files_or_database(work
             assert not purge_transient_artifacts(config, force=True)
 
 
-@pytest.mark.parametrize("argv", [["scan"], ["campaign", "tv/Show"]])
+@pytest.mark.parametrize("argv", [["scan"], ["evidence", "run"]])
 def test_cli_reports_a_window_refusal_without_a_traceback(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     from mediaforce import cli
 

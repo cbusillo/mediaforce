@@ -149,8 +149,8 @@ run to check a branch without touching the workstation's app or server.
 
 ## Command line
 
-The Mac app is the normal way to run Mediaforce. The CLI is for inspection,
-recovery and one-off runs; `uv run mediaforce --help` lists every command.
+The Mac app is the normal way to run Mediaforce. The CLI is for inspection and
+recovery; `uv run mediaforce --help` lists every command.
 
 - `scan [--prefix tv/Show]`: refresh inventory with `ffprobe` metadata (and
   configured Plex and TMDB metadata on a full scan). Inventory also refreshes
@@ -169,15 +169,11 @@ recovery and one-off runs; `uv run mediaforce --help` lists every command.
   with the database. Needs you explains known original-file problems. When a
   check fails unexpectedly, the technical details go to the log. Agents do
   not write confirmations or delete originals.
-- `report`, `content-kinds`, `quality-memory`, `target-defaults`,
+- `content-kinds`, `quality-memory`, `target-defaults`,
   `target-production-evidence`, `staged-integrity SCOPE [--details]`:
   read-only reports.
 - `backfill-approval-boundaries [--apply]`: record saved approvals missing
   from the learning tables; without `--apply` it only reports.
-- `campaign`, `run`, `plan`, `review`, `encode`, `validate`, `compare`,
-  `promote`, `approve`: the manual run path over a run manifest (written under
-  `~/Library/Application Support/mediaforce/runs/`; later commands default to
-  the latest). `promote` is an explicit override of automatic publishing.
 
 ## How the background work behaves
 

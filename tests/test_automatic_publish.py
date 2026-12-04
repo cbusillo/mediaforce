@@ -6,7 +6,6 @@ from dataclasses import replace
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NoReturn
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -16,7 +15,6 @@ from storage_outage import storage_outage
 from test_controller_work_window import configure_controller_night, controller_clock
 from sqlalchemy import select
 
-from mediaforce import cli
 from mediaforce.web.runtime.archive_cleanup import clear_archive_cleanup_action
 from mediaforce.web.runtime.app_item import item_payload
 from mediaforce.web.runtime.completed_runtime import list_completed_folders
@@ -580,68 +578,16 @@ def test_shutdown_stops_between_files(config: MediaforceConfig) -> None:
     assert _status(config, second) == "validated"
 
 
-def test_cli_review_and_legacy_cli_output_do_not_auto_publish(
-    config: MediaforceConfig,
+@pytest.mark.parametrize("origin", ["cli-review", "cli"])
+def test_stored_cli_review_and_legacy_cli_output_do_not_auto_publish(
+    config: MediaforceConfig, origin: str
 ) -> None:
-    item_id, item, staged = _stage(config, "tv/Show/Season 1/review.mkv", checked=True)
-
-    def encode(*_args: Any, **kwargs: Any) -> list[Any]:
-        with open_db(config.paths.db_path) as connection:
-            connection.execute(
-                staged_artifacts.update()
-                .where(staged_artifacts.c.library_item_id == item_id)
-                .values(encode_origin=kwargs["encode_context"]["origin"])
-            )
-            connection.commit()
-        return [
-            SimpleNamespace(
-                staging_path=staged,
-                staging_size_bytes=3,
-                source_size_bytes=18,
-                chosen_crf=30,
-                quality_metric="ssim",
-                quality_score=1,
-            )
-        ]
-
-    with (
-        open_db(config.paths.db_path) as connection,
-        patch.object(cli, "encode_manifest_items", side_effect=encode),
-        patch.object(cli, "_print_manifest_item"),
-        patch.object(
-            cli,
-            "validate_manifest_items",
-            return_value=[
-                {
-                    "passed": True,
-                    "source_size_bytes": 18,
-                    "staged_size_bytes": 3,
-                    "bytes_saved": 15,
-                    "checks": [],
-                }
-            ],
-        ),
-        patch.object(cli, "generate_compare_clips", return_value=[]),
-    ):
-        cli._run_review(
-            connection,
-            config,
-            config.paths.project_root / f"manifest-{item_id}.json",
-            {"items": [item]},
-            index=0,
-            overwrite=True,
-            duration=8,
-            timestamps=None,
-            output_dir=config.paths.review_dir,
-            play=False,
-        )
-    _run(config)
-    assert _status(config, item_id) == "validated"
+    item_id, item, _ = _stage(config, "tv/Show/Season 1/review.mkv", checked=True)
     with open_db(config.paths.db_path) as connection:
         connection.execute(
             staged_artifacts.update()
             .where(staged_artifacts.c.library_item_id == item_id)
-            .values(encode_origin="cli")
+            .values(encode_origin=origin)
         )
         connection.commit()
     _run(config)

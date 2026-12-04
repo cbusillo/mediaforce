@@ -18445,7 +18445,6 @@ raise SystemExit(0)
                     output_dir=self.root / "review-compare",
                     duration_seconds=8.0,
                     timestamps=None,
-                    play=False,
                 )
 
         auto_mock.assert_called_once()
