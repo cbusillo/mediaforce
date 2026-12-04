@@ -25604,7 +25604,7 @@ raise SystemExit(0)
 
         with open_db(self.config.paths.db_path) as connection:
             kept = connection.execute(select(library_items).where(library_items.c.id == item_id)).mappings().one()
-            motion_keep_runtime.clear_motion_keep(connection, season, [kept], web_app._now_iso())
+            motion_keep_runtime.clear_motion_keep(connection, season, [dict(kept)], web_app._now_iso())
         sweep()
 
         self.assertEqual(joined, [(item_id,)])
