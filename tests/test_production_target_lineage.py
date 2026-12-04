@@ -541,7 +541,6 @@ def test_real_promotion_transaction_owns_receipt_and_rollback(
             side_effect=append_or_fail,
         ):
             kwargs = dict(
-                force=False,
                 probe_media=lambda _path: probe,
                 file_fingerprint=lambda *_args: "output-stat",
                 timestamp=lambda: "2026-07-26T21:03:00+00:00",
@@ -874,7 +873,7 @@ def test_persisted_manifest_encode_validate_promote_retains_eligible_lineage(
                 connection, config, manifest, [0]
             )
             assert validation[0]["passed"] is True
-            execution.promote_manifest_items(connection, config, manifest, [0], False)
+            execution.promote_manifest_items(connection, config, manifest, [0])
         report = load_target_production_report(
             connection, observation_id=row["observation_id"]
         )

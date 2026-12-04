@@ -435,7 +435,6 @@ def test_promotion_reserve_preflight_is_atomic_before_any_move(tmp_path: Path) -
             cast(DBClient, _Connection()),
             cast(MediaforceConfig, config),
             {**_item(source), "library_item_id": 1},
-            force=False,
             probe_media=lambda _path: None,
             file_fingerprint=lambda *_args: "unused",
             timestamp=lambda: "unused",

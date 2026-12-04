@@ -240,13 +240,14 @@ Mediaforce's SQLite schema.
 - Persist the queued or running state, commit it, perform the media work, then
   use a short transaction to persist completion or failure state.
 - Keep heartbeat, cancellation, polling, and recovery writes independent from
-  media-process lifetimes so CLI and web workers can make progress together.
+  media-process lifetimes so maintenance commands and the server can make
+  progress together.
 - Flush pending catalog writes before media probes, and commit promotion state
   per item before the next item starts probing.
 - Recheck stale worker leases while holding a short SQLite write claim, persist
   the ownership transition, then perform retry cleanup without that claim.
-- Record standalone CLI ownership with the encode event so web recovery does
-  not remove artifacts while that process is still active.
+- Keep honoring standalone CLI ownership that earlier versions recorded on an
+  encode event, so recovery never removes artifacts a live process still owns.
 - Treat failure-event persistence as secondary to the original media failure.
   Commit successful encode or promotion state first, and retain event failures
   as diagnostics without replacing the primary result or exception.

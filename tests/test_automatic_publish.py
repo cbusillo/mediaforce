@@ -6,7 +6,6 @@ from dataclasses import replace
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NoReturn
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -16,7 +15,6 @@ from storage_outage import storage_outage
 from test_controller_work_window import configure_controller_night, controller_clock
 from sqlalchemy import select
 
-from mediaforce import cli
 from mediaforce.web.runtime.archive_cleanup import clear_archive_cleanup_action
 from mediaforce.web.runtime.app_item import item_payload
 from mediaforce.web.runtime.completed_runtime import list_completed_folders
@@ -310,10 +308,10 @@ def test_temporary_publish_failure_retries_without_holding_siblings(config: Medi
     ready_id, _, _ = _stage(config, "tv/Show/Season 1/ready.mkv", checked=True)
     promote = delivery.promote_one_item
 
-    def sometimes_wait(connection: DBClient, config: MediaforceConfig, item: dict[str, Any], *, force: bool) -> Path:
+    def sometimes_wait(publish_connection: DBClient, publish_config: MediaforceConfig, item: dict[str, Any]) -> Path:
         if item["library_item_id"] == waiting_id:
             raise PromotionWaiting("Waiting for enough free space.")
-        return promote(connection, config, item, force=force)
+        return promote(publish_connection, publish_config, item)
 
     with patch.object(delivery, "promote_one_item", side_effect=sometimes_wait):
         _run(config)
@@ -419,7 +417,7 @@ def test_manual_delivery_after_automatic_delivery_preserves_original(config: Med
     _, item, _ = _stage(config, "tv/Show/Season 1/one.mkv")
     _run(config)
     with open_db(config.paths.db_path) as connection:
-        path = delivery.promote_one_item(connection, config, item, force=False)
+        path = delivery.promote_one_item(connection, config, item)
         checked = delivery.validate_one_item(connection, config, item)
     assert checked["passed"]
     assert path.read_bytes() == b"av1"
@@ -515,8 +513,6 @@ def test_unknown_failure_retries_then_holds_without_stopping_siblings(
         connection: DBClient,
         config: MediaforceConfig,
         item: dict[str, Any],
-        *,
-        force: bool,
     ) -> Path:
         nonlocal failed_calls
         if item["library_item_id"] == failed_id:
@@ -524,7 +520,7 @@ def test_unknown_failure_retries_then_holds_without_stopping_siblings(
             if intermittent_storage_wait and failed_calls % 2 == 0:
                 raise ConnectionError("storage unavailable")
             raise RuntimeError("unclassified failure")
-        return promote(connection, config, item, force=force)
+        return promote(connection, config, item)
 
     with patch.object(delivery, "promote_one_item", side_effect=fail) as attempts:
         for _ in range(delivery.UNKNOWN_FAILURE_RETRY_LIMIT * 2 + 2):
@@ -562,10 +558,8 @@ def test_shutdown_stops_between_files(config: MediaforceConfig) -> None:
         connection: DBClient,
         config: MediaforceConfig,
         item: dict[str, Any],
-        *,
-        force: bool,
     ) -> Path:
-        result = promote(connection, config, item, force=force)
+        result = promote(connection, config, item)
         stop.set()
         return result
 
@@ -580,68 +574,16 @@ def test_shutdown_stops_between_files(config: MediaforceConfig) -> None:
     assert _status(config, second) == "validated"
 
 
-def test_cli_review_and_legacy_cli_output_do_not_auto_publish(
-    config: MediaforceConfig,
+@pytest.mark.parametrize("origin", ["cli-review", "cli"])
+def test_stored_cli_review_and_legacy_cli_output_do_not_auto_publish(
+    config: MediaforceConfig, origin: str
 ) -> None:
-    item_id, item, staged = _stage(config, "tv/Show/Season 1/review.mkv", checked=True)
-
-    def encode(*_args: Any, **kwargs: Any) -> list[Any]:
-        with open_db(config.paths.db_path) as connection:
-            connection.execute(
-                staged_artifacts.update()
-                .where(staged_artifacts.c.library_item_id == item_id)
-                .values(encode_origin=kwargs["encode_context"]["origin"])
-            )
-            connection.commit()
-        return [
-            SimpleNamespace(
-                staging_path=staged,
-                staging_size_bytes=3,
-                source_size_bytes=18,
-                chosen_crf=30,
-                quality_metric="ssim",
-                quality_score=1,
-            )
-        ]
-
-    with (
-        open_db(config.paths.db_path) as connection,
-        patch.object(cli, "encode_manifest_items", side_effect=encode),
-        patch.object(cli, "_print_manifest_item"),
-        patch.object(
-            cli,
-            "validate_manifest_items",
-            return_value=[
-                {
-                    "passed": True,
-                    "source_size_bytes": 18,
-                    "staged_size_bytes": 3,
-                    "bytes_saved": 15,
-                    "checks": [],
-                }
-            ],
-        ),
-        patch.object(cli, "generate_compare_clips", return_value=[]),
-    ):
-        cli._run_review(
-            connection,
-            config,
-            config.paths.project_root / f"manifest-{item_id}.json",
-            {"items": [item]},
-            index=0,
-            overwrite=True,
-            duration=8,
-            timestamps=None,
-            output_dir=config.paths.review_dir,
-            play=False,
-        )
-    _run(config)
-    assert _status(config, item_id) == "validated"
+    item_id, item, _ = _stage(config, "tv/Show/Season 1/review.mkv", checked=True)
     with open_db(config.paths.db_path) as connection:
         connection.execute(
             staged_artifacts.update()
             .where(staged_artifacts.c.library_item_id == item_id)
-            .values(encode_origin="cli")
+            .values(encode_origin=origin)
         )
         connection.commit()
     _run(config)
@@ -842,7 +784,7 @@ def test_manual_publish_waiting_for_encode_rechecks_validation(config: Mediaforc
         with open_db(config.paths.db_path) as connection:
             started.set()
             try:
-                delivery.promote_one_item(connection, config, item, force=False)
+                delivery.promote_one_item(connection, config, item)
             except Exception as exc:
                 failures.append(exc)
     with delivery_lock(config.paths.db_path, item_id):
@@ -968,7 +910,7 @@ def test_owner_cleanup_preserves_an_original_during_publication(config: Mediafor
     def publish() -> None:
         with open_db(config.paths.db_path) as connection:
             try:
-                execution.promote_one_item(connection, config, item, force=False)
+                execution.promote_one_item(connection, config, item)
             except Exception as exc:
                 failures.append(exc)
     with patch.object(execution, "probe_media", side_effect=probe):
@@ -1625,7 +1567,7 @@ def test_an_install_hold_keeps_every_library_change_waiting(config: MediaforceCo
     record = _hold_for_install(config)
 
     with open_db(config.paths.db_path) as connection, pytest.raises(PromotionWaiting, match="updating"):
-        execution.promote_one_item(connection, config, waiting, force=False)
+        execution.promote_one_item(connection, config, waiting)
     put_back = put_original_back_action(config, "tv/Show/Season 1", published_id)
     cleanup = clear_archive_cleanup_action(config)
 
@@ -1717,10 +1659,10 @@ def test_redo_only_replaces_the_current_copy_after_validation(config: Mediaforce
         with patch("mediaforce.execution.probe_media", return_value=_probe()):
             assert validate_one_item(connection, config, item)["passed"] is passes
             if passes:
-                promote_one_item(connection, config, item, force=False)
+                promote_one_item(connection, config, item)
             else:
                 with pytest.raises(RuntimeError, match="must be validated"):
-                    promote_one_item(connection, config, item, force=True)
+                    promote_one_item(connection, config, item)
     assert current.read_bytes() == (b"v2" if passes else previous)
     assert original.read_bytes() == b"original media file"
     if passes:

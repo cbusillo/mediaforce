@@ -38,7 +38,6 @@ from mediaforce.library.evidence_worker import _commit_evidence_summary
 from mediaforce.tuning.content_intent_observations import content_intent_replay_context
 from mediaforce.tuning.production_lineage import seal_lineage
 from mediaforce.core.evidence import stable_json_hash
-from mediaforce.library.run_manifests import select_candidates
 from mediaforce.web.runtime.archive_cleanup import clear_archive_cleanup_action
 
 
@@ -268,7 +267,7 @@ def test_real_publishes_preserve_source_measurements_and_backup_locations(connec
                                                            validation_json='{"passed":true}', validated_at=timestamp(), updated_at=timestamp()))
         connection.commit()
         promote_one_item(connection, config, {"library_item_id": item_id, "source_path": str(source_path),
-                                             "rel_path": "tv/Show/episode.mkv", "media_root": "tv"}, force=False,
+                                             "rel_path": "tv/Show/episode.mkv", "media_root": "tv"},
                          probe_media=lambda _path: _probe(), file_fingerprint=file_fingerprint, timestamp=timestamp,
                          record_event=lambda *_args: None, reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(
                              allowed=True, waiting_reason=None, required_by_volume={}))
@@ -309,7 +308,7 @@ def test_remakes_and_output_analysis_preserve_historical_original_reads(connecti
                                                            validated_at=timestamp(), validation_json='{"passed":true}'))
         assert load_source_evidence(connection, history["id"]).traits == original.traits
         promote_one_item(connection, _config(tmp_path), {"library_item_id": history["id"], "source_path": str(history["path"]),
-                                                         "rel_path": "tv/Show/episode.mkv", "media_root": "tv"}, force=False,
+                                                         "rel_path": "tv/Show/episode.mkv", "media_root": "tv"},
                          probe_media=lambda _path: _probe(), file_fingerprint=file_fingerprint, timestamp=timestamp,
                          record_event=lambda *_args: None, reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(
                              allowed=True, waiting_reason=None, required_by_volume={}))
@@ -410,7 +409,7 @@ def test_publish_commit_failure_reconciles_durable_outcome(connection: DBClient,
         commit()
 
     item = {"library_item_id": item_id, "source_path": str(source), "rel_path": "tv/Show/episode.mkv", "media_root": "tv"}
-    kwargs = {"force": False, "probe_media": lambda _path: _probe(), "file_fingerprint": file_fingerprint,
+    kwargs = {"probe_media": lambda _path: _probe(), "file_fingerprint": file_fingerprint,
               "timestamp": timestamp, "record_event": lambda *_args: None,
               "reserve_preflight": lambda *_args, **_kwargs: ReservePreflight(allowed=True, waiting_reason=None, required_by_volume={})}
     with patch.object(connection, "commit", side_effect=interrupted_commit), pytest.raises(RuntimeError, match="final commit"):
@@ -482,7 +481,7 @@ def _remake_history(connection: DBClient, root: Path, history: dict[str, Any]) -
                                "source_size_bytes": item["size_bytes"], "source_video_codec": "av1", "staging_path": str(staged),
                                "staging_size_bytes": staged.stat().st_size, "encode_completed_at": now})))
     promote_one_item(connection, _config(root), {"library_item_id": history["id"], "source_path": str(history["path"]),
-                                               "rel_path": "tv/Show/episode.mkv", "media_root": "tv"}, force=False,
+                                               "rel_path": "tv/Show/episode.mkv", "media_root": "tv"},
                      probe_media=lambda _path: _probe(), file_fingerprint=file_fingerprint, timestamp=timestamp,
                      record_event=lambda *_args: None, reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(
                          allowed=True, waiting_reason=None, required_by_volume={}))
@@ -764,7 +763,7 @@ def test_publish_missing_source_keeps_previous_success_behavior(connection: DBCl
 
     with patch("mediaforce.encoding.source_publication.observe_file", side_effect=observe):
         published = promote_one_item(connection, _config(tmp_path), {"library_item_id": history["id"], "source_path": str(history["path"]),
-                                                               "rel_path": "tv/Show/episode.mkv", "media_root": "tv"}, force=False,
+                                                               "rel_path": "tv/Show/episode.mkv", "media_root": "tv"},
                                  probe_media=lambda _path: _probe(), file_fingerprint=file_fingerprint, timestamp=timestamp,
                                  record_event=lambda _connection, _item, event, details: recorded.append((event, details)),
                                  reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(
@@ -870,7 +869,7 @@ def test_interrupted_owner_cleanup_reconciles_on_next_cleanup(connection: DBClie
         assert clear_archive_cleanup_action(config)["ok"]
 
 
-@pytest.mark.parametrize("reader", ["acquisition", "selection", "restore"])
+@pytest.mark.parametrize("reader", ["acquisition", "restore"])
 def test_global_source_evidence_scans_are_once_per_pass(connection: DBClient, tmp_path: Path, reader: str) -> None:
     history = _history(connection, tmp_path)
     restore_published_source_evidence(connection, apply=True)
@@ -882,8 +881,6 @@ def test_global_source_evidence_scans_are_once_per_pass(connection: DBClient, tm
     with patch.object(connection, "execute", wraps=execute) as queries:
         if reader == "acquisition":
             load_fingerprint_acquisition_items(connection, _config(tmp_path), "tv/Show")
-        elif reader == "selection":
-            select_candidates(connection, _config(tmp_path), statuses=[original["status"]], prefixes=[], limit=None)
         else:
             plan = history["plan"]
             connection.execute(update(encode_jobs).values(manifest_indexes_json=None))
@@ -1106,7 +1103,7 @@ def _published(connection: DBClient, root: Path, original_name: str) -> dict[str
     connection.commit()
     promote_one_item(connection, _config(root), {"library_item_id": item_id, "source_path": str(source),
                                                  "rel_path": f"tv/Show/Season 1/{original_name}", "media_root": "tv"},
-                     force=False, probe_media=lambda _path: _probe(), file_fingerprint=file_fingerprint, timestamp=timestamp,
+                     probe_media=lambda _path: _probe(), file_fingerprint=file_fingerprint, timestamp=timestamp,
                      record_event=lambda *_args: None,
                      reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(allowed=True, waiting_reason=None,
                                                                                   required_by_volume={}))

@@ -14180,7 +14180,7 @@ raise SystemExit(0)
             with patch("mediaforce.execution.probe_media", return_value=promoted_probe), patch(
                     "mediaforce.execution.file_fingerprint", return_value="promoted-fingerprint"
             ):
-                destination_path = execution.promote_one_item(connection, self.config, item, force=False)
+                destination_path = execution.promote_one_item(connection, self.config, item)
 
             with open_db(self.config.paths.db_path) as reader:
                 committed_status = reader.execute(
@@ -14274,7 +14274,7 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as connection, patch(
                 "mediaforce.execution.probe_media", return_value=promoted_probe
         ), patch("mediaforce.execution.file_fingerprint", return_value="promoted-fingerprint"):
-            destination_path = execution.promote_one_item(connection, self.config, item, force=False)
+            destination_path = execution.promote_one_item(connection, self.config, item)
 
         self.assertTrue(destination_path.exists())
         self.assertFalse(staging_path.exists())
@@ -14289,7 +14289,6 @@ raise SystemExit(0)
                 connection,
                 self.config,
                 item,
-                force=False,
                 probe_media=Mock(),
                 file_fingerprint=Mock(),
                 timestamp=web_app._now_iso,
@@ -14309,14 +14308,14 @@ raise SystemExit(0)
             Path("/library/tv/show/e3.mkv"),
         ]
 
-        def fake_promote(_connection: Any, _config: Any, item: dict[str, Any], *, force: bool) -> Path:
+        def fake_promote(_connection: Any, _config: Any, item: dict[str, Any]) -> Path:
             outcome = outcomes[int(item["rel_path"][-5])]
             if isinstance(outcome, Exception):
                 raise outcome
             return outcome
 
         with patch("mediaforce.execution.promote_one_item", side_effect=fake_promote):
-            result = execution.promote_manifest_items(Mock(), self.config, manifest, [0, 1, 2, 3], force=False)
+            result = execution.promote_manifest_items(Mock(), self.config, manifest, [0, 1, 2, 3])
 
         self.assertEqual(result.promoted_paths, [Path("/library/tv/show/e3.mkv")])
         self.assertEqual(
@@ -14330,7 +14329,7 @@ raise SystemExit(0)
         promote = Mock(side_effect=[staging_runtime.PromotionRestoreError("could not restore"), Path("/x")])
 
         with patch("mediaforce.execution.promote_one_item", promote):
-            result = execution.promote_manifest_items(Mock(), self.config, manifest, [0, 1, 2], force=False)
+            result = execution.promote_manifest_items(Mock(), self.config, manifest, [0, 1, 2])
 
         self.assertEqual(promote.call_count, 1)
         self.assertEqual(result.promoted_paths, [])
@@ -14368,7 +14367,7 @@ raise SystemExit(0)
 
             with patch("mediaforce.execution.probe_media", side_effect=RuntimeError("probe failed")):
                 with self.assertRaisesRegex(RuntimeError, "probe failed"):
-                    execution.promote_one_item(connection, self.config, item, force=False)
+                    execution.promote_one_item(connection, self.config, item)
 
             library_row = self._library_item_value(connection, item_id, library_items.c.status)
             staged_row = self._staged_artifact_value(
@@ -14440,7 +14439,7 @@ raise SystemExit(0)
             ):
                 with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
                     with patch.object(connection, "execute", side_effect=fail_library_update):
-                        execution.promote_one_item(connection, self.config, item, force=False)
+                        execution.promote_one_item(connection, self.config, item)
 
             library_row = self._library_item_value(connection, item_id, library_items.c.status)
             staged_row = self._staged_artifact_value(
@@ -14518,7 +14517,7 @@ raise SystemExit(0)
             with patch("mediaforce.execution.probe_media", return_value=promoted_probe), patch(
                     "mediaforce.execution.file_fingerprint", return_value="promoted-fingerprint"
             ):
-                execution.promote_one_item(connection, custom_config, item, force=False)
+                execution.promote_one_item(connection, custom_config, item)
 
             library_row = self._library_item_value(
                 connection,
@@ -14583,7 +14582,7 @@ raise SystemExit(0)
                 "mediaforce.execution._record_event",
                 side_effect=sqlite3.OperationalError("database is locked"),
             ):
-                destination_path = execution.promote_one_item(connection, self.config, item, force=False)
+                destination_path = execution.promote_one_item(connection, self.config, item)
 
         with open_db(self.config.paths.db_path) as connection:
             status = connection.execute(
@@ -18445,7 +18444,6 @@ raise SystemExit(0)
                     output_dir=self.root / "review-compare",
                     duration_seconds=8.0,
                     timestamps=None,
-                    play=False,
                 )
 
         auto_mock.assert_called_once()
@@ -23646,8 +23644,6 @@ raise SystemExit(0)
                     config: MediaforceConfig,
                     manifest: folder_actions_runtime.ManifestPayload,
                     indexes: list[int],
-                    *,
-                    force: bool,
             ) -> execution.PromotionResult:
                 # Moving the file into the library takes time; other work commits meanwhile.
                 self_test._write_from_another_connection("other")
@@ -23706,8 +23702,6 @@ raise SystemExit(0)
                     config: MediaforceConfig,
                     manifest: folder_actions_runtime.ManifestPayload,
                     indexes: list[int],
-                    *,
-                    force: bool,
             ) -> execution.PromotionResult:
                 promoted_rel_paths.extend(str(manifest["items"][index]["rel_path"]) for index in indexes)
                 return execution.PromotionResult(promoted_paths=[folder / "ready.mkv"], held=[])
@@ -23752,8 +23746,6 @@ raise SystemExit(0)
                     config: MediaforceConfig,
                     manifest: folder_actions_runtime.ManifestPayload,
                     indexes: list[int],
-                    *,
-                    force: bool,
             ) -> execution.PromotionResult:
                 return execution.PromotionResult(
                     promoted_paths=[],
@@ -23795,8 +23787,6 @@ raise SystemExit(0)
                     config: MediaforceConfig,
                     manifest: folder_actions_runtime.ManifestPayload,
                     indexes: list[int],
-                    *,
-                    force: bool,
             ) -> execution.PromotionResult:
                 failed = [execution.HeldFile(f"tv/show/f{index}.avi", "Could not publish", waiting=False) for index in range(4)]
                 unsafe = execution.HeldFile("tv/show/last.avi", "Check this file now", waiting=False, unsafe=True)
@@ -23885,11 +23875,8 @@ raise SystemExit(0)
                     config: MediaforceConfig,
                     manifest: folder_actions_runtime.ManifestPayload,
                     indexes: list[int],
-                    *,
-                    force: bool,
             ) -> execution.PromotionResult:
                 self_test.assertEqual(indexes, [])
-                self_test.assertFalse(force)
                 return execution.PromotionResult(promoted_paths=[], held=[])
 
         self_test = self
@@ -23926,11 +23913,8 @@ raise SystemExit(0)
                     config: MediaforceConfig,
                     manifest: folder_actions_runtime.ManifestPayload,
                     indexes: list[int],
-                    *,
-                    force: bool,
             ) -> execution.PromotionResult:
                 self_test.assertEqual(indexes, [0])
-                self_test.assertFalse(force)
                 return execution.PromotionResult(promoted_paths=[], held=[])
 
         self_test = self
@@ -24071,10 +24055,7 @@ raise SystemExit(0)
                     config: MediaforceConfig,
                     manifest: folder_actions_runtime.ManifestPayload,
                     indexes: list[int],
-                    *,
-                    force: bool,
             ) -> execution.PromotionResult:
-                self_test.assertFalse(force)
                 promoted_item_ids.extend(
                     int(manifest["items"][index]["library_item_id"])
                     for index in indexes
@@ -25662,19 +25643,18 @@ raise SystemExit(0)
         self.assertNotEqual(clear_job["status"], "stopped")
         self.assertNotEqual(object_dict(selected).get("job_id"), "kept-job")
 
-    def test_publishing_refuses_a_kept_file_even_when_forced(self) -> None:
+    def test_publishing_refuses_a_kept_file(self) -> None:
         source_path, staging_path, item = self._promotion_with_other_active_encode("episode-kept")
         self._record_keep(int(item["library_item_id"]))
 
-        for force in (False, True):
-            with self.subTest(force=force), open_db(self.config.paths.db_path) as connection, \
-                    self.assertRaises(staging_runtime.PromotionWaiting) as refused:
-                staging_runtime.promote_one_item(
-                    connection, self.config, item, force=force, probe_media=Mock(), file_fingerprint=Mock(),
-                    timestamp=web_app._now_iso, record_event=Mock(),
-                    reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(True, None, {}),
-                )
-            self.assertEqual(refused.exception.reason_code, "kept_original")
+        with open_db(self.config.paths.db_path) as connection, \
+                self.assertRaises(staging_runtime.PromotionWaiting) as refused:
+            staging_runtime.promote_one_item(
+                connection, self.config, item, probe_media=Mock(), file_fingerprint=Mock(),
+                timestamp=web_app._now_iso, record_event=Mock(),
+                reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(True, None, {}),
+            )
+        self.assertEqual(refused.exception.reason_code, "kept_original")
 
         self.assertTrue(source_path.exists())
         self.assertTrue(staging_path.exists())
@@ -29851,8 +29831,8 @@ raise SystemExit(0)
         source = self._create_source_file("local-cli-custody.mkv")
         details = manifest_runtime._encode_event_details(manifest_path=Path("local.json"), index=0,
             item={"source_size_bytes": 1}, source_path=source, host=None,
-            encode_context={"origin": "cli-production", "owner_pid": 12345})
-        details["encode_started_at"] = web_app._now_iso()
+            encode_context={"origin": "cli-production"})
+        details.update(encode_owner_pid=12345, encode_started_at=web_app._now_iso())
         with open_db(self.config.paths.db_path) as connection:
             item_id = self._insert_library_item(connection, source, status="encoding")
             connection.execute(item_events.insert().values(library_item_id=item_id, created_at=web_app._now_iso(),
@@ -30051,51 +30031,6 @@ raise SystemExit(0)
             self.assertTrue(output.exists())
             self.assertEqual(output.read_text(), "completed CLI output")
             self.assertIsNotNone(self._staged_artifact_value(connection, item_id, staged_artifacts.c.staging_path))
-
-    def test_cli_publication_waits_for_cleanup_without_holding_sqlite_write_lock(self) -> None:
-        from mediaforce.encoding import manifest as encoder_manifest
-        source = self._create_source_file("publication.mkv")
-        with open_db(self.config.paths.db_path) as connection:
-            item_id = self._insert_library_item(connection, source)
-            connection.commit()
-            attempting = threading.Event()
-            published = threading.Event()
-            errors: list[BaseException] = []
-            actual_lock = encoder_manifest.locked_encode_dispatch
-            def observed_lock(*args: Any, **kwargs: Any) -> Any:
-                attempting.set()
-                return actual_lock(*args, **kwargs)
-            def publish() -> None:
-                try:
-                    with open_db(self.config.paths.db_path) as producer:
-                        encoder_manifest._publish_encode_started(producer, item_id,
-                            {"encode_origin": "cli", "encode_owner_pid": 12345},
-                            execution._record_event, timestamp=web_app._now_iso)
-                    published.set()
-                except BaseException as exc:
-                    errors.append(exc)
-            thread = threading.Thread(target=publish)
-            with patch.object(encoder_manifest, "locked_encode_dispatch", side_effect=observed_lock):
-                try:
-                    with encode_runtime._locked_encode_dispatch(connection):
-                        thread.start()
-                        self.assertTrue(attempting.wait(5), str(errors))
-                        self.assertFalse(published.is_set())
-                        with open_db(self.config.paths.db_path) as observer:
-                            observer.exec_driver_sql("PRAGMA busy_timeout=100")
-                            observer.exec_driver_sql("BEGIN IMMEDIATE")
-                            self.assertEqual(observer.execute(select(func.count()).select_from(item_events)
-                                .where(item_events.c.library_item_id == item_id)
-                                .where(item_events.c.event_type == "encoding_started")).scalar_one(), 0)
-                            observer.exec_driver_sql("ROLLBACK")
-                finally:
-                    if thread.ident is not None:
-                        thread.join(timeout=5)
-            self.assertFalse(thread.is_alive())
-            self.assertEqual(errors, [])
-            self.assertTrue(published.is_set())
-            connection.commit()
-            self.assertEqual(self._library_item_value(connection, item_id, library_items.c.status)["status"], "encoding")
 
     def test_schedule_cleanup_leaves_database_writable(self) -> None:
         self._write_manifest("schedule-lock.json", [{"staging_path": str(self._staging_path("schedule-lock.mkv"))}])

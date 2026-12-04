@@ -697,8 +697,6 @@ class PromoteManifestItemsFn(Protocol):
             config: MediaforceConfig,
             manifest: ManifestPayload,
             indexes: list[int],
-            *,
-            force: bool,
     ) -> PromotionResult:
         ...
 
@@ -1778,7 +1776,7 @@ def promote_folder_outputs_action(
         if items:
             manifest: ManifestPayload = {"items": items}
             _end_scope_check_snapshot(connection)
-            result = promote_manifest_items_fn(connection, config, manifest, list(range(len(items))), force=False)
+            result = promote_manifest_items_fn(connection, config, manifest, list(range(len(items))))
             promoted_paths = result.promoted_paths
             held.extend(result.held)
     promoted_count = len(promoted_paths)

@@ -6,22 +6,16 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import bindparam
-from sqlalchemy import or_
-from sqlalchemy import outerjoin
-from sqlalchemy import select
 from sqlalchemy import update
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import library_items
 from mediaforce.core.db_tables import run_manifests
-from mediaforce.core.db_tables import staged_artifacts
-from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES
-from mediaforce.library.workflow_state import derive_item_workflow_state
 from mediaforce.core.type_defs import object_dict
 from mediaforce.library.candidate_selection import OlderSeasonOverrideSelection, candidate_rank_key, project_candidates
-from mediaforce.library.media_scopes import resolve_media_scope, resolve_media_scopes, scope_rel_path_filter
+from mediaforce.library.media_scopes import resolve_media_scope
 from mediaforce.library.planner import build_manifest_item, recommend_item
 from mediaforce.library.scanner import scan_library
 from mediaforce.library.source_evidence import load_source_evidence, load_source_evidence_context
@@ -46,16 +40,13 @@ def _selection_recommendation(
     )
 
 
-def select_candidates(
+def select_encode_candidates(
         connection: DBClient,
         config: MediaforceConfig,
         *,
-        statuses: list[str],
         prefixes: list[str],
         limit: int | None,
         now: datetime | None = None,
-        buckets: list[str] | None = None,
-        require_encode_lane: bool = False,
         manual_override_prefix: str | None = None,
         manual_override_prefixes: list[str] | tuple[str, ...] | None = None,
         include_library_item_ids: Collection[int] | None = None,
@@ -65,122 +56,52 @@ def select_candidates(
         for item_id in include_library_item_ids
         if int(item_id) > 0
     }
-    if require_encode_lane:
-        projected = project_candidates(
-            connection,
-            config,
-            prefixes=prefixes,
-            statuses=set(statuses),
-            now=now,
-            manual_override_prefix=manual_override_prefix,
-            manual_override_prefixes=manual_override_prefixes,
-        )
-        ranked: list[tuple[Any, dict[str, Any]]] = []
-        for decision in projected:
-            if (
-                    not decision.eligible
-                    or (included_item_ids is not None and decision.item_id not in included_item_ids)
-            ):
-                continue
-            recommendation_bucket, recommendation_score, recommendation_reason = _selection_recommendation(
-                decision.row,
-                config,
-            )
-            if buckets and recommendation_bucket not in buckets:
-                continue
-            ranked.append(
-                (
-                    candidate_rank_key(
-                        decision,
-                        recommendation_score=recommendation_score,
-                        size_bytes=int(decision.row["size_bytes"] or 0),
-                    ),
-                    {
-                        **decision.row,
-                        "recommendation": recommendation_bucket,
-                        "priority_score": recommendation_score,
-                        "recommendation_reason": recommendation_reason,
-                        "_selection_decision": decision,
-                    },
-                )
-            )
-        ranked.sort(key=lambda value: value[0])
-        rows = [row for _, row in ranked]
-        if limit is not None:
-            rows = rows[:limit]
-        context = load_source_evidence_context(connection) if rows else None
-        for position, row in enumerate(rows, start=1):
-            decision = row.pop("_selection_decision")
-            row["selection_provenance"] = decision.provenance(rank_position=position)
-            row["original_source_evidence"] = load_source_evidence(connection, int(row["id"]), context=context).to_reference()
-        return rows
-
-    joined_tables = outerjoin(
-        library_items,
-        staged_artifacts,
-        staged_artifacts.c.library_item_id == library_items.c.id,
-    )
-    query = (
-        select(
-            library_items,
-            library_items.c.id.label("item_id"),
-            staged_artifacts.c.staging_size_bytes,
-            staged_artifacts.c.staging_path,
-            staged_artifacts.c.library_item_id.label("staged_library_item_id"),
-            staged_artifacts.c.promoted_at,
-            staged_artifacts.c.validated_at,
-            staged_artifacts.c.quality_metric,
-            staged_artifacts.c.quality_score,
-            staged_artifacts.c.validation_json,
-        )
-        .select_from(joined_tables)
-        .where(library_items.c.status.in_(statuses))
-        .where(LIBRARY_ITEM_PRESENT)
-    )
-    if prefixes:
-        scopes = resolve_media_scopes(connection, prefixes, library_types=config.library_type_map)
-        query = query.where(or_(*(scope_rel_path_filter(library_items.c.rel_path, scope) for scope in scopes)))
-    if included_item_ids is not None:
-        if not included_item_ids:
-            return []
-        query = query.where(library_items.c.id.in_(sorted(included_item_ids)))
-    query = query.order_by(library_items.c.priority_score.desc(), library_items.c.size_bytes.desc())
-    if limit is not None:
-        query = query.limit(limit)
-    rows = [object_dict(row) for row in connection.execute(query).mappings().fetchall()]
-    if buckets:
-        rows = [row for row in rows if recommend_item(row, config).bucket in buckets]
-    context = load_source_evidence_context(connection) if rows else None
-    for row in rows:
-        row["original_source_evidence"] = load_source_evidence(connection, int(row["id"]), context=context).to_reference()
-    return rows
-
-
-def select_encode_candidates(
-        connection: DBClient,
-        config: MediaforceConfig,
-        *,
-        prefixes: list[str],
-        limit: int | None,
-        now: datetime | None = None,
-        buckets: list[str] | None = None,
-        manual_override_prefix: str | None = None,
-        manual_override_prefixes: list[str] | tuple[str, ...] | None = None,
-        include_library_item_ids: Collection[int] | None = None,
-) -> list[dict[str, Any]]:
-    return select_candidates(
+    projected = project_candidates(
         connection,
         config,
-        statuses=sorted(ENCODE_CANDIDATE_STATUSES),
         prefixes=prefixes,
-        limit=limit,
+        statuses=set(ENCODE_CANDIDATE_STATUSES),
         now=now,
-        buckets=buckets,
-        require_encode_lane=True,
         manual_override_prefix=manual_override_prefix,
         manual_override_prefixes=manual_override_prefixes,
-        include_library_item_ids=include_library_item_ids,
     )
+    ranked: list[tuple[Any, dict[str, Any]]] = []
+    for decision in projected:
+        if (
+                not decision.eligible
+                or (included_item_ids is not None and decision.item_id not in included_item_ids)
+        ):
+            continue
+        recommendation_bucket, recommendation_score, recommendation_reason = _selection_recommendation(
+            decision.row,
+            config,
+        )
+        ranked.append(
+            (
+                candidate_rank_key(
+                    decision,
+                    recommendation_score=recommendation_score,
+                    size_bytes=int(decision.row["size_bytes"] or 0),
+                ),
+                {
+                    **decision.row,
+                    "recommendation": recommendation_bucket,
+                    "priority_score": recommendation_score,
+                    "recommendation_reason": recommendation_reason,
+                    "_selection_decision": decision,
+                },
+            )
+        )
+    ranked.sort(key=lambda value: value[0])
+    rows = [row for _, row in ranked]
+    if limit is not None:
+        rows = rows[:limit]
+    context = load_source_evidence_context(connection) if rows else None
+    for position, row in enumerate(rows, start=1):
+        decision = row.pop("_selection_decision")
+        row["selection_provenance"] = decision.provenance(rank_position=position)
+        row["original_source_evidence"] = load_source_evidence(connection, int(row["id"]), context=context).to_reference()
+    return rows
 
 
 def build_run_manifest(
@@ -235,14 +156,9 @@ def write_manifest(
         connection: DBClient,
         config: MediaforceConfig,
         manifest: dict[str, Any],
-        output_path: Path | None = None,
 ) -> Path:
     config.paths.run_manifest_dir.mkdir(parents=True, exist_ok=True)
-    if output_path is None:
-        manifest_path = config.paths.run_manifest_dir / f"run-{manifest['run_id']}.json"
-    else:
-        manifest_path = output_path
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path = config.paths.run_manifest_dir / f"run-{manifest['run_id']}.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     selection = object_dict(manifest.get("selection")) or {
         "schema_version": 1,

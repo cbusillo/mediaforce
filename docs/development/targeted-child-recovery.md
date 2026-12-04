@@ -253,15 +253,12 @@ The retry also leaves that episode's file alone in its stale-encoding reset.
 Retry through the same supported action in the other cases; no manual file
 deletion is needed. Startup and Stop also inspect retained stopped-job manifests when
 an earlier cleanup already removed the staging record. They preserve output
-paths currently owned by a running job or an unfinished standalone CLI attempt.
-A CLI encode publishes its start reservation under the same controller dispatch
-lock before touching output. It waits for an in-flight cleanup pass without
-holding SQLite's write lock, then releases the lock before encoding; its active
-reservation keeps later cleanup out. CLI completion events release that
-attempt's reservation; a PID born after its
-start event is a replacement process. Unknown live-PID birth remains protected.
-CLI ownership is checked again after remote probes before signals and before
-remote removal. Cleanup also rereads completion evidence for the actual target;
+paths currently owned by a running job or an unfinished standalone CLI attempt
+recorded by an earlier version; the command line no longer starts encodes.
+A recorded CLI attempt's completion event releases its reservation; a PID born
+after its start event is a replacement process. Unknown live-PID birth remains
+protected. Recorded CLI ownership is checked again after remote probes before
+signals and before remote removal. Cleanup also rereads completion evidence for the actual target;
 an output that finished while the old attempt was being checked remains attached
 to its durable row. Finished and promoted outputs retain
 their existing protection.
@@ -349,4 +346,4 @@ Cleanup also excludes new dispatch through a nonblocking lock beside the control
 
 Retry cleanup rechecks other running jobs' selected items and resolved outputs under the same dispatch lock before signalling or deleting. A newer active attempt preserves its output and staged record, and the older retry remains deferred. Legacy connection watchers ignore TERM and can run broad path matching when their waiting child exits; cleanup ends and verifies the watcher shells first so ending their children cannot release that command.
 
-New connection watchers retain the command shell's PID and birth/command identity. On connection loss they snapshot only that command's descendants and recheck each identity before signalling. They never select other processes by output-path text or remove files. Normal command exit retains its status; closing the connection afterward leaves the finished result alone. Startup and Stop use retained queue ownership instead of the former host-wide marker/group sweep, preserving separate command-line encodes and readers. Mounted-host exception handling keeps unfinished paths for verified cleanup. Stop confirms the queue stopped without claiming every file has been cleaned. Legacy watcher recovery first pauses and verifies all owned shells before ending them, preventing an outer shell's exit from releasing a still-running watcher.
+New connection watchers retain the command shell's PID and birth/command identity. On connection loss they snapshot only that command's descendants and recheck each identity before signalling. They never select other processes by output-path text or remove files. Normal command exit retains its status; closing the connection afterward leaves the finished result alone. Startup and Stop use retained queue ownership instead of the former host-wide marker/group sweep, preserving readers and any command-line encode an earlier version recorded. Mounted-host exception handling keeps unfinished paths for verified cleanup. Stop confirms the queue stopped without claiming every file has been cleaned. Legacy watcher recovery first pauses and verifies all owned shells before ending them, preventing an outer shell's exit from releasing a still-running watcher.

@@ -226,7 +226,7 @@ def _confirmed_publish(originals: tuple[MediaforceConfig, int, Path]) -> tuple[s
         ))
         connection.commit()
         promote_one_item(connection, config, {"library_item_id": item, "source_path": str(path),
-            "rel_path": current["rel_path"], "media_root": "tv"}, force=False,
+            "rel_path": current["rel_path"], "media_root": "tv"},
             probe_media=lambda _path: _media_probe(), file_fingerprint=file_fingerprint, timestamp=timestamp,
             record_event=lambda *_args: None, reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(
                 allowed=True, waiting_reason=None, required_by_volume={}))

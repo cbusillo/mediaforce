@@ -1510,7 +1510,6 @@ def run_full_calibration(
         output_dir=output_dir,
         duration_seconds=8.0,
         timestamps=None,
-        play=False,
         process_controller=process_controller,
     )
     payload = {

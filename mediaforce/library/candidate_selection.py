@@ -697,18 +697,6 @@ def scope_target_size_partition(
     return blocked, len(blocked) < len(decisions)
 
 
-def scope_target_size_blocker(
-        connection: DBClient,
-        config: MediaforceConfig,
-        prefix: str,
-) -> StreamBudgetProjectionBlocker | None:
-    """The first size-goal blocker, only when it leaves no candidate in the scope to try."""
-    blocked, any_left = scope_target_size_partition(connection, config, prefix)
-    if not blocked or any_left:
-        return None
-    return blocked[0].blocker
-
-
 @dataclass(frozen=True, slots=True)
 class MotionHolds:
     """How the queue's motion-pattern gate splits a scope's encode candidates, protected ones included.
