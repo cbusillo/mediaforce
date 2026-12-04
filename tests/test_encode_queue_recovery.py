@@ -25603,8 +25603,8 @@ raise SystemExit(0)
         self.assertEqual(self._hold_rows()[item_id]["status"], "waiting")
 
         with open_db(self.config.paths.db_path) as connection:
-            kept = connection.execute(select(library_items).where(library_items.c.id == item_id)).mappings().one()
-            motion_keep_runtime.clear_motion_keep(connection, season, [dict(kept)], web_app._now_iso())
+            rel_path = connection.execute(select(library_items.c.rel_path).where(library_items.c.id == item_id)).scalar_one()
+            motion_keep_runtime.clear_motion_keep(connection, season, [{"id": item_id, "rel_path": rel_path}], web_app._now_iso())
         sweep()
 
         self.assertEqual(joined, [(item_id,)])
