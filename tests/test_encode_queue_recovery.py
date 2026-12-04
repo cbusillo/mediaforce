@@ -25458,9 +25458,10 @@ raise SystemExit(0)
         self.assertEqual(season.status["page_state"]["tone"], "quiet")
 
     @staticmethod
-    def _keep_original(show: SimpleNamespace, prefix: str, *names: str, undo: bool = False) -> dict[str, Any]:
-        action = motion_keep_runtime.undo_motion_keep if undo else motion_keep_runtime.keep_motion_held_originals
-        return action(show.config, prefix, [show.item_ids[name] for name in names], now_iso=web_app._now_iso())
+    def _keep_original(show: SimpleNamespace, prefix: str, *names: str) -> dict[str, Any]:
+        return motion_keep_runtime.keep_motion_held_originals(
+            show.config, prefix, [show.item_ids[name] for name in names], now_iso=web_app._now_iso(),
+        )
 
     def _motion_files(self, show: SimpleNamespace, prefix: str) -> dict[str, Any] | None:
         """The held and kept files the page lists, read the way the folder page reads them."""
@@ -25534,30 +25535,6 @@ raise SystemExit(0)
             self.assertEqual(row["source_fingerprint"], fingerprints[int(row["library_item_id"])])
         self.assertEqual(sorted(events), sorted(show.item_ids[name] for name in held_names))
 
-    def test_undoing_keep_original_returns_the_episodes_to_held(self) -> None:
-        season = "tv/show/Season 1"
-        show = self._motion_show({"Season 1/Published.mkv": "published", "Season 1/Mixed.mkv": "held"})
-        self.assertTrue(self._keep_original(show, season, "Season 1/Mixed.mkv")["ok"])
-        self.assertEqual(self._motion_page(show, season).state["key"], "finished")
-
-        undone = self._keep_original(show, season, "Season 1/Mixed.mkv", undo=True)
-
-        self.assertTrue(undone["ok"], undone)
-        self.assertEqual(undone["undone_count"], 1)
-        page = self._motion_page(show, season)
-        self.assertEqual(page.state["key"], "motion_held")
-        self.assertEqual(page.lifecycle["motion_held_candidate_count"], 1)
-        self.assertEqual(page.lifecycle["motion_kept_candidate_count"], 0)
-        self.assertEqual(page.episodes["Mixed.mkv"]["stage"], "held")
-        self.assertEqual(self._kept_rows(), set())
-        with open_db(self.config.paths.db_path) as connection:
-            events = connection.execute(
-                select(item_events.c.event_type).where(
-                    item_events.c.library_item_id == show.item_ids["Season 1/Mixed.mkv"],
-                )
-            ).scalars().all()
-        self.assertIn("motion_keep_original_undone", events)
-
     def test_keeping_original_refuses_a_file_not_held_for_its_motion_pattern(self) -> None:
         season = "tv/show/Season 1"
         show = self._motion_show({"Season 1/Clear.mkv": "clear", "Season 1/Mixed.mkv": "held"})
@@ -25593,7 +25570,7 @@ raise SystemExit(0)
             ).scalars().all()
         self.assertIn("motion_keep_original_lapsed", events)
 
-    def test_the_held_files_sweep_never_readmits_a_kept_file_until_the_owner_undoes_it(self) -> None:
+    def test_the_held_files_sweep_never_readmits_a_kept_file_until_its_keep_is_cleared(self) -> None:
         season = "tv/show/Season 1"
         show = self._motion_show({"Season 1/Clear.mkv": "clear", "Season 1/Mixed.mkv": "held"})
         item_id = show.item_ids["Season 1/Mixed.mkv"]
@@ -25625,7 +25602,9 @@ raise SystemExit(0)
         self.assertEqual(joined, [])
         self.assertEqual(self._hold_rows()[item_id]["status"], "waiting")
 
-        self.assertTrue(self._keep_original(show, season, "Season 1/Mixed.mkv", undo=True)["ok"])
+        with open_db(self.config.paths.db_path) as connection:
+            kept = connection.execute(select(library_items).where(library_items.c.id == item_id)).mappings().one()
+            motion_keep_runtime.clear_motion_keep(connection, season, [kept], web_app._now_iso())
         sweep()
 
         self.assertEqual(joined, [(item_id,)])
@@ -25778,7 +25757,7 @@ raise SystemExit(0)
         self.assertEqual(lifecycle["eligible_candidate_count"], 2)
         self.assertEqual(lifecycle["motion_as_is_candidate_count"], 0)
 
-    def test_a_kept_episode_is_not_offered_or_accepted_as_is_on_the_show_page(self) -> None:
+    def test_a_kept_episode_is_not_offered_as_is_on_the_show_page(self) -> None:
         show = self._motion_show({"Season 1/Unclear.mkv": "as_is", "Season 1/Other.mkv": "as_is"})
         self.assertTrue(self._keep_original(show, "tv/show", "Season 1/Unclear.mkv")["ok"])
 
@@ -25786,21 +25765,10 @@ raise SystemExit(0)
             offered = ambiguous_motion_runtime.ambiguous_motion_files(
                 connection, "tv/show", library_types=show.config.library_type_map,
             )
-        accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            show.config, "tv/show", now_iso=web_app._now_iso(), current_approval=lambda _prefix: None,
-        )
         page = self._motion_page(show, "tv/show")
 
         self.assertEqual([row["rel_path"] for row in offered.eligible], ["tv/show/Season 1/Other.mkv"])
-        self.assertEqual(accepted["accepted_count"], 1)
         self.assertEqual(page.lifecycle["motion_kept_candidate_count"], 1)
-        with open_db(self.config.paths.db_path) as connection:
-            summary = json.loads(str(connection.execute(
-                select(library_items.c.cadence_summary_json).where(
-                    library_items.c.id == show.item_ids["Season 1/Unclear.mkv"],
-                )
-            ).scalar_one()))
-        self.assertNotIn("owner_acceptance", summary)
 
     def test_a_protected_season_held_for_motion_offers_no_override_that_queueing_would_refuse(self) -> None:
         show = self._motion_show(
@@ -26181,6 +26149,7 @@ raise SystemExit(0)
         accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
             queue_config,
             "tv/show",
+            library_item_ids=[item_ids["Episode 2.mkv"]],
             now_iso=web_app._now_iso(),
             current_approval=lambda _prefix: production_approval_identity(calibration),
         )
@@ -26247,7 +26216,8 @@ raise SystemExit(0)
         approval = production_approval_identity(calibration)
 
         accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            queue_config, "tv/show", now_iso=web_app._now_iso(), current_approval=lambda _prefix: approval,
+            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+            current_approval=lambda _prefix: approval,
         )
         holds = self._hold_rows()
         joined_jobs: list[dict[str, Any]] = []
@@ -26281,7 +26251,8 @@ raise SystemExit(0)
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
         ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            queue_config, "tv/show", now_iso=web_app._now_iso(), current_approval=lambda _prefix: "approval",
+            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+            current_approval=lambda _prefix: "approval",
         )
 
         self.assertTrue(any(
@@ -26302,7 +26273,8 @@ raise SystemExit(0)
             })
 
         accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            queue_config, "tv/show", now_iso=web_app._now_iso(), current_approval=lambda _prefix: "approval",
+            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+            current_approval=lambda _prefix: "approval",
         )
 
         self.assertIn("It joins production on its own", accepted["message"])
@@ -26328,7 +26300,8 @@ raise SystemExit(0)
                     save_encode_job(connection, run)
 
                 ambiguous_motion_runtime.accept_ambiguous_motion_action(
-                    queue_config, "tv/show", now_iso=web_app._now_iso(), current_approval=lambda _prefix: "approval",
+                    queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+                    current_approval=lambda _prefix: "approval",
                 )
                 holds = self._hold_rows()
 
@@ -26342,10 +26315,11 @@ raise SystemExit(0)
                     connection.execute(delete(library_items))
 
     def _assert_accepted_episode_waits_for_the_next_queue(self, *, save_run: bool, approval: str | None) -> None:
-        queue_config, _item_ids, _calibration = self._accepted_episode_never_held(save_run=save_run)
+        queue_config, item_ids, _calibration = self._accepted_episode_never_held(save_run=save_run)
 
         accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            queue_config, "tv/show", now_iso=web_app._now_iso(), current_approval=lambda _prefix: approval,
+            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+            current_approval=lambda _prefix: approval,
         )
 
         self.assertIn("It joins production the next time you queue the show", accepted["message"])
@@ -26376,18 +26350,6 @@ raise SystemExit(0)
             ).to_payload()
 
         self.assertEqual(offered and offered["eligible_count"], 1)
-
-    def test_ambiguous_motion_is_decided_once_per_show_not_per_season(self) -> None:
-        queue_config = self._complete_queue_config()
-        with open_db(self.config.paths.db_path) as connection:
-            self._insert_show_episodes(connection, "Episode 1.mkv")
-
-        with self.assertRaises(HTTPException) as raised:
-            ambiguous_motion_runtime.accept_ambiguous_motion_action(
-                queue_config, "tv/show/Season 1", now_iso=web_app._now_iso(), current_approval=lambda _prefix: None,
-            )
-
-        self.assertEqual(raised.exception.status_code, 400)
 
     def test_queue_older_seasons_queues_only_cadence_cleared_items(self) -> None:
         with (Path(__file__).parent / "fixtures/defaults.toml").open("rb") as handle:

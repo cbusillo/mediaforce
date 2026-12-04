@@ -1,9 +1,9 @@
-"""One owner decision per show for files whose motion pattern was fully measured but stays ambiguous.
+"""The owner's decision to compress files as-is whose motion pattern was fully measured but stays ambiguous.
 
-Measuring such a file again gives the same answer, so it waits for a judgment instead of analysis. The
-owner answers once per show: yes encodes each eligible file as-is, with no deinterlacing or pulldown
-removal, and the usual quality check still applies. Files with more than a trace of interlaced-looking
-frames are not covered by that yes; they stay listed on their own.
+Measuring such a file again gives the same answer, so it waits for a judgment instead of analysis. Yes
+encodes each named eligible file as-is, with no deinterlacing or pulldown removal, and the usual quality
+check still applies. Files with more than a trace of interlaced-looking frames are not covered by that
+yes; they stay listed on their own.
 
 An accepted file joins production on its own: one a production run already held keeps that hold, and one
 it never held is held under the show's latest run that covers it, so the held-files sweep queues it
@@ -90,35 +90,29 @@ def accept_ambiguous_motion_action(
         config: MediaforceConfig,
         prefix: str,
         *,
-        library_item_ids: list[int] | None = None,
+        library_item_ids: list[int],
         reconsider_kept: bool = False,
         now_iso: str,
         current_approval: Callable[[str], str | None],
 ) -> dict[str, Any]:
-    """Accept every eligible ambiguous file in one show as-is, and list the files the yes does not cover.
+    """Accept each named eligible ambiguous file as-is.
 
     ``current_approval`` names the production approval a queue scope has now, or None when it has none.
     """
-    if reconsider_kept and (library_item_ids is None or len(library_item_ids) != 1):
+    if reconsider_kept and len(library_item_ids) != 1:
         raise HTTPException(status_code=400, detail="Choose one kept file.")
     with open_db(config.paths.db_path) as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         scope = resolve_media_scope(connection, prefix, library_types=config.library_type_map)
-        if library_item_ids is None:
-            if scope.kind != "tv_series":
-                raise HTTPException(status_code=400, detail="Decide ambiguous motion once for a whole show.")
-            files = ambiguous_motion_files(connection, prefix, library_types=config.library_type_map)
-        else:
-            eligible = tuple(row for row in compressible_motion_files(connection, library_item_ids).values()
-                             if scope.includes(str(row["rel_path"])) and (row["reason_code"] is not None) == reconsider_kept)
-            if not eligible:
-                return {"ok": False, "message": "These files can’t be compressed safely as they are. Check their current motion on the item page."}
-            files = AmbiguousMotionFiles(eligible, ())
-            if reconsider_kept:
-                clear_motion_keep(connection, prefix, eligible, now_iso)
-            if scope.domain == "tv":
-                prefix = "/".join(scope.prefix.split("/")[:2])
-        for row in files.eligible:
+        eligible = tuple(row for row in compressible_motion_files(connection, library_item_ids).values()
+                         if scope.includes(str(row["rel_path"])) and (row["reason_code"] is not None) == reconsider_kept)
+        if not eligible:
+            return {"ok": False, "message": "These files can’t be compressed safely as they are. Check their current motion on the item page."}
+        if reconsider_kept:
+            clear_motion_keep(connection, prefix, eligible, now_iso)
+        if scope.domain == "tv":
+            prefix = "/".join(scope.prefix.split("/")[:2])
+        for row in eligible:
             accepted = accept_cadence_as_is(
                 cadence_summary_payload(row["cadence_summary_json"]),
                 source_fingerprint=str(row["fingerprint"] or ""),
@@ -145,10 +139,9 @@ def accept_ambiguous_motion_action(
                 )
             )
         next_queue_count = _hold_for_production(
-            connection, prefix, files.eligible, current_approval=current_approval, now_iso=now_iso,
+            connection, prefix, eligible, current_approval=current_approval, now_iso=now_iso,
         )
-    accepted_count = len(files.eligible)
-    left_count = len(files.partly_interlaced)
+    accepted_count = len(eligible)
     joining_count = accepted_count - next_queue_count
     message = (
         f"Encoding {accepted_count} {'episode' if accepted_count == 1 else 'episodes'} with an unclear motion "
@@ -163,17 +156,7 @@ def accept_ambiguous_motion_action(
             f" {_count_phrase(next_queue_count, accepted_count)} production the next time you queue the show, "
             f"because no approved run covers {'it' if next_queue_count == 1 else 'them'} yet."
         )
-    if left_count:
-        message += (
-            f" {left_count} {'episode looks' if left_count == 1 else 'episodes look'} partly interlaced, "
-            f"so {'it stays' if left_count == 1 else 'they stay'} original and listed on the show page."
-        )
-    return {
-        "ok": True,
-        "accepted_count": accepted_count,
-        "partly_interlaced_files": [str(row["rel_path"]) for row in files.partly_interlaced],
-        "message": message,
-    }
+    return {"ok": True, "accepted_count": accepted_count, "message": message}
 
 
 def _hold_for_production(

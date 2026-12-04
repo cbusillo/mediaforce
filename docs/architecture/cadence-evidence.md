@@ -66,26 +66,26 @@ analysis. When every sampled range was measured and the result is still
 ambiguous, measuring again gives the same answer, so the file is current evidence
 with a blocked decision: a judgment for the user, not more analysis.
 
-The user can answer that judgment once per show: `Encode as-is` on the show
-page accepts every such file in the show whose measured frames are at most 2%
+The user answers that judgment per file: `Compress it as it is` in the Mac app
+accepts the named files whose measured frames are at most 2%
 interlaced-looking. The acceptance is written into the file's stored cadence
 summary as `owner_acceptance`, bound to the source fingerprint and a hash of the
 measurement. The one classifier path then resolves the file to `transform: none`
 with `owner_accepted_as_is`, so the queue gates, the manifest, and the filter
 compiler agree. A new measurement or a different source drops the acceptance.
-Files above 2% stay blocked and are listed on the show page.
+Files above 2% stay blocked and are listed on their page.
 
 No transform handles a mixed or partly interlaced file, so there is no
 "encode anyway" for them. The owner can instead choose `Keep original` for any
-file held for its motion pattern, including one `Encode as-is` could accept. The
+file held for its motion pattern, including one `Compress it as it is` could accept. The
 choice is stored per file in `motion_keep_decisions`, bound to the source
 fingerprint the evidence uses, and audited in `item_events`. While the source is
 unchanged, the queue's motion-pattern gate puts the file in its own kept group:
-no queue, check, or held-files sweep takes it, `Encode as-is` leaves it out, and
+no queue, check, or held-files sweep takes it, `Compress it as it is` leaves it out unless named for that file, and
 pages count it as settled rather than as work, with its reason still listed. A
 season whose remaining files are all published or kept original is finished.
-Undoing the choice returns the file to held, and an earlier production hold
-lets it join once its motion pattern clears.
+Choosing `Compress it as it is` for one kept file clears the keep and accepts it
+as-is, and an earlier production hold lets it join production.
 
 Keeping is refused, naming the files, while any of them has encode work queued,
 running or retrying, or a copy not yet published; the owner lets that work

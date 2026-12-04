@@ -185,7 +185,7 @@ from mediaforce.web.runtime.folder_actions import child_recovery_approval, child
 from mediaforce.web.runtime.production_approval import approved_output_sizes, effective_production_approval, \
     production_approval_contract, production_approval_identity, production_calibration
 from mediaforce.web.runtime.ambiguous_motion import accept_ambiguous_motion_action, ambiguous_motion_files
-from mediaforce.web.runtime.motion_keep import keep_motion_held_originals, undo_motion_keep
+from mediaforce.web.runtime.motion_keep import keep_motion_held_originals
 from mediaforce.encoding.put_back import reconcile_unfinished_put_backs
 from mediaforce.web.runtime.put_back import put_original_back_action
 from mediaforce.web.runtime.production_holds import HOLD_REFUSED, MODE_OLDER_SEASONS as HOLD_MODE_OLDER_SEASONS, \
@@ -2062,7 +2062,7 @@ def create_app(
             size_search_job=size_search_job,
         )
 
-    def _accept_ambiguous_motion_action(normalized_prefix: str, library_item_ids: list[int] | None, reconsider_kept: bool) -> ActionPayload:
+    def _accept_ambiguous_motion_action(normalized_prefix: str, library_item_ids: list[int], reconsider_kept: bool) -> ActionPayload:
         blocker = production_action_blocker(config, normalized_prefix)
         if blocker is not None:
             return blocker
@@ -2078,15 +2078,6 @@ def create_app(
         if blocker is not None:
             return blocker
         result = keep_motion_held_originals(config, normalized_prefix, library_item_ids, now_iso=_now_iso())
-        # Library cards count kept files as settled, so they must not show the old count.
-        _reset_folder_card_cache()
-        return result
-
-    def _undo_motion_keep_action(normalized_prefix: str, library_item_ids: list[int]) -> ActionPayload:
-        blocker = production_action_blocker(config, normalized_prefix)
-        if blocker is not None:
-            return blocker
-        result = undo_motion_keep(config, normalized_prefix, library_item_ids, now_iso=_now_iso())
         # Library cards count kept files as settled, so they must not show the old count.
         _reset_folder_card_cache()
         return result
@@ -2422,7 +2413,6 @@ def create_app(
         decide_genre_sound=_decide_genre_sound,
         accept_ambiguous_motion_action=_accept_ambiguous_motion_action,
         keep_motion_held_originals_action=_keep_motion_held_originals_action,
-        undo_motion_keep_action=_undo_motion_keep_action,
         put_original_back_action=_put_original_back_action,
         queue_folder_encode_action=_queue_folder_encode_action,
         keep_redo_copy=lambda prefix, item_id: keep_unavailable_redo(config, prefix, item_id),

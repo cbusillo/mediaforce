@@ -51,9 +51,8 @@ def register_folder_routes(
     queue_folder_encode_action: Callable[[str, str, bool, bool, str, bool, str], dict[str, Any]],
     validate_folder_outputs_action: Callable[[str, str], dict[str, Any]],
     promote_folder_outputs_action: Callable[[str, str], dict[str, Any]],
-    accept_ambiguous_motion_action: Callable[[str, list[int] | None, bool], dict[str, Any]] | None = None,
+    accept_ambiguous_motion_action: Callable[[str, list[int], bool], dict[str, Any]] | None = None,
     keep_motion_held_originals_action: Callable[[str, list[int]], dict[str, Any]] | None = None,
-    undo_motion_keep_action: Callable[[str, list[int]], dict[str, Any]] | None = None,
     put_original_back_action: Callable[[str, int, Callable[[], None]], dict[str, Any]] | None = None,
     decide_size_held_action: Callable[[str, int | Collection[int], bool], dict[str, Any]] | None = None,
 ) -> None:
@@ -140,11 +139,6 @@ def register_folder_routes(
     if accept_ambiguous_motion_action is not None:
         accept_ambiguous_motion = accept_ambiguous_motion_action
 
-        @app.post("/api/folders/{prefix:path}/accept-ambiguous-motion")
-        async def api_folder_accept_ambiguous_motion(prefix: str) -> JSONResponse:
-            result = await run_in_threadpool(accept_ambiguous_motion, prefix.strip("/"), None, False)
-            return JSONResponse(result, status_code=200 if result.get("ok") else 409)
-
         @app.post("/api/folders/{prefix:path}/compress-as-is")
         async def api_folder_compress_as_is(prefix: str, request: Request) -> JSONResponse:
             body = await request_body(request)
@@ -159,15 +153,6 @@ def register_folder_routes(
         async def api_folder_keep_motion_original(prefix: str, request: Request) -> JSONResponse:
             item_ids = _request_item_ids(await request_body(request))
             result = await run_in_threadpool(keep_originals, prefix.strip("/"), item_ids)
-            return JSONResponse(result, status_code=200 if result.get("ok") else 409)
-
-    if undo_motion_keep_action is not None:
-        undo_keep = undo_motion_keep_action
-
-        @app.post("/api/folders/{prefix:path}/undo-keep-motion-original")
-        async def api_folder_undo_keep_motion_original(prefix: str, request: Request) -> JSONResponse:
-            item_ids = _request_item_ids(await request_body(request))
-            result = await run_in_threadpool(undo_keep, prefix.strip("/"), item_ids)
             return JSONResponse(result, status_code=200 if result.get("ok") else 409)
 
     @app.post("/api/folders/{prefix:path}/add-movie-beside/{item_id}")
