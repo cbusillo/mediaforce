@@ -73,6 +73,7 @@ Whatever blocks that journey is the next piece of work.
 
 ## Milestones
 
-- `Plain and beautiful Mediaforce` proves the Director can say what every
-  screen means and what is theirs to do, without jargon, and likes using
-  it; ends if a redesign pass leaves the Director still decoding terms.
+- `Plain and beautiful Mediaforce`: done when the Director can say what
+  every screen means and what is theirs to do, without jargon, and likes
+  using it. If a redesign pass still leaves jargon on screen, ask the
+  Director.
