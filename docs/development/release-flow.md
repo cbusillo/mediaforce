@@ -228,8 +228,10 @@ an app on build 3, since Sparkle reads it as older.
 
 ### Cutting a release
 
-1. Start only from a release request the Director made. A merge never
-   releases anything.
+1. Start when finished work has landed on `main`. The Director is
+   Mediaforce's Client and gave standing approval on November 20, 2026: "no
+   need to ask, you can release as we go." Batch fixes that land close
+   together into one release. A merge alone never releases anything.
 2. Land a pull request through the merge train that raises `[project]
    version`: the patch number for fixes, the minor number for features.
 3. Wait until that commit is the head of `main` and its CI `acceptance` check
