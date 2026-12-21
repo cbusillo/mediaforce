@@ -865,6 +865,7 @@ def test_absent_computer_uses_last_seen_model_and_desktop_grace(
         mount.assert_not_called()
         probe.return_value = ready
         clock.now.return_value += timedelta(minutes=5)
+        recovery.publish_host_status(config, ready)
         recovery.process_host_recovery_once(config)
         assert recovery.host_recovery_snapshot(config)["hosts"]["user@worker"]["status"] == "ready"
         assert not [alert for alert in alerts.recovery_alerts(config) if alert["id"].startswith("host:")]
@@ -1172,3 +1173,37 @@ def test_computers_remembers_which_local_address_answered(
         machine, = computers_payload(connection, config, [card], observed_at=NOW)["computers"]
     assert machine["connection_advice"] == issues[0]
     assert card["recovery"]["reason"] == card["probe_message"]
+
+
+def test_paused_work_stops_background_recovery_but_not_retry_connection(config: MediaforceConfig) -> None:
+    from mediaforce.library.background_work import set_background_work_paused
+
+    with open_db(config.paths.db_path) as connection:
+        set_background_work_paused(connection, is_paused=True)
+    with patch_attr(recovery, "probe_host_status", return_value=status()) as probe, patch_attr(
+        recovery, "recover_remote_host_mounts_no_ui", return_value=NoUiMountResult(ok=False),
+    ):
+        recovery.process_host_recovery_once(config)
+        probe.assert_not_called()
+        recovery.retry_host_connection(config, "user@worker")
+        probe.assert_called()
+
+
+def test_long_outage_keeps_backing_off_past_the_early_retry_cadence(config: MediaforceConfig) -> None:
+    unreachable = status()
+    unreachable.platform = "unknown"
+    unreachable.missing_mounts = []
+
+    def delay_after(failures: int) -> timedelta:
+        snapshot = recovery.host_recovery_snapshot(config)
+        snapshot["hosts"][unreachable.key].update(failure_count=failures, next_retry_at=None)
+        save_runtime_settings(recovery.host_recovery_path(config), snapshot)
+        recovery.process_host_recovery_once(config)
+        return datetime.fromisoformat(recovery.host_recovery_snapshot(config)["hosts"][unreachable.key]["next_retry_at"]) - NOW
+
+    with patch_attr(recovery, "datetime", wraps=datetime) as clock, patch_attr(
+        recovery, "probe_host_status", return_value=unreachable,
+    ):
+        clock.now.return_value = NOW
+        recovery.process_host_recovery_once(config)
+        assert delay_after(1000) > delay_after(5)

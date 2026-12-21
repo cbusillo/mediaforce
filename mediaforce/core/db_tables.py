@@ -106,6 +106,7 @@ source_versions = Table(
     CheckConstraint("role IN ('unknown', 'input', 'output')"),
     UniqueConstraint("version_id", "generation_id"),
 )
+Index("idx_source_versions_size_sample", source_versions.c.size_bytes, source_versions.c.sample_fingerprint)
 
 source_admissions = Table(
     "source_admissions", metadata,

@@ -15,9 +15,19 @@ from mediaforce.web.runtime.encode_runtime import encode_job_outputs_completed
 def pause_encode_queue_action(*, connection_factory: Any, config: MediaforceConfig, now_iso: Any) -> dict[str, Any]:
     _ = config
     with connection_factory() as connection:
-        state = load_queue_state(connection)
-        state.update({"is_paused": True, "updated_at": now_iso()})
-        save_queue_state(connection, state)
+        updated_at = now_iso()
+        connection.commit()
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            state = load_queue_state(connection)
+            state.update({"is_paused": True, "updated_at": updated_at})
+            save_queue_state(connection, state)
+            set_background_work_paused(
+                connection, is_paused=True, updated_at=updated_at, within_transaction=True,
+            )
+        except BaseException:
+            connection.rollback()
+            raise
     return {"ok": True, "message": "Paused the encode queue."}
 
 

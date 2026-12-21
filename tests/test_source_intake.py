@@ -1882,3 +1882,25 @@ def test_unresolved_attachment_does_not_load_the_output_catalog(tmp_path: Path) 
         with patch("mediaforce.library.source_evidence.load_source_evidence_context") as catalog:
             assert load_source_evidence(database, item_id).traits["media_fingerprint"].reason == "source_attachment_unresolved"
         catalog.assert_not_called()
+
+
+def test_pausing_the_queue_stops_original_intake_until_resume(tmp_path: Path) -> None:
+    from mediaforce.core.utils import timestamp
+    from mediaforce.web.runtime.queue_actions import pause_encode_queue_action, resume_encode_queue_action
+
+    config = _config(tmp_path)
+    _source(config)
+    controls = {"connection_factory": lambda: open_db(config.paths.db_path), "config": config, "now_iso": timestamp}
+    pause_encode_queue_action(**controls)
+    assert _discover(config) == 0
+    resume_encode_queue_action(**controls)
+    assert _discover(config) > 0
+
+
+def test_retained_source_lookup_finds_versions_by_identity_without_reading_every_version(tmp_path: Path) -> None:
+    from mediaforce.library.source_evidence import retained_source_query
+
+    lookup = retained_source_query(1, 100, "sample").compile(compile_kwargs={"literal_binds": True})
+    with open_db(tmp_path / "library.sqlite3") as database:
+        plan = [str(row[-1]) for row in database.exec_driver_sql(f"EXPLAIN QUERY PLAN {lookup}").all()]
+    assert not [step for step in plan if step.startswith("SCAN source_versions")], plan
