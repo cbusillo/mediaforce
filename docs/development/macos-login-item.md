@@ -158,10 +158,17 @@ The generated plist:
 - writes durable logs to `~/Library/Logs/mediaforce/web.log` and
   `~/Library/Logs/mediaforce/web.err.log`.
 
-The service manager rotates either log to a single `.1` file when it exceeds
-16 MiB before enabling or restarting the item.
+While the service runs, macOS `rotatelogs` cycles each stream between its base
+file and one `.1` file at 16 MiB. It checks the size between writes. Use
+`mediaforce service logs --follow` (add `--stderr` for diagnostics) to follow
+the active file through rotation. Existing larger logs age out as the slots
+are reused.
 
-If a window stops refreshing, look in `web.err.log` for the current server’s
+Successful HTTP requests are quiet. Failed requests include the method, path
+and HTTP status in the diagnostic log. Mediaforce records significant events at
+INFO and problems at WARNING or ERROR.
+
+If a window stops refreshing, use `mediaforce service logs --stderr` to find the current server’s
 startup message confirming that Python thread stacks are available. Compare
 the PID to the one reported by `mediaforce service status`. Send
 `kill -USR1 <pid>` to that confirmed server PID to write all Python thread

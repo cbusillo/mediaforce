@@ -204,8 +204,6 @@ def _deferred_cleanup_result(
     """One deferred result for these file checks: waiting only when the computer did not answer at all."""
     reasons = "; ".join(result.detail for result in results if result.detail)
     if results and all(result.host_unreachable for result in results):
-        # The owner reads which computer it waits for; the SSH text is for diagnosis.
-        deps.logger.info("Retry cleanup is waiting for its computer to answer: %s", reasons)
         return _EncodeRetryArtifactCleanupResult(
             _EncodeRetryArtifactCleanupOutcome.CLEANUP_DEFERRED,
             detail=encode_retry_waiting_for_computer_reason(host),

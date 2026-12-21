@@ -400,6 +400,7 @@ def _publish_file(
         )
         return
     promote_one_item(connection, config, item)
+    LOGGER.info("Published %s", rel_path)
 
 
 def _remake_or_keep_failed_copy(

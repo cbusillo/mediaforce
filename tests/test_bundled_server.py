@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import threading
 from unittest.mock import patch
 
@@ -306,3 +307,110 @@ def test_failed_update_app_launch_warns_once_and_retries(bundle_paths: LoginItem
         with pytest.raises(LoginItemError, match="launch failed"):
             watch.check()
         assert len(warnings) == 2
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS login item uses the system rotatelogs")
+def test_login_item_rotates_native_output_while_the_server_runs(bundle_paths: LoginItemPaths) -> None:
+    from mediaforce.ops.login_item import LOGIN_ITEM_LOG_ROTATION_BYTES, render_login_item_plist
+
+    bundle_paths.log_dir.mkdir(parents=True)
+    environment = plistlib.loads(render_login_item_plist(bundle_paths))["EnvironmentVariables"]
+    limit = LOGIN_ITEM_LOG_ROTATION_BYTES
+    chunk_size = 256 * 1024
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import os
+import sys
+from unittest.mock import patch
+
+from mediaforce.ops import bundled_server
+
+def write_native_output(*_arguments):
+    for stream, label in ((1, b"stdout"), (2, b"stderr")):
+        os.write(stream, b"first " + label + b"\\n")
+        size = int(sys.argv[1])
+        block = b"x" * size
+        for _ in range(int(sys.argv[2])):
+            remainder = memoryview(block)
+            while remainder:
+                remainder = remainder[os.write(stream, remainder):]
+        os.write(stream, b"last " + label + b"\\n")
+    return 0
+
+with patch("mediaforce.web.app.main", write_native_output):
+    raise SystemExit(bundled_server.main())
+""", str(chunk_size), str(4 * limit // chunk_size)],
+        env={**os.environ, **environment}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20, check=True,
+    )
+    assert result.stderr == b""
+    for path, label in ((bundle_paths.stdout_log, b"stdout"), (bundle_paths.stderr_log, b"stderr")):
+        slots = [path, path.with_suffix(path.suffix + ".1")]
+        assert all(0 < slot.stat().st_size <= limit + chunk_size for slot in slots)
+        for slot in slots:
+            with slot.open("rb") as stream:
+                assert b"first " + label not in stream.read(chunk_size)
+        from mediaforce.ops.login_item import active_service_log
+
+        current = active_service_log(path)
+        with current.open("rb") as stream:
+            stream.seek(max(0, current.stat().st_size - 32))
+            assert stream.read().endswith(b"last " + label + b"\n")
+
+
+def test_idle_polls_are_quiet_and_failures_log_the_request_path(
+        bundle_paths: LoginItemPaths, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import asyncio
+    import logging
+    import socket
+    from contextlib import closing
+
+    import uvicorn
+    from fastapi import HTTPException
+
+    from mediaforce.web import app as web_app
+
+    app = web_app.create_app(bundle_paths.config_path)
+
+    @app.get("/poll")
+    def poll() -> dict[str, bool]:
+        return {"paused": True}
+
+    @app.get("/unavailable")
+    def unavailable() -> None:
+        raise HTTPException(status_code=503)
+
+    with patch.object(web_app, "create_app", return_value=app), patch.object(web_app, "MediaforceServer") as server_factory:
+        web_app.main(["--config", str(bundle_paths.config_path), "--no-reload"])
+    settings: uvicorn.Config = server_factory.call_args.args[0]
+    settings.lifespan = "off"
+
+    async def exercise(listener: socket.socket) -> None:
+        server = uvicorn.Server(settings)
+        task = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+                for path, status in [("/poll", 200)] * 120 + [("/missing?private=1", 404), ("/unavailable", 503)]:
+                    reader, writer = await asyncio.open_connection(*listener.getsockname())
+                    try:
+                        writer.write(f"GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".encode())
+                        await writer.drain()
+                        assert (await reader.read()).startswith(f"HTTP/1.1 {status} ".encode())
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+        finally:
+            server.should_exit = True
+            await task
+
+    with closing(socket.socket()) as bound_socket:
+        bound_socket.bind(("127.0.0.1", 0))
+        asyncio.run(exercise(bound_socket))
+
+    assert capsys.readouterr().out == ""
+    assert [(record.levelno, record.getMessage()) for record in caplog.records if record.name == web_app.LOGGER.name] == [
+        (logging.WARNING, "HTTP 404 GET /missing"),
+        (logging.ERROR, "HTTP 503 GET /unavailable"),
+    ]

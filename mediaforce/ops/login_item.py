@@ -18,6 +18,8 @@ MACOS_SIGNING_TEAM = "MM5YXC7T6E"
 BUNDLED_UPDATE_RECOVERY = "Restore the saved app and configuration; a new build arrives through the app's update."
 BOOTOUT_ACCEPTED_EXIT_CODES = frozenset({0, 3, 36, 113})
 LOGIN_ITEM_LOG_ROTATION_BYTES = 16 * 1024 * 1024
+SERVICE_STDOUT_LOG = "MEDIAFORCE_SERVICE_STDOUT_LOG"
+SERVICE_STDERR_LOG = "MEDIAFORCE_SERVICE_STDERR_LOG"
 LOGIN_ITEM_PATH = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -90,7 +92,11 @@ def render_login_item_plist(paths: LoginItemPaths) -> bytes:
         "Label": paths.label,
         "ProgramArguments": arguments,
         "WorkingDirectory": str(paths.working_directory),
-        "EnvironmentVariables": {"PATH": _login_item_path(paths.home)},
+        "EnvironmentVariables": {
+            "PATH": _login_item_path(paths.home),
+            SERVICE_STDOUT_LOG: str(paths.stdout_log),
+            SERVICE_STDERR_LOG: str(paths.stderr_log),
+        },
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": 30,
@@ -226,9 +232,11 @@ def run_login_item_command(
     requested_bundle = root.suffix == ".app"
     plist = LoginItemPaths(project_root=root, home=home).plist
     saved_label = None
+    environment: object = {}
     if plist.exists():
         try:
             installed = plistlib.loads(plist.read_bytes())
+            environment = installed.get("EnvironmentVariables", {})
             saved_label = installed.get("Label") if isinstance(installed.get("Label"), str) else None
             arguments = installed.get("ProgramArguments", [])
             installed_program = Path(arguments[0])
@@ -289,7 +297,12 @@ def run_login_item_command(
             print("\n".join(output))
             return status
         if action == "logs":
-            return _show_logs(paths.stderr_log if stderr else paths.stdout_log, follow=follow, lines=lines)
+            path = paths.stderr_log if stderr else paths.stdout_log
+            if isinstance(environment, dict) and environment.get(SERVICE_STDERR_LOG if stderr else SERVICE_STDOUT_LOG) == str(path):
+                current = active_service_log(path)
+                if current.exists():
+                    path = current
+            return _show_logs(path, follow=follow, lines=lines)
     except (LoginItemError, OSError, ValueError, KeyError) as exc:
         print(f"login item: {exc}")
         return 1
@@ -446,13 +459,17 @@ def _require_program(path: Path) -> None:
         raise LoginItemError(f"program is unavailable at {path}")
 
 
+def active_service_log(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".current")
+
+
 def _show_logs(path: Path, *, follow: bool, lines: int) -> int:
     if not path.exists():
         print(f"login item: log does not exist yet ({path})")
         return 1
     command = ["/usr/bin/tail", "-n", str(max(1, lines))]
     if follow:
-        command.append("-f")
+        command.append("-F")
     command.append(str(path))
     return subprocess.run(command, check=False).returncode
 
@@ -460,6 +477,10 @@ def _show_logs(path: Path, *, follow: bool, lines: int) -> int:
 __all__ = [
     # Deploy and update transactions share these launchd and file steps.
     "CommandRunner",
+    "LOGIN_ITEM_LOG_ROTATION_BYTES",
+    "SERVICE_STDERR_LOG",
+    "SERVICE_STDOUT_LOG",
+    "active_service_log",
     "_atomic_write",
     "_bootstrap",
     "_bundle_code_hash",

@@ -737,6 +737,20 @@ def create_app(
                 window_read.invalidate()
                 app_summary.invalidate()
 
+    @app.middleware("http")
+    async def log_failed_requests(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        try:
+            response = await call_next(request)
+        except Exception:
+            LOGGER.error("HTTP 500 %s %s", request.method, request.url.path)
+            raise
+        if response.status_code >= 400:
+            level = logging.ERROR if response.status_code >= 500 else logging.WARNING
+            LOGGER.log(level, "HTTP %s %s %s", response.status_code, request.method, request.url.path)
+        return response
+
     def _dashboard_summary_payload(preview_limit: int | None = None) -> dict[str, Any]:
         return dashboard_summary_payload(
             config,
@@ -2597,6 +2611,7 @@ class MediaforceServer(uvicorn.Server):
 
 
 def main(argv: list[str] | None = None) -> None:
+    _configure_web_logging()
     args = _parse_web_startup_args(argv)
     from mediaforce.ops.runtime_install import bundled_app_path
 
@@ -2633,12 +2648,13 @@ def main(argv: list[str] | None = None) -> None:
             port=settings.port,
             reload=True,
             factory=True,
+            access_log=False,
             log_level="info",
             timeout_graceful_shutdown=10,
         )
         return
     app = create_app(config.paths.config_path, runtime_host=settings.host, runtime_port=settings.port)
-    server = MediaforceServer(uvicorn.Config(app, host=settings.host, port=settings.port, log_level="info"))
+    server = MediaforceServer(uvicorn.Config(app, host=settings.host, port=settings.port, access_log=False, log_level="info"))
     with suppress(KeyboardInterrupt):
         server.run()
     if not server.started:
@@ -2708,7 +2724,13 @@ def _lifespan_owner_payload(
     }
 
 
+def _configure_web_logging() -> None:
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("mediaforce").setLevel(logging.INFO)
+
+
 def create_reloadable_app() -> FastAPI:
+    _configure_web_logging()
     configured_path = _preferred_env("MEDIAFORCE_CONFIG_PATH")
     config_value = configured_path.strip() if configured_path is not None else ""
     config_path = Path(config_value or str(DEFAULT_CONFIG_PATH)).expanduser()
