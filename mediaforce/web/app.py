@@ -10,7 +10,7 @@ import socket
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache, partial
@@ -19,6 +19,7 @@ from time import monotonic, time as wall_time
 from typing import Any, NamedTuple, cast
 
 import uvicorn
+from uvicorn.main import STARTUP_FAILURE
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -734,6 +735,7 @@ def create_app(
         finally:
             if changes_state:
                 window_read.invalidate()
+                app_summary.invalidate()
 
     def _dashboard_summary_payload(preview_limit: int | None = None) -> dict[str, Any]:
         return dashboard_summary_payload(
@@ -1281,6 +1283,7 @@ def create_app(
             directory_inputs(confirmation_directory(), ".json", ".dismissed"),
             directory_inputs(state / "original-previews", ".json"),
             directory_inputs(state / "kinds", ".json"),
+            directory_inputs(state, ".json", exclude=(".job.json",)),
             tuple(sorted(
                 (key, record.get("status"), record.get("reason"), record.get("first_failure_at"), host_absence_state(record))
                 for key, record in host_recovery_snapshot(config)["hosts"].items()
@@ -2539,7 +2542,7 @@ def create_app(
         config.paths.db_path, library_calculations, _summary_inputs, _app_summary_payload,
     )
     register_app_summary_routes(app, app_summary)
-    app.state.stop_summary_streams = app_summary.stop_streams
+    app.state.summary_read = app_summary
     register_child_recovery_routes(app, recover_children_action=_recover_children_action)
     register_size_decision_routes(app, decide_size_exception_action=_decide_size_exception_action)
     register_queue_routes(
@@ -2589,7 +2592,7 @@ class WebStartupSettings:
 
 class MediaforceServer(uvicorn.Server):
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        cast(FastAPI, self.config.app).state.stop_summary_streams()
+        cast(FastAPI, self.config.app).state.summary_read.stop_streams()
         await super().shutdown(sockets)
 
 
@@ -2635,7 +2638,11 @@ def main(argv: list[str] | None = None) -> None:
         )
         return
     app = create_app(config.paths.config_path, runtime_host=settings.host, runtime_port=settings.port)
-    MediaforceServer(uvicorn.Config(app, host=settings.host, port=settings.port, log_level="info")).run()
+    server = MediaforceServer(uvicorn.Config(app, host=settings.host, port=settings.port, log_level="info"))
+    with suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        raise SystemExit(STARTUP_FAILURE)
 
 
 def _parse_web_startup_args(argv: list[str] | None = None) -> argparse.Namespace:

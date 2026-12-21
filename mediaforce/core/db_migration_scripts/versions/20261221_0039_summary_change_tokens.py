@@ -15,6 +15,7 @@ TRACKED = {
     "season_redos": "season_redos",
     "summary_encode_jobs": "encode_jobs",
     "summary_calibration_jobs": "calibration_jobs",
+    "summary_evidence_state": "library_item_evidence_state",
 }
 ENCODE_DECISIONS = (
     "prefix", "job_kind", "parent_job_id", "status", "manifest_path", "manifest_indexes_json",
@@ -27,14 +28,25 @@ CALIBRATION_DECISIONS = (
     "seed_source", "seed_summary", "seed_prompt_version", "seed_raw_response", "seed_proposed_policy_json",
     "seed_applied_policy_json", "result_json", "error", "owner_pid", "created_at", "started_at", "finished_at",
 )
-JOB_DECISIONS = {
+EVIDENCE_DECISIONS = (
+    "library_item_id", "evidence_kind", "state", "reason", "summary_sha256", "source_fingerprint",
+    "summary_schema_version", "analyzer_name", "analyzer_version", "analyzer_runtime_version", "policy_hash",
+    "decision_status", "attempt_count", "retry_not_before", "last_attempt_at", "last_error", "work_batch_id",
+    "work_status", "work_priority", "work_reason", "work_source_fingerprint",
+)
+EVIDENCE_QUEUE_DECISIONS = (
+    "batch_id", "status", "scope_json", "evidence_kinds_json", "is_paused", "cancel_requested",
+)
+CHANGED_FIELDS = {
     "summary_encode_jobs": (ENCODE_DECISIONS, ("failure_analysis", "unfinished_breakdown")),
     "summary_calibration_jobs": (CALIBRATION_DECISIONS, ("retry_not_before", "waiting_reason")),
+    "summary_evidence_state": (EVIDENCE_DECISIONS, ()),
+    "evidence_queue_state": (EVIDENCE_QUEUE_DECISIONS, ()),
 }
 CHANGES = ("insert", "update", "delete")
 
 
-def _job_decision_changed(fields: tuple[str, ...], progress_fields: tuple[str, ...]) -> str:
+def _decision_changed(fields: tuple[str, ...], progress_fields: tuple[str, ...]) -> str:
     columns = [f"OLD.{column} IS NOT NEW.{column}" for column in fields]
     for key in progress_fields:
         previous = f"CASE WHEN json_valid(OLD.progress_json) THEN json_extract(OLD.progress_json, '$.{key}') END"
@@ -51,8 +63,8 @@ def upgrade() -> None:
         )
         for change in CHANGES:
             when = ""
-            if change == "update" and (decision := JOB_DECISIONS.get(key)):
-                when = f" WHEN {_job_decision_changed(*decision)}"
+            if change == "update" and (decision := CHANGED_FIELDS.get(key)):
+                when = f" WHEN {_decision_changed(*decision)}"
             op.execute(f"CREATE TRIGGER {key}_change_token_{change} AFTER {change} ON {table}{when} BEGIN {write}; END")
         op.execute(write)
 

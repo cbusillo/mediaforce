@@ -90,6 +90,9 @@ def safe_collect_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
 
 
 def publish_host_status(config: MediaforceConfig, status: HostStatus) -> None:
+    if _host_status_config_is_malformed(config):
+        return
+    _complete_host_status_refresh_if_ready()
     cache_key = _host_status_cache_key(config)
     with _HOST_STATUS_CACHE_LOCK:
         if _HOST_STATUS_CACHE_KEY != cache_key or not _HOST_STATUS_CACHE_VALUE:

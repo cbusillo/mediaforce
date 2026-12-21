@@ -86,6 +86,7 @@ final class MainWindowModel {
             summary.settleSizeQuestion(file, in: &summaryDetails, allowLarger: allowLarger)
             self.summary = summary
             details = summaryDetails
+            onSummary?(summary)
         } else if facts == nil {
             _ = details.settleSizeQuestion(file, allowLarger: allowLarger)
         }
@@ -197,7 +198,7 @@ final class MainWindowModel {
         _ = readSummary(reconcile: reconnect, retry: true)
     }
 
-    func refreshSummaryOnActivation() {
+    func reconcileLiveSummary() {
         guard watchingSummary, wantedSummary != nil else { return }
         _ = readSummary(reconcile: true, retry: true)
     }
@@ -242,9 +243,7 @@ final class MainWindowModel {
     }
 
     func refreshAfterAction() async {
-        if watchingSummary {
-            _ = readSummary(reconcile: true, retry: true)
-        }
+        reconcileLiveSummary()
         if windowReaders > 0 || !watchingSummary { await refresh() }
     }
 
@@ -501,7 +500,8 @@ struct PauseButton: View {
     let model: MainWindowModel
 
     var body: some View {
-        let paused = facts.work.pausedByOwner
+        let work = (model.summary ?? facts).work
+        let paused = work.pausedByOwner
         Button {
             Task { await model.setRunning(paused) }
         } label: {
@@ -510,7 +510,7 @@ struct PauseButton: View {
         // A toolbar shows only the icon by default; the word says what pressing it does, and that it took effect.
         .labelStyle(.titleAndIcon)
         .disabled(model.switching != nil)
-        .help(paused ? Words.resumeHelp : Words.pauseHelp(facts.work))
+        .help(paused ? Words.resumeHelp : Words.pauseHelp(work))
     }
 }
 
@@ -657,7 +657,7 @@ struct MainPage: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                ForEach(TopNotice.shown(connection: model.connection, facts: facts), id: \.self) { notice in
+                ForEach(TopNotice.shown(connection: model.connection, facts: model.summary ?? facts), id: \.self) { notice in
                     switch notice {
                     case .stale: StaleNotice(connection: model.connection, lastHeard: model.lastHeard)
                     case .paused: PausedBar(model: model)

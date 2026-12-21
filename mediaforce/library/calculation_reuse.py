@@ -1,7 +1,7 @@
 from hashlib import sha256
 from pickle import dumps
 from sqlite3 import Connection as SQLiteConnection
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
@@ -20,14 +20,13 @@ class LibraryCalculations:
         self._reads: dict[str, tuple[object, bytes]] = {}
         self._observed_changes: tuple[object, tuple[tuple[str, bytes], ...]] | None = None
 
-    def committed_inputs(self, connection: DBClient) -> object:
+    def committed_inputs(self, connection: DBClient, *, exclude: Collection[str]) -> object:
         revision = _database_revision(connection)
         saved = self._observed_changes
         if saved is None or saved[0] != revision:
             rows = connection.exec_driver_sql("SELECT table_name, token FROM table_change_tokens ORDER BY table_name")
             saved = self._observed_changes = revision, tuple((str(row[0]), bytes(row[1])) for row in rows)
-        return saved[1]
-
+        return tuple((name, token) for name, token in saved[1] if name not in exclude)
 
     @contextmanager
     def request(self, connection: DBClient) -> Iterator[None]:

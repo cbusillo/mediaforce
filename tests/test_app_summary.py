@@ -12,10 +12,11 @@ import pytest
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import open_db, open_readonly_db
 from mediaforce.core.db_migrations import run_migrations
-from mediaforce.core.db_tables import encode_jobs
+from mediaforce.core.db_tables import encode_jobs, library_item_evidence_state
 from mediaforce.hosts.types import HostStatus
 from mediaforce.library.background_work import set_background_work_paused
 from mediaforce.library.calculation_reuse import LibraryCalculations
+from mediaforce.library import original_registration
 from mediaforce.web.app import create_app
 from mediaforce.web.routes import app_summary
 from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs
@@ -36,11 +37,10 @@ def database(tmp_path: Path) -> Path:
 def test_stream_observes_a_second_connection_but_ignores_encode_progress(database: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
     monkeypatch.setattr(app_summary, "HEARTBEAT_INTERVAL", 0)
-    calls = 0
+    builds: list[None] = []
 
     def build() -> dict:
-        nonlocal calls
-        calls += 1
+        builds.append(None)
         return {"valid_until": None}
 
     async def check() -> None:
@@ -71,12 +71,21 @@ with sqlite3.connect(sys.argv[1]) as writer:
             with open_db(database) as writer:
                 writer.execute(encode_jobs.update().values(progress_json='{"percent_complete":50}', updated_at="later"))
             assert await summary.response() is response
-            assert calls == 1
+            assert len(builds) == 1
             with open_db(database) as writer:
                 writer.execute(encode_jobs.update().values(progress_json='{"failure_analysis":{"kind":"size_conflict"}}'))
             changed = await summary.response()
             assert json.loads(changed.body)["revision"] > next_event["revision"]
-            assert calls == 2
+            assert len(builds) == 2
+            with open_db(database) as writer:
+                item = _item(writer, "tv/Show/Season 1/file.mkv")
+                writer.execute(library_item_evidence_state.insert().values(
+                    library_item_id=item, evidence_kind="picture", state="unknown", policy_hash="policy", updated_at="start",
+                ))
+            before_heartbeat = summary.observe()
+            with open_db(database) as writer:
+                writer.execute(library_item_evidence_state.update().values(heartbeat_at="later", updated_at="later"))
+            assert summary.observe() == before_heartbeat
             summary.stop_streams()
             with pytest.raises(StopAsyncIteration):
                 await anext(changes)
@@ -170,28 +179,39 @@ def test_host_full_refresh_async_completion_and_key_change_invalidate_summary(
             future.set_result((key, [replace(status, available=False)]))
             host_status._HOST_STATUS_CACHE_REFRESH_FUTURE = future
             asynchronous = summary.observe()
+            older_refresh = Future()
+            older_refresh.set_result((key, [status]))
+            host_status._HOST_STATUS_CACHE_REFRESH_FUTURE = older_refresh
+            latest = replace(status, available=False, check_failure="new_name")
+            host_status.publish_host_status(config, latest)
+            assert host_status.cached_host_statuses(config) == [latest]
+            published = summary.observe()
             config.paths.runtime_settings_path.parent.mkdir(parents=True, exist_ok=True)
             config.paths.runtime_settings_path.write_text("{}")
             invalidated = summary.observe()
-            assert first < synchronous < asynchronous < invalidated
+            assert first < synchronous < asynchronous < published < invalidated
         finally:
             await summary.finish()
 
     asyncio.run(check())
 
 
-def test_app_summary_route_shares_facts_and_rebuilds_after_an_outside_pause(window_config: MediaforceConfig) -> None:
+def test_app_summary_route_observes_external_writes(
+        window_config: MediaforceConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     path = window_config.paths.db_path
     with open_db(path) as writer:
         _encode_job(writer, "tv/Show/Season 1", status="running")
+    receipts = tmp_path / "confirmations"
+    monkeypatch.setattr(original_registration, "confirmation_directory", lambda: receipts)
     app = create_app(window_config.paths.config_path)
     read_summary = _route_endpoint(app, "/api/app/summary", "GET")
 
     async def check() -> None:
         first = await read_summary()
         assert first.status_code == 200
-        assert await read_summary() is first
         before = json.loads(first.body)
+        assert json.loads((await read_summary()).body)["revision"] == before["revision"]
         assert not before["facts"]["work"]["paused_by_owner"]
         assert before["facts"]["work"]["running_seasons"][0]["show"] == "Show"
         with open_db(path) as pause_writer:
@@ -199,5 +219,20 @@ def test_app_summary_route_shares_facts_and_rebuilds_after_an_outside_pause(wind
         paused = json.loads((await read_summary()).body)
         assert paused["revision"] > before["revision"]
         assert paused["facts"]["work"]["paused_by_owner"]
+        receipts.mkdir()
+        (receipts / "request.dismissed").write_text("{}")
+        dismissed = json.loads((await read_summary()).body)
+        assert dismissed["revision"] > paused["revision"]
+        state = window_config.paths.web_state_dir
+        state.mkdir(exist_ok=True)
+        (state / "tv-show-season-1.json").write_text("{}")
+        calibrated = json.loads((await read_summary()).body)
+        assert calibrated["revision"] > dismissed["revision"]
 
-    asyncio.run(check())
+    async def run_in_request_context() -> None:
+        try:
+            await asyncio.create_task(check())
+        finally:
+            await app.state.summary_read.finish()
+
+    asyncio.run(run_in_request_context())

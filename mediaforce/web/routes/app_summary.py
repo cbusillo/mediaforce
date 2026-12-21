@@ -3,6 +3,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack
+from contextvars import Context
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
@@ -30,9 +31,12 @@ def file_inputs(path: Path) -> object:
         return None
 
 
-def directory_inputs(path: Path, *suffixes: str) -> object:
+def directory_inputs(path: Path, *suffixes: str, exclude: tuple[str, ...] = ()) -> object:
     try:
-        return tuple(sorted((entry.name, file_inputs(entry)) for entry in path.iterdir() if entry.suffix in suffixes))
+        return tuple(sorted(
+            (entry.name, file_inputs(entry))
+            for entry in path.iterdir() if entry.suffix in suffixes and not entry.name.endswith(exclude)
+        ))
     except FileNotFoundError:
         return ()
 
@@ -49,6 +53,7 @@ class AppSummaryRead:
     ) -> None:
         self.instance = uuid4().hex
         self._connections = ExitStack()
+        self._observer_context = Context()
         self._database = database
         self._connection: DBClient | None = None
         self._calculations = calculations
@@ -71,9 +76,9 @@ class AppSummaryRead:
     def observe(self, *, reconcile: bool = False) -> int:
         connection = self._connection
         if connection is None:
-            connection = self._connections.enter_context(open_readonly_db(self._database))
+            connection = self._observer_context.run(self._connections.enter_context, open_readonly_db(self._database))
             self._connection = connection
-        database = self._calculations.committed_inputs(connection)
+        database = self._calculations.committed_inputs(connection, exclude={"library_item_evidence_state"})
         inputs = (database, self._external_inputs())
         now = monotonic()
         refresh_due = reconcile and now - self._reconciled_at >= OBSERVATION_INTERVAL
@@ -83,12 +88,15 @@ class AppSummaryRead:
         time_changed = self._valid_until is not None and clock >= self._valid_until
         if inputs != self._inputs or time_changed or clock_reversed or refresh_due:
             self._inputs = inputs
-            self._valid_until = None
-            self._read.invalidate()
+            self.invalidate()
             if refresh_due:
                 self._reconciled_at = now
         self._checked_at = now
         return self._read.revision
+
+    def invalidate(self) -> None:
+        self._valid_until = None
+        self._read.invalidate()
 
     async def response(self, *, reconcile: bool = False) -> JSONResponse:
         try:
@@ -136,7 +144,7 @@ class AppSummaryRead:
         try:
             await self._read.finish()
         finally:
-            self._connections.close()
+            self._observer_context.run(self._connections.close)
 
 
 def register_app_summary_routes(app: FastAPI, summary: AppSummaryRead) -> None:

@@ -75,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationDidBecomeActive(_ notification: Notification) {
         guard !Self.isRunningTests else { return }
-        model.refreshSummaryOnActivation()
+        model.reconcileLiveSummary()
     }
 
     nonisolated func userNotificationCenter(
