@@ -448,6 +448,11 @@ def _retry_pending(record: Mapping[str, Any], now: float) -> bool:
     return not record.get("ok") and now < float(record.get("at") or 0) + KIND_RETRY_SECONDS
 
 
+def kind_retry_deadline(config: MediaforceConfig, now: float) -> float | None:
+    records = (object_dict(record) for record in _load_attempts(config).values())
+    return min((float(record["at"]) + KIND_RETRY_SECONDS for record in records if _retry_pending(record, now)), default=None)
+
+
 def _attempted(attempt: Any, chosen: KindSeason, now: float) -> bool:
     """True when this season was already tried under this approval with the same waiting files."""
     record = object_dict(attempt)

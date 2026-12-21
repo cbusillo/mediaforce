@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
@@ -150,6 +151,13 @@ class ReadPathPurityTests(unittest.TestCase):
         assert stored_job is not None
         self.assertEqual(stored_job["status"], "running")
 
+    async def _read_forecast(self, app: FastAPI) -> JSONResponse:
+        endpoint = self._endpoint(app, "/api/app/facts/{topic}", "read_facts")
+        try:
+            return await endpoint("forecast")
+        finally:
+            await app.state.summary_read.finish()
+
     def test_dashboard_and_native_reads_launch_no_work(self) -> None:
         with patch("mediaforce.web.app.load_config", return_value=self.config):
             app = web_app.create_app(self.config.paths.config_path)
@@ -162,7 +170,6 @@ class ReadPathPurityTests(unittest.TestCase):
         )
         hosts_endpoint = self._endpoint(app, "/api/hosts", "api_hosts")
         main_window_endpoint = self._endpoint(app, "/api/app/main-window", "api_app_main_window")
-        activity_endpoint = self._endpoint(app, "/api/app/activity", "api_app_activity")
         poster_endpoint = self._endpoint(app, "/api/app/posters/{title_prefix:path}", "api_app_title_poster")
 
         unexpected_process = AssertionError("GET request attempted to launch a child process")
@@ -178,7 +185,8 @@ class ReadPathPurityTests(unittest.TestCase):
             dashboard_scan_job_response = dashboard_scan_job_endpoint()
             hosts_response = hosts_endpoint(0)
             main_window_response = asyncio.run(main_window_endpoint())
-            activity_response = activity_endpoint()
+            with patch.object(web_app, "load_config", return_value=self.config):
+                activity_response = asyncio.run(self._read_forecast(app))
             poster_response = poster_endpoint("tv/missing")
 
         self.assertEqual(dashboard_response.status_code, 200)
@@ -203,12 +211,19 @@ class ReadPathPurityTests(unittest.TestCase):
         with patch("mediaforce.web.app.load_config", return_value=self.config):
             app = web_app.create_app(self.config.paths.config_path)
         main_window_endpoint = self._endpoint(app, "/api/app/main-window", "api_app_main_window")
-        activity_endpoint = self._endpoint(app, "/api/app/activity", "api_app_activity")
 
-        with patch("mediaforce.library.content_kinds.load_source_evidence_bulk", return_value={}) as measure_mock:
-            self.assertEqual(asyncio.run(main_window_endpoint()).status_code, 200)
-            self.assertEqual(activity_endpoint().status_code, 200)
-            self.assertEqual(activity_endpoint().status_code, 200)
+        async def read_both() -> None:
+            forecast = self._endpoint(app, "/api/app/facts/{topic}", "read_facts")
+            try:
+                self.assertEqual((await main_window_endpoint()).status_code, 200)
+                self.assertEqual((await forecast("forecast")).status_code, 200)
+                self.assertEqual((await forecast("forecast")).status_code, 200)
+            finally:
+                await app.state.summary_read.finish()
+
+        with (patch("mediaforce.library.content_kinds.load_source_evidence_bulk", return_value={}) as measure_mock,
+              patch.object(web_app, "load_config", return_value=self.config)):
+            asyncio.run(read_both())
 
         measure_mock.assert_called_once()
 

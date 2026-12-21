@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from mediaforce.web.runtime.app_computers import _open_windows
+from mediaforce.web.runtime.app_computers import open_windows
 from mediaforce.web.runtime.encode_scheduler import (
     EncodeScheduleTransition, evaluate_encode_schedule_transition, max_encode_schedule_window_seconds,
     schedule_policy_deps,
@@ -82,7 +82,7 @@ def test_season_wrapping_the_year_end_applies_on_both_sides_of_it() -> None:
 
 def test_week_lists_every_open_span_of_two_block_days() -> None:
     monday = _at(2026, 11, 16, 0)
-    spans = _open_windows(HOST, normalize_encode_queue_scheduler(OFF_PEAK), monday, monday + timedelta(days=7))
+    spans = open_windows(HOST, normalize_encode_queue_scheduler(OFF_PEAK), monday, monday + timedelta(days=7))
 
     expected = [(_at(2026, 11, 16, 0), _at(2026, 11, 16, 6))]
     for day in range(16, 20):

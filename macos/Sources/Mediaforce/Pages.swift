@@ -31,64 +31,105 @@ struct PageFrame<Content: View>: View {
     }
 }
 
-/// What a refreshing page last heard. A page whose store outlives it, like Activity's in the main window's model, shows
-/// that at once when it opens again and refreshes behind it.
 @MainActor
 @Observable
-final class PageFacts<Facts: Sendable> {
-    var facts: Facts?
-    var refreshFailed = false
-    var lastHeard: Date?
-}
+final class TopicFacts<Facts: Decodable & Sendable> {
+    let name: String
+    private(set) var facts: Facts?
+    private(set) var failed = false
+    private(set) var lastHeard: Date?
+    private var wanted: SummaryRevision?
+    private var applied: SummaryRevision?
+    private var task: Task<Void, Never>?
+    private var readers = 0
+    var isCurrent: Bool { applied == wanted && facts != nil && !failed }
 
-// A page that reads its own facts while it is open, refreshing on the main window's interval and keeping what it last heard.
-struct RefreshingPage<Facts: Sendable, Content: View>: View {
-    let title: String
-    let subtitle: String
-    let load: @MainActor () async throws -> Facts
-    @ViewBuilder let content: (Facts) -> Content
-    @State private var heard: PageFacts<Facts>
+    init(_ name: String) { self.name = name }
 
-    init(title: String, subtitle: String, heard: PageFacts<Facts> = PageFacts(), load: @escaping @MainActor () async throws -> Facts,
-         @ViewBuilder content: @escaping (Facts) -> Content) {
-        self.title = title
-        self.subtitle = subtitle
-        self.load = load
-        self.content = content
-        _heard = State(initialValue: heard)
+    func receive(
+        _ version: SummaryRevision, reconnect: Bool, active: Bool, client: MediaforceClient,
+        failed: ((Error) -> Void)? = nil, applied: ((Facts) -> Void)? = nil
+    ) {
+        if !reconnect, let wanted, wanted.instance == version.instance, version.revision <= wanted.revision { return }
+        if reconnect || (wanted != nil && wanted?.instance != version.instance) { cancelRead() }
+        wanted = version
+        if active || readers > 0 { _ = refresh(client, reconcile: reconnect, retry: true, failed: failed, applied: applied) }
     }
 
-    var body: some View {
-        PageFrame(title: title, subtitle: subtitle) {
-            if let facts = heard.facts {
-                if heard.refreshFailed {
-                    StaleNotice(connection: .failing, lastHeard: heard.lastHeard)
-                        .padding(.horizontal, -34)
+    func follow(_ client: MediaforceClient, live: Bool) async {
+        readers += 1
+        defer {
+            readers -= 1
+            if readers == 0 { cancelRead() }
+        }
+        if client.renderLoads != nil || (readers == 1 && !isCurrent) { _ = refresh(client, reconcile: false, retry: live) }
+        let (lifetime, _) = AsyncStream<Void>.makeStream()
+        for await _ in lifetime {}
+    }
+
+    private func cancelRead() {
+        task?.cancel()
+        task = nil
+    }
+
+    func disconnect() {
+        cancelRead()
+        failed = facts != nil || readers > 0
+    }
+
+    @discardableResult
+    func refresh(
+        _ client: MediaforceClient, reconcile: Bool, retry: Bool, failed: ((Error) -> Void)? = nil,
+        applied: ((Facts) -> Void)? = nil
+    ) -> Task<Void, Never> {
+        if reconcile { cancelRead() }
+        if let task { return task }
+        let next = Task {
+            defer { if !Task.isCancelled { self.task = nil } }
+            var reconcile = reconcile
+            while !Task.isCancelled {
+                do {
+                    let reply = try await client.readFacts(Facts.self, topic: name, reconcile: reconcile)
+                    guard !Task.isCancelled else { return }
+                    if let wanted, reply.instance != wanted.instance { throw LibraryReadInProgress() }
+                    if let current = self.applied, reply.instance == current.instance, reply.revision < current.revision {
+                        throw LibraryReadInProgress()
+                    }
+                    if let wanted, reply.revision < wanted.revision, reply.version == self.applied {
+                        throw LibraryReadInProgress()
+                    }
+                    if wanted == nil || reply.revision >= (wanted?.revision ?? 0) { wanted = reply.version }
+                    self.applied = reply.version
+                    facts = reply.facts
+                    self.failed = false
+                    lastHeard = .now
+                    applied?(reply.facts)
+                    if reply.version == wanted { return }
+                    reconcile = false
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if !(error is LibraryReadInProgress) {
+                        self.failed = true
+                        failed?(error)
+                    } else if facts == nil {
+                        failed?(error)
+                    }
+                    guard retry else { return }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 }
-                content(facts)
-            } else if heard.refreshFailed {
-                Text(Words.staleNotice(.failing, lastHeard: nil))
-                    .foregroundStyle(.secondary)
-            } else {
-                ProgressView()
             }
         }
-        .task { await watch() }
+        task = next
+        return next
     }
 
-    private func watch() async {
-        while !Task.isCancelled {
-            do {
-                heard.facts = try await load()
-                heard.refreshFailed = false
-                heard.lastHeard = .now
-            } catch {
-                heard.refreshFailed = true
-            }
-            try? await Task.sleep(for: MainWindowModel.refreshInterval)
-        }
+    func reconcile(_ client: MediaforceClient) {
+        if readers > 0 { refresh(client, reconcile: true, retry: true) }
     }
+
+    func update(_ value: Facts) { facts = value }
 }
+
 
 struct LibraryStatePicker: View {
     @Binding var selection: LibraryStateGroup?

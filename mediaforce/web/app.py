@@ -62,7 +62,7 @@ from mediaforce.execution import (
     search_quality_for_source,
     validate_manifest_items,
 )
-from mediaforce.library.calculation_reuse import LibraryCalculations
+from mediaforce.library.calculation_reuse import LibraryCalculations, reuse_library_calculation
 from mediaforce.library.evidence_worker import default_evidence_worker_deps
 from mediaforce.library.folder_profiles import inspect_prefix
 from mediaforce.library.background_work import ensure_background_work_state
@@ -119,7 +119,7 @@ from mediaforce.tuning.compression_intent import compression_intent_options
 from mediaforce.tuning.size_goals import guided_size_goal_options, operator_intent_from_policy, tallest_picture
 from mediaforce.tuning.target_provenance import exact_item_target_provenance_blocker, target_size_provenance
 from mediaforce.core.type_defs import JSONValue, float_value, int_value, mapping_dict, object_dict, object_list
-from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs, register_app_summary_routes
+from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs, file_inputs, register_app_summary_routes
 from mediaforce.web.routes import register_app_window_routes, register_completed_routes, \
     register_compression_settings_routes, register_computer_settings_routes, register_dashboard_routes, \
     register_folder_routes, register_host_routes, register_library_settings_routes, \
@@ -1290,19 +1290,24 @@ def create_app(
     from mediaforce.web.runtime.host_recovery import host_absence_state, host_recovery_snapshot
     from mediaforce.web.runtime.host_status import host_status_inputs
 
+    def _host_inputs(*, include_last_answer: bool = False) -> object:
+        return (
+            host_status_inputs(config),
+            file_inputs(config.paths.config_path),
+            tuple(sorted((key, record.get("status"), record.get("reason"),
+                          record.get("first_failure_at"), record.get("last_check_at") if include_last_answer else None, host_absence_state(record))
+                         for key, record in host_recovery_snapshot(config)["hosts"].items())),
+            _summary_storage_inputs(),
+        )
+
     def _summary_inputs() -> object:
         state = config.paths.web_state_dir
         return (
-            host_status_inputs(config),
+            _host_inputs(),
             directory_inputs(confirmation_directory(), ".json", ".dismissed"),
             directory_inputs(state / "original-previews", ".json"),
             directory_inputs(state / "kinds", ".json"),
             directory_inputs(state, ".json", exclude=(".job.json",)),
-            tuple(sorted(
-                (key, record.get("status"), record.get("reason"), record.get("first_failure_at"), host_absence_state(record))
-                for key, record in host_recovery_snapshot(config)["hosts"].items()
-            )),
-            _summary_storage_inputs(),
             tuple(sorted(sample_start_waits.items())),
         )
 
@@ -1354,7 +1359,7 @@ def create_app(
                 file_sample_cards=partial(library_file_sample_cards, connection, window_config, _page_state_sources()),
                 sample_retries=partial(_remaking_samples, connection),
                 computers=(
-                    _host_runtime_rows(connection, window_config, collect_statuses=_cached_host_statuses, now=observed_at, include_progress=False)
+                    _app_computer_rows(connection, window_config, observed_at, include_windows=False)
                     if summary else _cached_computers(connection, window_config)
                 ),
                 controller_storage=controller_storage_recovery_snapshot(window_config),
@@ -1366,25 +1371,6 @@ def create_app(
             payload["work"]["needs_genre_sound_decision"] = window_config.needs_genre_sound_decision
             payload["original_previews"] = list_original_previews(window_config, snapshot=connection) if summary else list_original_previews(window_config)
             return payload
-
-    def _activity_payload() -> dict[str, Any]:
-        from mediaforce.web.runtime.app_activity import activity_payload
-
-        with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
-            computers = _cached_computers(connection, config)
-            following = next_approved_season(connection, config, load_calibration_state=_load_calibration_state, now=wall_time())
-            return activity_payload(
-                connection, config, computers, observed_at=datetime.now(UTC),
-                next_season=following.season if following else None,
-                storage_admits_work=controller_storage_admission_issue(config, None) is None,
-            )
-
-    def _computers_payload() -> dict[str, Any]:
-        from mediaforce.web.runtime.app_computers import computers_payload
-
-        with open_db(config.paths.db_path) as connection:
-            computers = _cached_computers(connection, config)
-            return computers_payload(connection, config, computers, observed_at=datetime.now(UTC))
 
     def _tv_shows_payload() -> dict[str, Any]:
         with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
@@ -2526,8 +2512,6 @@ def create_app(
     window_read = register_app_window_routes(
         app,
         main_window_payload=_main_window_payload,
-        activity_payload=_activity_payload,
-        computers_payload=_computers_payload,
         tv_shows_payload=_tv_shows_payload,
         movies_payload=_mac_movies,
         other_media_payload=_mac_other,
@@ -2551,12 +2535,124 @@ def create_app(
         kind_sample_action=_make_kind_sample,
         kind_picture_action=lambda kind, keep: {"ok": choose_kind_picture_height(config, kind, keep_full_height=keep)},
     )
-    def _app_summary_payload() -> dict[str, Any]:
-        snapshot = load_config(config.paths.config_path)
-        return _window_facts(replace(snapshot, paths=replace(snapshot.paths, db_path=config.paths.db_path)), summary=True)
+    from mediaforce.ops.runtime_install import UPDATE_INTENT_NAME
+    from mediaforce.web.runtime.app_activity import work_forecast
+    from mediaforce.web.runtime.app_computers import WorkHosts, computer_facts, host_deadlines, running_file, work_windows
+    from mediaforce.web.runtime.host_runtime import running_encode_job_query, running_encode_jobs_for_hosts
+    from mediaforce.web.runtime.kind_approvals import kind_retry_deadline
 
-    app_summary = AppSummaryRead(
-        config.paths.db_path, library_calculations, _summary_inputs, _app_summary_payload,
+    work_tables = {"summary_encode_jobs", "staged_artifacts", "library_items"}
+    facts_lock = threading.Lock()
+    progress_query = running_encode_job_query()
+    host_jobs = running_encode_job_query(include_progress=False).limit(None)
+    cooldown_jobs = select(encode_jobs.c.last_host_json, encode_jobs.c.host_cooldown_until,
+                           encode_jobs.c.last_failure_kind, encode_jobs.c.error, encode_jobs.c.attempt_count).where(
+        encode_jobs.c.host_cooldown_until.is_not(None),
+    )
+    forecast_queue = select(encode_jobs.c.manifest_path).where(encode_jobs.c.status == "queued").distinct()
+
+    def _forecast_inputs(connection: DBClient) -> object:
+        manifests = tuple(path for path in connection.execute(forecast_queue).scalars() if path)
+        state = config.paths.web_state_dir
+        return (
+            _host_inputs(),
+            directory_inputs(state / "kinds", ".json"),
+            directory_inputs(state, ".json", exclude=(".job.json",)),
+            tuple((path, file_inputs(Path(path))) for path in sorted(manifests)),
+        )
+
+    def _fresh_app_config() -> MediaforceConfig:
+        snapshot = load_config(config.paths.config_path)
+        return replace(snapshot, paths=replace(snapshot.paths, db_path=config.paths.db_path))
+
+    def _app_summary_payload() -> dict[str, Any]:
+        return _window_facts(_fresh_app_config(), summary=True)
+
+    def _app_computer_rows(
+            connection: DBClient, snapshot: MediaforceConfig, now: datetime, *, include_windows: bool = True,
+    ) -> list[dict[str, Any]]:
+        def collect() -> WorkHosts:
+            rows = _host_runtime_rows(connection, snapshot, collect_statuses=_cached_host_statuses, now=now, include_progress=False)
+            deadlines = [deadline for row in rows for deadline in host_deadlines(row, now)]
+            return WorkHosts(rows, now, min(deadlines, default=datetime.max.replace(tzinfo=UTC)))
+
+        with facts_lock:
+            hosts = reuse_library_calculation(
+                connection, "app_work_hosts", [host_jobs, cooldown_jobs],
+                _host_inputs(include_last_answer=True), collect, reusable=lambda work: work.current_at(now),
+            )
+            if not include_windows:
+                return hosts.rows
+            return reuse_library_calculation(
+                connection, "app_work_windows", (), (hosts.observed_at, now.astimezone().date()),
+                lambda: work_windows(snapshot, hosts.rows, now),
+            ).rows
+
+    def _running_files(connection: DBClient, snapshot: MediaforceConfig) -> dict[str, list[dict[str, Any]]]:
+        def collect() -> dict[str, list[dict[str, Any]]]:
+            jobs = running_encode_jobs_for_hosts(connection, format_eta_seconds=_format_eta_seconds)
+            file_name = catalog_media_names(connection, snapshot.library_type_map)
+            files: dict[str, list[dict[str, Any]]] = {}
+            for job in jobs:
+                files.setdefault(job["host_key"], []).append(running_file(job, None, file_name))
+            return files
+
+        with facts_lock:
+            return reuse_library_calculation(
+                connection, "app_running_files", [progress_query, library_items], snapshot.library_type_map, collect,
+            )
+
+    def _computer_facts() -> dict[str, Any]:
+        snapshot = _fresh_app_config()
+        now = datetime.now(UTC)
+        with open_readonly_db(config.paths.db_path) as connection, library_calculations.request(connection):
+            return computer_facts(connection, snapshot, _app_computer_rows(connection, snapshot, now), observed_at=now)
+
+    def _running_facts() -> dict[str, Any]:
+        now = datetime.now(UTC)
+        with open_readonly_db(config.paths.db_path) as connection, library_calculations.request(connection):
+            files = _running_files(connection, _fresh_app_config())
+        finishes = []
+        for running in files.values():
+            for file in running:
+                if finish := file["finishes_at"]:
+                    if datetime.fromisoformat(finish) <= now:
+                        file["finishes_at"] = None
+                    else:
+                        finishes.append(finish)
+        return {"files": files, "valid_until": min(finishes, default=None)}
+
+    def _forecast_facts() -> dict[str, Any]:
+        snapshot = _fresh_app_config()
+        now = datetime.now(UTC)
+        with (open_readonly_db(config.paths.db_path) as connection, library_calculations.request(connection),
+              kind_snapshot(connection, snapshot, _load_calibration_state)):
+            following = next_approved_season(connection, snapshot, load_calibration_state=_load_calibration_state, now=now.timestamp())
+            forecast = work_forecast(
+                connection, snapshot, _app_computer_rows(connection, snapshot, now), observed_at=now,
+                next_season=following.season if following else None,
+                storage_admits_work=controller_storage_admission_issue(snapshot, None) is None,
+                running_files=_running_files(connection, snapshot),
+            )
+            if retry := kind_retry_deadline(snapshot, now.timestamp()):
+                deadline = datetime.fromtimestamp(retry, UTC).isoformat()
+                forecast["valid_until"] = min(forecast.get("valid_until") or deadline, deadline)
+            return forecast
+
+    app_summary = AppSummaryRead(config.paths.db_path, library_calculations, _summary_inputs, _app_summary_payload)
+    app_summary.add_topic(
+        "computers", _computer_facts,
+        lambda _: (_host_inputs(include_last_answer=True), file_inputs(config.paths.db_path.parent / "runtime" / UPDATE_INTENT_NAME)),
+        include=work_tables,
+    )
+    app_summary.add_topic(
+        "running", _running_facts,
+        lambda connection: (file_inputs(config.paths.config_path), library_calculations.saved_inputs(connection, [progress_query])),
+        include={"library_items"},
+    )
+    app_summary.add_topic(
+        "forecast", _forecast_facts, _forecast_inputs,
+        exclude={"library_item_evidence_state"},
     )
     register_app_summary_routes(app, app_summary)
     app.state.summary_read = app_summary

@@ -15,10 +15,19 @@ from mediaforce.core.db_tables import encode_jobs
 from mediaforce.encoding.duration_estimate import EncodeDurationSample
 from mediaforce.library.media_scopes import catalog_media_names
 from mediaforce.encoding.encode_queue import save_queue_state
-from mediaforce.web.runtime.app_activity import _running, _windows, activity_payload
+from mediaforce.web.runtime.app_activity import work_forecast as _work_forecast
+from mediaforce.web.runtime.app_computers import running_file, open_windows, work_windows
 from mediaforce.web.runtime.encode_scheduler import encode_queue_schedule_profiles, schedule_policy_deps
 
 NOW = datetime(2026, 10, 31, 14, 0, tzinfo=UTC)
+
+
+def work_forecast(
+        connection: DBClient, config: MediaforceConfig, computers: list[dict[str, Any]], *, observed_at: datetime,
+        next_season: str | None, storage_admits_work: bool, running_files: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    return _work_forecast(connection, config, work_windows(config, computers, observed_at).rows, observed_at=observed_at,
+                          next_season=next_season, storage_admits_work=storage_admits_work, running_files=running_files)
 
 
 def _queued_file(
@@ -53,7 +62,7 @@ def test_night_window_uses_real_hours_across_clock_change(tmp_path: Path) -> Non
         "days_of_week": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "timezone": "host_local",
     }]}
     policy = encode_queue_schedule_profiles(config, schedule_policy_deps())["night"]
-    windows = _windows({"timezone": "America/New_York"}, policy, NOW, NOW.replace(day=1, month=11))
+    windows = open_windows({"timezone": "America/New_York"}, policy, NOW, NOW.replace(day=1, month=11))
     assert len(windows) == 1
     start, end = (datetime.fromisoformat(windows[0][key]) for key in ("starts_at", "ends_at"))
     assert (end - start).total_seconds() == 6 * 3600
@@ -66,12 +75,15 @@ def test_running_progress_keeps_unknown_finish_and_names_the_file(connection: DB
     job: dict[str, Any] = {"job_id": "a", "prefix": "tv/Show/Season 2", "progress": {
         "eta_seconds": None, "current_item_rel_path": "tv/Show/Season 2/Show.S02E03.mkv", "percent_complete": 4,
     }}
-    running = _running(job, NOW, file_name)
+    running = running_file(job, NOW, file_name)
     assert running["finishes_at"] is None
     assert running["title"] == "Show, Season 2, Episode 3"
     assert running["progress"] == 0.04
-    job["progress"]["eta_seconds"] = 600
-    assert datetime.fromisoformat(_running(job, NOW, file_name)["finishes_at"]) > NOW
+    job["progress"].update(eta_seconds=600, updated_at=NOW.isoformat())
+    finish = running_file(job, NOW, file_name)["finishes_at"]
+    assert datetime.fromisoformat(finish) == NOW + timedelta(minutes=10)
+    assert running_file(job, NOW + timedelta(minutes=1), file_name)["finishes_at"] == finish
+    assert running_file(job, NOW + timedelta(minutes=10), file_name)["finishes_at"] is None
 
 
 def test_forecast_preserves_jobs_without_changing_queue_and_honors_pause(connection: DBClient, tmp_path: Path) -> None:
@@ -80,22 +92,22 @@ def test_forecast_preserves_jobs_without_changing_queue_and_honors_pause(connect
     _queued_file(connection, tmp_path, prefix, 120)
     computer = _computer()
     sample = EncodeDurationSample(host_key="mini", host_label="Mini", encode_realtime_factor=1.0, quality_overhead_seconds=10)
-    with patch("mediaforce.web.runtime.app_activity.load_encode_duration_samples", return_value=(sample,)):
-        facts = activity_payload(connection, config, [computer], observed_at=NOW, next_season="tv/Next/Season 1", storage_admits_work=True)
+    with patch("mediaforce.web.runtime.app_activity.work_duration_samples", return_value=(sample,)):
+        facts = work_forecast(connection, config, [computer], observed_at=NOW, next_season="tv/Next/Season 1", storage_admits_work=True, running_files={})
         assert facts["lined_up"][0]["computer_key"] == "mini"
         assert datetime.fromisoformat(facts["lined_up"][0]["starts_at"]) == NOW
         assert facts["next_season"]["show"] == "Next"
         save_queue_state(connection, {"queue_name": "heavy", "is_paused": True, "stop_requested": False, "updated_at": NOW.isoformat()})
-        paused = activity_payload(connection, config, [computer], observed_at=NOW, next_season=None, storage_admits_work=True)
+        paused = work_forecast(connection, config, [computer], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
         assert paused["lined_up"][0]["starts_at"] is None
-        assert paused["lined_up"][0]["waiting"]
+        assert paused["lined_up"][0]["waiting_code"]
         assert connection.execute(encode_jobs.select()).mappings().one()["status"] == "queued"
 
 
 def test_away_computer_and_missing_history_never_get_an_assignment(connection: DBClient, tmp_path: Path) -> None:
     _encode_job(connection, "tv/Show/Season 1", status="queued")
     computer = {"key": "away", "available": False, "capabilities": ["encode_queue"], "schedule_profile": "always"}
-    result = activity_payload(connection, _config(tmp_path), [computer], observed_at=NOW, next_season=None, storage_admits_work=True)
+    result = work_forecast(connection, _config(tmp_path), [computer], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
     assert result["computers"][0]["windows"]
     assert result["lined_up"][0]["computer_key"] is None
     assert result["lined_up"][0]["starts_at"] is None
@@ -103,7 +115,7 @@ def test_away_computer_and_missing_history_never_get_an_assignment(connection: D
 
 def test_held_attempts_are_not_lined_up_or_changed(connection: DBClient, tmp_path: Path) -> None:
     _encode_job(connection, "tv/Finished/Season 1", status="needs_attention")
-    result = activity_payload(connection, _config(tmp_path), [], observed_at=NOW, next_season=None, storage_admits_work=True)
+    result = work_forecast(connection, _config(tmp_path), [], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
     assert not result["lined_up"]
     assert connection.execute(encode_jobs.select()).mappings().one()["status"] == "needs_attention"
 
@@ -116,8 +128,8 @@ def test_unknown_or_long_front_file_cannot_give_later_files_an_early_start(
         _queued_file(connection, tmp_path, f"tv/Show/Season {index + 1}", duration)
     computer = _computer()
     sample = EncodeDurationSample(host_key="mini", host_label="Mini", encode_realtime_factor=1, quality_overhead_seconds=10)
-    with patch("mediaforce.web.runtime.app_activity.load_encode_duration_samples", return_value=(sample,)):
-        result = activity_payload(connection, _config(tmp_path), [computer], observed_at=NOW, next_season=None, storage_admits_work=True)
+    with patch("mediaforce.web.runtime.app_activity.work_duration_samples", return_value=(sample,)):
+        result = work_forecast(connection, _config(tmp_path), [computer], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
     first, second = result["lined_up"]
     assert second["starts_at"] is None
     if first_duration is None:
@@ -140,8 +152,8 @@ def test_known_manifest_estimate_that_does_not_fit_leaves_room_for_later_work(
     _queued_file(connection, tmp_path, long_prefix, duration, video=video)
     _queued_file(connection, tmp_path, short_prefix, 120)
     sample = EncodeDurationSample(host_key="mini", host_label="Mini", encode_realtime_factor=1, quality_overhead_seconds=quality_overhead)
-    with patch("mediaforce.web.runtime.app_activity.load_encode_duration_samples", return_value=(sample,)):
-        result = activity_payload(connection, config, [_computer("daytime")], observed_at=NOW, next_season=None, storage_admits_work=True)
+    with patch("mediaforce.web.runtime.app_activity.work_duration_samples", return_value=(sample,)):
+        result = work_forecast(connection, config, [_computer("daytime")], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
     by_prefix = {file["prefix"]: file for file in result["lined_up"]}
     assert by_prefix[long_prefix]["starts_at"] is None
     assert datetime.fromisoformat(by_prefix[short_prefix]["starts_at"]) == NOW
@@ -159,12 +171,12 @@ def test_retry_check_does_not_claim_or_block_a_computer(
     ))
     connection.commit()
     sample = EncodeDurationSample(host_key="mini", host_label="Mini", encode_realtime_factor=1, quality_overhead_seconds=10)
-    with patch("mediaforce.web.runtime.app_activity.load_encode_duration_samples", return_value=(sample,)):
-        result = activity_payload(connection, _config(tmp_path), [_computer()], observed_at=NOW, next_season=None, storage_admits_work=True)
+    with patch("mediaforce.web.runtime.app_activity.work_duration_samples", return_value=(sample,)):
+        result = work_forecast(connection, _config(tmp_path), [_computer()], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
     by_prefix = {file["prefix"]: file for file in result["lined_up"]}
     assert by_prefix[retry_prefix]["starts_at"] is None
     assert by_prefix[retry_prefix]["computer_key"] is None
-    assert by_prefix[retry_prefix]["waiting"]
+    assert by_prefix[retry_prefix]["waiting_code"]
     assert datetime.fromisoformat(by_prefix[queued_prefix]["starts_at"]) == NOW
     assert connection.execute(encode_jobs.select().where(encode_jobs.c.prefix == retry_prefix)).mappings().one()["status"] == "retry_backoff"
 
@@ -182,6 +194,8 @@ def test_activity_names_queued_and_running_files_across_library_types(connection
     for prefix, name, _ in cases:
         _queued_file(connection, tmp_path, prefix, 120, filename=name)
         computer["running_jobs"].append({"job_id": prefix, "prefix": prefix, "progress": {"current_item_rel_path": f"{prefix}/{name}"}})
-    facts = activity_payload(connection, config, [computer], observed_at=NOW, next_season=None, storage_admits_work=False)
-    for rows in (facts["lined_up"], facts["computers"][0]["running"]):
+    facts = work_forecast(connection, config, [computer], observed_at=NOW, next_season=None, storage_admits_work=False, running_files={})
+    file_name = catalog_media_names(connection, config.library_type_map)
+    running = [running_file(job, NOW, file_name) for job in computer["running_jobs"]]
+    for rows in (facts["lined_up"], running):
         assert {row["prefix"]: row["title"] for row in rows} == {prefix: title for prefix, _, title in cases}

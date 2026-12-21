@@ -10,7 +10,6 @@ struct ActivityFacts: Decodable, Sendable {
     struct Computer: Decodable, Sendable, Identifiable {
         let key: String
         let windows: [Window]
-        let running: [File]
         let finishCurrentFile: Bool
         var id: String { key }
     }
@@ -20,27 +19,13 @@ struct ActivityFacts: Decodable, Sendable {
         let endsAt: String
     }
 
-    struct File: Decodable, Sendable, Identifiable {
-        let id: String
-        let prefix: String
-        let showPrefix: String
-        let show: String
-        let title: String
-        let startsAt: String?
-        let finishesAt: String?
-        let computerKey: String?
-        let computerName: String?
-        let waiting: String?
-        let progress: Double?
-        /// When this run of a running file started, so a Stop never reaches a later run of it.
-        let run: String?
-        var mediaKind: MediaKind { MediaKind(rawValue: String(prefix.split(separator: "/").first ?? "")) ?? .other }
+    typealias File = ComputersFacts.File
 
-    }
-
-    func fraction(_ timestamp: String) -> Double? {
-        guard let date = Self.date(timestamp), let start = Self.date(startsAt), let end = Self.date(endsAt), end > start else { return nil }
-        return min(1, max(0, date.timeIntervalSince(start) / end.timeIntervalSince(start)))
+    func fraction(_ timestamp: String, now: Date? = nil) -> Double? {
+        guard let date = Self.date(timestamp), let start = now ?? Self.date(startsAt), let end = Self.date(endsAt) else { return nil }
+        let span = now == nil ? end.timeIntervalSince(start) : 24 * 3600
+        guard span > 0 else { return nil }
+        return min(1, max(0, date.timeIntervalSince(start) / span))
     }
 
     static func date(_ timestamp: String) -> Date? {
