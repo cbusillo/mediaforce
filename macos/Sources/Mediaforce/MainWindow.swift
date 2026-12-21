@@ -7,15 +7,16 @@ final class MainWindowModel {
     // Working out the kinds reads the whole TV library, so the sidebar's sizes refresh less often; a kind's page reads
     // them again when it opens.
     static let kindsInterval: TimeInterval = 120
-    // How many times Activity is read again after a Stop until the file no longer shows running.
-    static let stopChecks = 60
 
     private(set) var facts: MainWindowFacts?
-    private(set) var summary: MainWindowFacts?
-    private var summaryRequest = 0
-    private var wantedSummary: SummaryRevision?
-    private var appliedSummary: SummaryRevision?
-    private var summaryRead: Task<Void, Never>?
+    private let summaryFacts = TopicFacts<MainWindowFacts>("summary")
+    var summary: MainWindowFacts? { summaryFacts.facts }
+    let computers = TopicFacts<ComputersFacts>("computers")
+    let running = TopicFacts<RunningFacts>("running")
+    let forecast = TopicFacts<ActivityFacts>("forecast")
+    var computerClock: Date? {
+        client.renderLoads == nil ? nil : computers.facts?.observedAt.flatMap(ActivityFacts.date)
+    }
     private var windowReaders = 0
     private var watchingSummary = false
     private static let summaryRetryInterval: Duration = .seconds(2)
@@ -42,15 +43,20 @@ final class MainWindowModel {
     // Whether work was asked to run or pause and the server hasn't confirmed it yet; nil when nothing is pending.
     private(set) var switching: Bool?
     // Running files the Director stopped that Activity still shows running.
-    private(set) var stopping: Set<String> = []
-    var stopCheckInterval: Duration = .seconds(2)
+    private var stopRequests: Set<String> = []
+    private var stoppedRuns: [String: String] = [:]
+    var stopping: Set<String> {
+        stopRequests.union(stoppedRuns.compactMap { job, run in
+            guard let files = running.facts?.files else { return job }
+            return files.values.joined().contains { $0.job == job && $0.run == run } ? job : nil
+        })
+    }
     // Settings › Computers was asked for from the Computers page; Settings takes it and clears it.
     var settingsRequest: SettingsRequest?
     // The computer Settings › Computers should show; its list takes it and clears it.
     var requestedComputer: String?
     let client: MediaforceClient
     let posters: PosterStore
-    let activity = PageFacts<ActivityFacts>()
 
     init(client: MediaforceClient) {
         self.client = client
@@ -84,7 +90,7 @@ final class MainWindowModel {
         if var summary {
             var summaryDetails = beforeAnswer
             summary.settleSizeQuestion(file, in: &summaryDetails, allowLarger: allowLarger)
-            self.summary = summary
+            summaryFacts.update(summary)
             details = summaryDetails
             onSummary?(summary)
         } else if facts == nil {
@@ -162,84 +168,82 @@ final class MainWindowModel {
         let safety = Task {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: Self.summarySafetyInterval) } catch { return }
-                await refreshSummary()
+                reconcileLiveSummary()
             }
         }
         defer {
             safety.cancel()
-            summaryRead?.cancel()
+            disconnectFacts()
             watchingSummary = false
         }
         while !Task.isCancelled {
-            var connecting = true
             do {
-                try await client.summaryChanges { version in
-                    if let version {
-                        receiveSummaryRevision(version, reconnect: connecting)
-                        connecting = false
-                    } else if appliedSummary == wantedSummary && summary != nil {
+                try await client.appChanges { event in
+                    if let event {
+                        receiveChanges(event)
+                    } else if summaryFacts.isCurrent {
                         heardFromServer()
                     }
                 }
                 throw URLError(.networkConnectionLost)
             } catch {
                 guard !Task.isCancelled else { return }
-                summaryRead?.cancel()
+                disconnectFacts()
                 readFailed(error)
             }
             do { try await Task.sleep(for: Self.summaryRetryInterval) } catch { return }
         }
     }
 
+    func receiveChanges(_ change: AppChange) {
+        let reconnect = change.revisions != nil
+        for (topic, revision) in change.revisions ?? [change.topic: change.revision] {
+            let version = SummaryRevision(instance: change.instance, revision: revision)
+            switch topic {
+            case "summary": receiveSummaryRevision(version, reconnect: reconnect)
+            case "computers": computers.receive(version, reconnect: reconnect, active: false, client: client)
+            case "running":
+                running.receive(version, reconnect: reconnect, active: !stoppedRuns.isEmpty, client: client, applied: settleStops)
+            case "forecast": forecast.receive(version, reconnect: reconnect, active: false, client: client)
+            default: break
+            }
+        }
+    }
+
+    private func disconnectFacts() {
+        summaryFacts.disconnect()
+        computers.disconnect()
+        running.disconnect()
+        forecast.disconnect()
+    }
+
     func receiveSummaryRevision(_ version: SummaryRevision, reconnect: Bool) {
-        if !reconnect, let wantedSummary, wantedSummary.instance == version.instance,
-           version.revision <= wantedSummary.revision { return }
-        wantedSummary = version
-        _ = readSummary(reconcile: reconnect, retry: true)
+        summaryFacts.receive(version, reconnect: reconnect, active: true, client: client, failed: readFailed, applied: heardSummary)
     }
 
     func reconcileLiveSummary() {
-        guard watchingSummary, wantedSummary != nil else { return }
-        _ = readSummary(reconcile: true, retry: true)
+        guard watchingSummary else { return }
+        summaryFacts.refresh(client, reconcile: true, retry: true, failed: readFailed, applied: heardSummary)
+        computers.reconcile(client)
+        if stoppedRuns.isEmpty {
+            running.reconcile(client)
+        } else {
+            running.refresh(client, reconcile: true, retry: true, applied: settleStops)
+        }
+        forecast.reconcile(client)
     }
 
     func refreshSummary() async {
-        await readSummary(reconcile: true, retry: watchingSummary).value
+        await summaryFacts.refresh(client, reconcile: true, retry: watchingSummary, failed: readFailed, applied: heardSummary).value
     }
 
-    private func readSummary(reconcile: Bool, retry: Bool) -> Task<Void, Never> {
-        summaryRead?.cancel()
-        summaryRequest += 1
-        let request = summaryRequest
-        let expected = wantedSummary
-        let task = Task {
-            var reconcile = reconcile
-            while !Task.isCancelled {
-                do {
-                    let reply = try await client.summary(reconcile: reconcile)
-                    guard !Task.isCancelled, summaryRequest == request else { return }
-                    if let expected, reply.instance != expected.instance || reply.revision < expected.revision {
-                        throw LibraryReadInProgress()
-                    }
-                    if let appliedSummary, reply.instance == appliedSummary.instance,
-                       reply.revision < appliedSummary.revision { return }
-                    wantedSummary = reply.version
-                    appliedSummary = reply.version
-                    summary = reply.facts
-                    heardFromServer()
-                    onSummary?(reply.facts)
-                    return
-                } catch {
-                    guard !Task.isCancelled, summaryRequest == request else { return }
-                    readFailed(error)
-                    guard retry else { return }
-                    reconcile = false
-                    do { try await Task.sleep(for: Self.summaryRetryInterval) } catch { return }
-                }
-            }
-        }
-        summaryRead = task
-        return task
+    private func heardSummary(_ facts: MainWindowFacts) {
+        heardFromServer()
+        onSummary?(facts)
+    }
+
+    func follow<Facts>(_ store: TopicFacts<Facts>) async {
+        await store.follow(client, live: watchingSummary)
     }
 
     func refreshAfterAction() async {
@@ -267,8 +271,8 @@ final class MainWindowModel {
     /// Stops one run of a file, then keeps it shown as stopping until Activity no longer shows it running.
     func stop(_ file: String, run: String) async {
         guard !stopping.contains(file) else { return }
-        stopping.insert(file)
-        defer { stopping.remove(file) }
+        stopRequests.insert(file)
+        defer { stopRequests.remove(file) }
         do {
             let result = try await client.stopFile(file, run: run)
             guard result.ok else {
@@ -279,14 +283,20 @@ final class MainWindowModel {
             notice = .unanswered
             return
         }
-        for _ in 0..<Self.stopChecks {
-            if let activity = try? await client.activity() {
-                self.activity.facts = activity
-                if !activity.computers.contains(where: { $0.running.contains { $0.id == file } }) { break }
-            }
-            try? await Task.sleep(for: stopCheckInterval)
-        }
+        stoppedRuns[file] = run
+        await running.refresh(client, reconcile: true, retry: false, applied: settleStops).value
         await refreshAfterAction()
+    }
+
+    private func settleStops(_ facts: RunningFacts) {
+        let files = facts.files.values.joined()
+        stoppedRuns = stoppedRuns.filter { job, run in files.contains { $0.job == job && $0.run == run } }
+    }
+
+    func fixComputer(_ action: ComputerAction, _ address: String, password: String?) async -> HostActionResult? {
+        let result = try? await client.computerAction(action, address, password: password)
+        await refreshAfterAction()
+        return result ?? HostActionResult(ok: false, message: ActionNotice.unanswered.message)
     }
 
     /// Deletes the original backups and returns the Cleanup folder as Mediaforce reads it afterward. A deletion that
@@ -355,6 +365,13 @@ enum Place: Hashable {
     case kind(String)
     case notMeasured
 
+    var usesLiveWorkFacts: Bool {
+        switch self {
+        case .activity, .computer: true
+        default: false
+        }
+    }
+
     static let notificationKey = "opens"
 
     var notificationValue: String {
@@ -392,6 +409,7 @@ struct MainWindow: View {
 
     let model: MainWindowModel
     @State private var navigation = PageNavigation()
+    private var showsWork: Bool { navigation.place?.usesLiveWorkFacts == true }
 
     var body: some View {
         Group {
@@ -401,7 +419,7 @@ struct MainWindow: View {
                                            set: { navigation.select($0) }), facts: facts, model: model)
                         .navigationSplitViewColumnWidth(214)
                 } detail: {
-                    if navigation.place == .needsYou || model.facts != nil {
+                    if showsWork || navigation.place == .needsYou || model.facts != nil {
                         MainPage(place: navigation.place, facts: facts, model: model, open: { navigation.open($0) },
                                  namePage: { navigation.name($0, $1) })
                     } else {
@@ -433,7 +451,13 @@ struct MainWindow: View {
             }
         }
         .frame(minWidth: 1100, minHeight: 700)
-        .task { await model.watchWindow() }
+        .task(id: showsWork) {
+            if showsWork {
+                if model.facts == nil { await model.refresh() }
+            } else {
+                await model.watchWindow()
+            }
+        }
         // Initial too: the menu bar may ask for a page while it opens this window.
         .onChange(of: model.placeRequest, initial: true) { _, requested in
             guard let requested else { return }
@@ -567,7 +591,7 @@ struct Sidebar: View {
         case .needsYou:
             SidebarRow(title: Words.needsYou, symbol: "hand.raised", trailing: "\(model.summary.map(Attention.waitingOnYou) ?? 0)")
         case .spaceSaved:
-            SidebarRow(title: Words.spaceSaved, symbol: "arrow.down.right.and.arrow.up.left", trailing: Words.size(facts.spaceSaved.bytes))
+            SidebarRow(title: Words.spaceSaved, symbol: "arrow.down.right.and.arrow.up.left", trailing: Words.size((model.summary ?? facts).spaceSaved.bytes))
         case .activity:
             Label(Words.activity, systemImage: "clock")
         case .computer:
@@ -624,7 +648,7 @@ struct MainPage: View {
         Group {
             switch place {
             case .activity:
-                ActivityPage(facts: facts, model: model, open: open)
+                ActivityPage(facts: model.summary ?? facts, model: model, open: open)
             case .needsYou:
                 if let summary = model.summary {
                     NeedsYouPage(facts: summary, posters: model.posters, model: model, open: open)
@@ -645,9 +669,9 @@ struct MainPage: View {
             case .mediaKind(let kind, let state):
                 MediaPage(model: model, scope: .library(kind), stateGroup: state) { open(.item($0)) }.id(place)
             case .computer(nil):
-                ComputersPage(facts: facts, model: model, open: open)
+                ComputersPage(facts: model.summary ?? facts, model: model, open: open)
             case .computer(let key?):
-                ComputerPage(key: key, facts: facts, model: model, open: open, namePage: { namePage(.computer(key), $0) }).id(key)
+                ComputerPage(key: key, facts: model.summary ?? facts, model: model, open: open, namePage: { namePage(.computer(key), $0) }).id(key)
             case .notMeasured:
                 MediaPage(model: model, scope: .unmeasured(model.kinds?.leftOut ?? []), showEverything: { open(.media) }) { open(.item($0)) }
             case .kind(let code):

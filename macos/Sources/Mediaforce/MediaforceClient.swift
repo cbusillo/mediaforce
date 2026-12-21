@@ -41,17 +41,17 @@ struct SummaryRevision: Decodable, Equatable, Sendable {
     let revision: Int
 }
 
-private struct SummaryChange: Decodable {
+struct AppChange: Decodable {
     let instance: String
     let topic: String
     let revision: Int
     let revisions: [String: Int]?
 }
 
-struct AppSummary: Decodable, Sendable {
+struct AppFacts<Facts: Decodable & Sendable>: Decodable, Sendable {
     let instance: String
     let revision: Int
-    let facts: MainWindowFacts
+    let facts: Facts
 
     var version: SummaryRevision { SummaryRevision(instance: instance, revision: revision) }
 }
@@ -73,15 +73,18 @@ struct MediaforceClient: Sendable {
         return try await decode(MainWindowFacts.self, from: request)
     }
 
-    func summary(reconcile: Bool) async throws -> AppSummary {
-        let url = baseURL.appending(path: "api/app/summary")
+    func readFacts<Facts: Decodable & Sendable>(
+        _ type: Facts.Type, topic: String, reconcile: Bool
+    ) async throws -> AppFacts<Facts> {
+        let path = topic == "summary" ? "api/app/summary" : "api/app/facts/\(topic)"
+        let url = baseURL.appending(path: path)
         var request = URLRequest(url: reconcile ? url.appending(queryItems: [URLQueryItem(name: "reconcile", value: "true")]) : url)
         request.timeoutInterval = Self.factsTimeout
-        return try await decode(AppSummary.self, from: request)
+        return try await decode(AppFacts<Facts>.self, from: request)
     }
 
     @MainActor
-    func summaryChanges(receive: (SummaryRevision?) -> Void) async throws {
+    func appChanges(receive: (AppChange?) -> Void) async throws {
         var request = URLRequest(url: baseURL.appending(path: "api/app/changes"))
         request.timeoutInterval = Self.factsTimeout
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -92,24 +95,14 @@ struct MediaforceClient: Sendable {
         for try await line in bytes.lines {
             try Task.checkCancellation()
             if line.hasPrefix("data: ") {
-                let event = try JSONDecoder.mediaforce.decode(SummaryChange.self, from: Data(line.dropFirst(6).utf8))
-                if !connected {
-                    guard let revision = event.revisions?["summary"] else { throw URLError(.cannotParseResponse) }
-                    connected = true
-                    receive(SummaryRevision(instance: event.instance, revision: revision))
-                } else if event.topic == "summary" {
-                    receive(SummaryRevision(instance: event.instance, revision: event.revision))
-                }
+                let event = try JSONDecoder.mediaforce.decode(AppChange.self, from: Data(line.dropFirst(6).utf8))
+                guard connected || event.revisions?["summary"] != nil else { throw URLError(.cannotParseResponse) }
+                connected = true
+                receive(event)
             } else if line.hasPrefix(":") {
                 receive(nil)
             }
         }
-    }
-
-    func activity() async throws -> ActivityFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/activity"))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(ActivityFacts.self, from: request)
     }
 
     func tvShows() async throws -> TVShowsFacts {
@@ -320,7 +313,7 @@ struct MediaforceClient: Sendable {
         await renderLoads?.begin(path)
         do {
             let (data, response) = try await session.data(for: request)
-            if (type == MainWindowFacts.self || type == AppSummary.self), (response as? HTTPURLResponse)?.statusCode == 503 {
+            if (path == "/api/app/main-window" || path == "/api/app/summary" || path.hasPrefix("/api/app/facts/")), (response as? HTTPURLResponse)?.statusCode == 503 {
                 throw LibraryReadInProgress()
             }
             try Self.requireSuccess(response)

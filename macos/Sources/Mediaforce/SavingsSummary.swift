@@ -52,7 +52,7 @@ struct SavingsHistory: Decodable, Sendable {
 struct SavingsSummary: View {
     let facts: MainWindowFacts
     let listing: MediaListing
-    let machines: ComputersStore
+    let machines: TopicFacts<ComputersFacts>
     let posters: PosterStore
     let backupBytes: Int64
 

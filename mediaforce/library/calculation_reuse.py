@@ -26,7 +26,7 @@ class LibraryCalculations:
         self._reads: dict[str, tuple[object, bytes]] = {}
         self._observed_changes: _ObservedChanges | None = None
 
-    def committed_inputs(self, connection: DBClient, *, exclude: Collection[str]) -> object:
+    def committed_inputs(self, connection: DBClient, *, exclude: Collection[str]) -> tuple[tuple[str, bytes], ...]:
         revision = _database_revision(connection)
         saved = self._observed_changes
         if saved is None or saved.revision != revision:
@@ -75,10 +75,11 @@ class LibraryCalculations:
         return tuple(digests)
 
     def reuse[T](
-        self, name: str, inputs: object, calculate: Callable[[], T], copy_result: Callable[[T], T], still_current: Callable[[], bool]
+        self, name: str, inputs: object, calculate: Callable[[], T], copy_result: Callable[[T], T], still_current: Callable[[], bool],
+        reusable: Callable[[T], bool] = lambda _: True,
     ) -> T:
         saved = self._saved.get(name)
-        if saved is None or saved[0] != inputs:
+        if saved is None or saved[0] != inputs or not reusable(saved[1]):
             saved = (inputs, calculate())
             if still_current():
                 self._saved[name] = saved
@@ -104,6 +105,7 @@ def reuse_library_calculation[T](
     *,
     copy_result: Callable[[T], T] = deepcopy,
     inputs_current: Callable[[], bool] | None = None,
+    reusable: Callable[[T], bool] = lambda _: True,
 ) -> T:
     request = _request.get()
     if request is None:
@@ -117,6 +119,7 @@ def reuse_library_calculation[T](
         calculate,
         copy_result,
         lambda: _database_revision(connection) == revision and (inputs_current is None or inputs_current()),
+        reusable,
     )
 
 

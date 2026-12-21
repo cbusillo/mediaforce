@@ -32,7 +32,7 @@ from mediaforce.library.replacement_state import record_movie_search, record_rep
 from mediaforce.web.runtime import host_status
 from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, samples_to_remake
 from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, tv_shows_payload
-from mediaforce.web.runtime.host_runtime import _running_encode_jobs_for_hosts
+from mediaforce.web.runtime.host_runtime import running_encode_jobs_for_hosts
 from mediaforce.web.runtime.encode_scheduler import format_eta_seconds
 
 LIBRARY_TYPES = {"tv": "tv", "movies": "movie", "other": "other"}
@@ -600,7 +600,7 @@ def test_closed_window_copy_follows_the_running_jobs_recorded_close_behavior(
     connection.execute(encode_jobs.update().values(
         item_count=1, bypass_schedule=bypass, schedule_close_deadline_at=deadline,
     ))
-    jobs = _running_encode_jobs_for_hosts(connection, format_eta_seconds=format_eta_seconds)
+    jobs = running_encode_jobs_for_hosts(connection, format_eta_seconds=format_eta_seconds)
     computer = _computer(
         "studio", schedule_open=False, active_encode_count=1, finish_current_file=current_option, running_jobs=jobs,
     )

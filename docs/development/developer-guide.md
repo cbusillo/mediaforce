@@ -92,9 +92,20 @@ live. The app retries failed reads and discards replies superseded by a
 newer revision or a restart. It reconciles on activation, reconnect and
 every ten minutes for inputs that can change outside Mediaforce.
 
-The remaining main-window payload and sidebar kinds are refreshed with the
-window open. The render command uses the summary for Needs You, the menu,
-and original-file requests.
+Computers and Activity show current work and computer status from the summary
+while the window’s other pages still refresh their main-window facts. The
+first window read supplies the Library and kinds entries in the sidebar.
+
+The same stream announces three more reads under `GET /api/app/facts/{topic}`.
+`computers` supplies computer details and totals to Computers and Space Saved.
+`running` supplies progress, finish estimates and run identities to Computers,
+Activity and Stop confirmation. `forecast` supplies Activity’s work windows
+and lined-up files. Each view requests only the facts it uses. The engine
+shares job and schedule calculations, and progress can advance independently
+of computer totals or the summary. Expiry advances facts that depend on time,
+such as the trailing seven-day totals, without a database write.
+
+The render command waits for the same facts as each page.
 
 ## Configuration
 

@@ -15,7 +15,7 @@ final class SpaceSavedTests: XCTestCase {
         let listing = MediaListing()
         await listing.refresh(client, kind: .everything)
         func segments(_ bytes: Int64) -> [SavingsSummary.Segment] {
-            SavingsSummary(facts: facts, listing: listing, machines: ComputersStore(), posters: model.posters,
+            SavingsSummary(facts: facts, listing: listing, machines: model.computers, posters: model.posters,
                            backupBytes: bytes).segments
         }
         let waiting = segments(500)

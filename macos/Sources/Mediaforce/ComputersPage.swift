@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The setup fields `/api/hosts` and `/api/app/computers` share: whether a computer can be used now and which of its
+/// The setup fields `/api/hosts` and the shared computer facts share: whether a computer can be used now and which of its
 /// fixes the server offers. The buttons follow the same rules the web page uses.
 enum HostsFacts {
     struct Host: Decodable, Sendable {
@@ -145,7 +145,7 @@ struct ComputersPage: View {
     let facts: MainWindowFacts
     let model: MainWindowModel
     let open: (Place) -> Void
-    @State private var store = ComputersStore()
+    private var store: TopicFacts<ComputersFacts> { model.computers }
     @State private var width: CGFloat = 0
 
     var body: some View {
@@ -153,23 +153,25 @@ struct ComputersPage: View {
             if facts.computers.isEmpty {
                 Text(Words.noComputers).foregroundStyle(.secondary)
             } else if let machines = store.facts {
-                let wide = width >= ComputerRow.wideWidth
-                VStack(alignment: .leading, spacing: 0) {
-                    if store.failed { ComputerFactsStale(lastHeard: store.lastHeard) }
-                    if let wait = machines.updateWait {
-                        Text(Words.updateWait(machines, wait: wait)).foregroundStyle(.secondary).padding(.vertical, 8)
-                    }
-                    if wide { ComputerRow.header }
-                    ForEach(facts.computers) { computer in
-                        Divider()
-                        ComputerRow(computer: computer, machine: machines.machine(computer.key), now: machines.now, wide: wide,
-                                    model: model, open: open) { action, password in
-                            await store.act(action, computer.key, password: password, main: model)
+                TimelineView(.periodic(from: .now, by: 60)) { clock in
+                    let wide = width >= ComputerRow.wideWidth
+                    VStack(alignment: .leading, spacing: 0) {
+                        if store.failed || model.running.failed { ComputerFactsStale(lastHeard: store.lastHeard) }
+                        if let wait = machines.updateWait {
+                            Text(Words.updateWait(machines, running: model.running.facts, wait: wait, now: model.computerClock ?? clock.date)).foregroundStyle(.secondary).padding(.vertical, 8)
                         }
+                        if wide { ComputerRow.header }
+                        ForEach(facts.computers) { computer in
+                            Divider()
+                            ComputerRow(computer: computer, machine: machines.machine(computer.key), now: model.computerClock ?? clock.date, wide: wide,
+                                        model: model, open: open) { action, password in
+                                await model.fixComputer(action, computer.key, password: password)
+                            }
+                        }
+                        Divider()
                     }
-                    Divider()
                 }
-            } else if store.failed {
+            } else if store.failed || model.running.failed {
                 ComputerFactsStale(lastHeard: nil)
             } else {
                 ProgressView().frame(maxWidth: .infinity, alignment: .leading)
@@ -177,8 +179,8 @@ struct ComputersPage: View {
             SettingsLink(computer: nil, model: model)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .task { await store.watch(model.client) }
-        .onChange(of: model.stopping) { Task { await store.load(model.client) } }
+        .task { await model.follow(model.computers) }
+        .task { await model.follow(model.running) }
     }
 }
 
@@ -277,7 +279,7 @@ private struct ComputerRow: View {
             }
             if ComputerFix.inTrouble(computer) {
                 ComputerStatus(name: name, state: computer.state, needsYou: computer.needsYou, host: machine?.host, act: act)
-            } else if let running = machine?.running, !running.isEmpty {
+            } else if let running = model.running.facts?.on(computer.key), !running.isEmpty {
                 ForEach(running) { file in
                     RunningFile(file: file, model: model, posterWidth: 40, open: open)
                 }
@@ -327,50 +329,52 @@ struct ComputerPage: View {
     let model: MainWindowModel
     let open: (Place) -> Void
     var namePage: (String) -> Void = { _ in }
-    @State private var store = ComputersStore()
+    private var store: TopicFacts<ComputersFacts> { model.computers }
     @State private var width: CGFloat = 0
 
     var body: some View {
         let computer = facts.computers.first { $0.key == key }
         let machine = store.facts?.machine(key)
         let name = computer?.name ?? machine?.name ?? key
-        let now = store.facts?.now ?? .now
-        PageFrame(title: name, subtitle: computer.map { Words.computerState($0.state) } ?? "") {
-            if store.failed { ComputerFactsStale(lastHeard: store.lastHeard).padding(.horizontal, -34) }
-            header(name: name, computer: computer, machine: machine, now: now)
-            if let computer, ComputerFix.inTrouble(computer) {
-                ComputerStatus(name: name, state: computer.state, needsYou: computer.needsYou, host: machine?.host) { action, password in
-                    await store.act(action, key, password: password, main: model)
-                }
-                .padding(14)
-                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-            }
-            if let machine {
-                if width >= 900 {
-                    HStack(alignment: .top, spacing: 44) {
-                        VStack(alignment: .leading, spacing: 28) { nowSection(computer, machine); recentSection(machine) }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 28) {
-                            windowSection(machine, now: now); doneSection(machine); setupSection(machine)
-                        }
-                        .frame(width: 330, alignment: .leading)
+        TimelineView(.periodic(from: .now, by: 60)) { clock in
+            let now = model.computerClock ?? clock.date
+            PageFrame(title: name, subtitle: computer.map { Words.computerState($0.state) } ?? "") {
+                if store.failed || model.running.failed { ComputerFactsStale(lastHeard: store.lastHeard).padding(.horizontal, -34) }
+                header(name: name, computer: computer, machine: machine, now: now)
+                if let computer, ComputerFix.inTrouble(computer) {
+                    ComputerStatus(name: name, state: computer.state, needsYou: computer.needsYou, host: machine?.host) { action, password in
+                        await model.fixComputer(action, key, password: password)
                     }
-                } else {
-                    nowSection(computer, machine)
-                    windowSection(machine, now: now)
-                    doneSection(machine)
-                    recentSection(machine)
-                    setupSection(machine)
+                    .padding(14)
+                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
                 }
-            } else if !store.failed {
-                ProgressView()
+                if let machine {
+                    if width >= 900 {
+                        HStack(alignment: .top, spacing: 44) {
+                            VStack(alignment: .leading, spacing: 28) { nowSection(computer, machine); recentSection(machine) }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 28) {
+                                windowSection(machine, now: now); doneSection(machine); setupSection(machine)
+                            }
+                            .frame(width: 330, alignment: .leading)
+                        }
+                    } else {
+                        nowSection(computer, machine)
+                        windowSection(machine, now: now)
+                        doneSection(machine)
+                        recentSection(machine)
+                        setupSection(machine)
+                    }
+                } else if !store.failed && !model.running.failed {
+                    ProgressView()
+                }
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onAppear { namePage(name) }
         // Recovery runs by itself in the background, so the fixes on offer can change while the page is open.
-        .task { await store.watch(model.client) }
-        .onChange(of: model.stopping) { Task { await store.load(model.client) } }
+        .task { await model.follow(model.computers) }
+        .task { await model.follow(model.running) }
     }
 
     private func header(name: String, computer: MainWindowFacts.Computer?, machine: ComputersFacts.Machine?, now: Date) -> some View {
@@ -399,8 +403,8 @@ struct ComputerPage: View {
                     Text(detail).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if !machine.running.isEmpty {
-                ForEach(machine.running) { file in
+            if let running = model.running.facts?.on(machine.key), !running.isEmpty {
+                ForEach(running) { file in
                     RunningFile(file: file, model: model, posterWidth: 64, open: open)
                 }
             } else if let computer, !ComputerFix.inTrouble(computer), machine.host.toolMessage == nil {
@@ -697,43 +701,8 @@ private struct ComputerFactsStale: View {
     }
 }
 
-/// Each computer's facts from the server, read again on the main window's interval and after a fix runs.
-@MainActor
-@Observable
-final class ComputersStore {
-    private(set) var facts: ComputersFacts?
-    private(set) var failed = false
-    private(set) var lastHeard: Date?
-
-    func load(_ client: MediaforceClient) async {
-        do {
-            facts = try await client.computers()
-            failed = false
-            lastHeard = .now
-        } catch {
-            failed = true
-        }
-    }
-
-    func watch(_ client: MediaforceClient) async {
-        while !Task.isCancelled {
-            await load(client)
-            try? await Task.sleep(for: MainWindowModel.refreshInterval)
-        }
-    }
-
-    /// Runs one fix, then reads the computers' facts again so the page shows what changed.
-    func act(_ action: ComputerAction, _ address: String, password: String?, main: MainWindowModel) async -> HostActionResult? {
-        let result = try? await main.client.computerAction(action, address, password: password)
-        await load(main.client)
-        await main.refresh()
-        return result ?? HostActionResult(ok: false, message: ActionNotice.unanswered.message)
-    }
-}
-
 extension ComputersFacts {
     func machine(_ key: String) -> Machine? { computers.first { $0.key == key } }
-    var now: Date { ActivityFacts.date(observedAt) ?? .now }
 }
 
 extension Words {
@@ -870,17 +839,17 @@ extension Words {
         return minutes % 60 == 0 ? "\(hours) h" : "\(hours) h \(minutes % 60) min"
     }
 
-    static func updateWait(_ facts: ComputersFacts, wait: ComputersFacts.UpdateWait) -> String {
-        let running = facts.computers.flatMap { machine in machine.running.map { (machine, $0) } }
-        let originalFiles = running.filter { wait.originals.contains($0.1.job ?? "") }
-        let waiting = originalFiles.isEmpty && wait.otherWork.isEmpty ? running : originalFiles
+    static func updateWait(_ facts: ComputersFacts, running: RunningFacts?, wait: ComputersFacts.UpdateWait, now: Date) -> String {
+        let files = facts.computers.flatMap { machine in (running?.on(machine.key) ?? []).map { (machine, $0) } }
+        let originalFiles = files.filter { wait.originals.contains($0.1.job ?? "") }
+        let waiting = originalFiles.isEmpty && wait.otherWork.isEmpty ? files : originalFiles
         guard let (machine, file) = waiting.max(by: {
             ($0.1.finishesAt.flatMap(ActivityFacts.date) ?? .distantFuture) < ($1.1.finishesAt.flatMap(ActivityFacts.date) ?? .distantFuture)
         }) else {
             return wait.otherWork.isEmpty ? "Waiting to update after the current work finishes."
                 : "Waiting to update after Mediaforce finishes \(wait.otherWork.formatted(.list(type: .and)))."
         }
-        let estimate = file.finishesAt.flatMap(ActivityFacts.date).map { ", around \(moment($0, now: facts.now))" } ?? ""
+        let estimate = file.finishesAt.flatMap(ActivityFacts.date).map { ", around \(moment($0, now: now))" } ?? ""
         let message = "Waiting to update after \(fileTitle(file)) finishes on \(machine.name ?? machine.key)\(estimate)."
         return wait.otherWork.isEmpty ? message : message + " Also waiting for \(wait.otherWork.formatted(.list(type: .and)))."
     }

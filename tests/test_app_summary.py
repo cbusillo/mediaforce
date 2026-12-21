@@ -2,10 +2,12 @@ import asyncio
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,7 +22,7 @@ from mediaforce.library import original_registration
 from mediaforce.web.app import create_app
 from mediaforce.web.routes import app_summary
 from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs
-from mediaforce.web.runtime import host_status
+from mediaforce.web.runtime import app_activity, app_computers, host_status
 from mediaforce.web.runtime.app_window import app_window_payload
 from test_app_window import LIBRARY_TYPES, READY_STORAGE, _computer, _encode_job, _item, window_config
 from test_web_route_security import _route_endpoint
@@ -236,3 +238,70 @@ def test_app_summary_route_observes_external_writes(
             await app.state.summary_read.finish()
 
     asyncio.run(run_in_request_context())
+
+
+def test_work_topics_are_lazy_and_live_progress_does_not_rebuild_unrelated_facts(
+        window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    path = window_config.paths.db_path
+    with open_db(path) as writer:
+        _encode_job(writer, "tv/Show/Season 1", status="running", host_key="studio")
+        writer.execute(encode_jobs.update().values(progress_json='{"percent_complete":25}'))
+
+    counts: dict[str, int] = {}
+
+    def measure(topic: str, build: Callable[..., dict]) -> Callable[..., dict]:
+        def record(*args: Any, **kwargs: Any) -> dict:
+            counts[topic] = counts.get(topic, 0) + 1
+            return build(*args, **kwargs)
+
+        return record
+
+    monkeypatch.setattr(app_computers, "computer_facts", measure("computers", app_computers.computer_facts))
+    monkeypatch.setattr(app_computers, "running_file", measure("running", app_computers.running_file))
+    monkeypatch.setattr(app_activity, "work_forecast", measure("forecast", app_activity.work_forecast))
+    app = create_app(window_config.paths.config_path)
+    summary = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{topic}", "GET")
+
+    async def exercise() -> None:
+        events = summary.changes()
+        try:
+            first = json.loads((await anext(events)).removeprefix("data: "))
+            assert {"summary", "computers", "running", "forecast"} <= first["revisions"].keys()
+            assert not counts
+            assert not any(getattr(route, "path", None) in {"/api/app/activity", "/api/app/computers"} for route in app.routes)
+
+            running, duplicate = await asyncio.gather(read("running"), read("running"))
+            assert running.status_code == 200
+            assert running is duplicate
+            assert json.loads(running.body)["facts"]["files"]["studio"][0]["progress"] == 0.25
+            assert counts == {"running": 1}
+            computers = await read("computers")
+            forecast = await read("forecast")
+            current_summary = await summary.response()
+            assert all(response.status_code == 200 for response in (computers, forecast, current_summary))
+            assert counts == {"running": 1, "computers": 1, "forecast": 1}
+
+            with open_db(path) as progress_writer:
+                progress_writer.execute(encode_jobs.update().values(progress_json='{"percent_complete":50}'))
+            change = json.loads((await anext(events)).removeprefix("data: "))
+            assert change["topic"] == "running"
+            advanced = json.loads((await read("running")).body)
+            assert advanced["revision"] == change["revision"]
+            assert advanced["facts"]["files"]["studio"][0]["progress"] == 0.5
+            assert await read("computers") is computers
+            assert await read("forecast") is forecast
+            assert await summary.response() is current_summary
+            assert counts == {"running": 2, "computers": 1, "forecast": 1}
+        finally:
+            await events.aclose()
+
+    async def check() -> None:
+        try:
+            await exercise()
+        finally:
+            await summary.finish()
+
+    asyncio.run(check())

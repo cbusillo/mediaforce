@@ -80,6 +80,19 @@ final class RenderTests: XCTestCase {
         }
     }
 
+    func testActivityRendersTheLiveRunningFacts() async throws {
+        let retained = ProcessInfo.processInfo.environment["MEDIAFORCE_ACTIVITY_RENDER_OUTPUT"]
+        let directory = retained ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { if retained == nil { try? FileManager.default.removeItem(atPath: directory) } }
+        let options = try RenderOptions(arguments: [directory, "--server", "http://mediaforce.invalid", "--page", "activity"])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ActivityRenderServer.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let rendered = try await RenderCommand.run(options, session: session)
+        XCTAssertEqual(rendered["activity"]?.count, 2)
+    }
+
     func testTheMenuShowsThePosterOfWhatItIsCompressing() async throws {
         let retained = ProcessInfo.processInfo.environment["MEDIAFORCE_MENU_RENDER_OUTPUT"]
         let directory = retained ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
@@ -215,8 +228,9 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         case "/api/app/other": """
             {"items": [{"prefix": "other/Example", "title": "Example", "file_count": 1, "bytes": 1000, "estimated_saved_bytes": 400, "state": "ready"}], "truncated": false}
             """
-        case "/api/app/computers": ComputerFixTests.payload
-        case "/api/app/activity": ActivityTests.payload
+        case "/api/app/facts/computers": #"{"instance":"fixture","revision":1,"facts":\#(ComputerFixTests.payload)}"#
+        case "/api/app/facts/forecast": #"{"instance":"fixture","revision":1,"facts":\#(ActivityTests.payload)}"#
+        case "/api/app/facts/running": #"{"instance":"fixture","revision":1,"facts":\#(ComputerFixTests.running)}"#
         case "/api/completed": "{\"folders\": []}"
         case "/api/archive-cleanup": "{\"file_count\": 12, \"total_size_bytes\": 53000000000}"
         case "/api/app/settings/library": SettingsTests.serverFacts
@@ -305,6 +319,14 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+private final class ActivityRenderServer: RenderFixtureServer, @unchecked Sendable {
+    override func payload(_ path: String) -> String? {
+        path == "/api/app/facts/running"
+            ? #"{"instance":"fixture","revision":1,"facts":\#(ActivityTests.running)}"#
+            : super.payload(path)
+    }
+}
+
 private final class NothingWaitingRenderServer: RenderFixtureServer, @unchecked Sendable {
     override func payload(_ path: String) -> String? {
         guard path == "/api/app/main-window", let original = super.payload(path),
@@ -357,13 +379,13 @@ private final class OriginalReviewRenderServer: RenderFixtureServer, @unchecked 
 
 private final class BrokenRenderServer: RenderFixtureServer, @unchecked Sendable {
     override func payload(_ path: String) -> String? {
-        path == "/api/app/activity" ? "unreadable" : super.payload(path)
+        path == "/api/app/facts/forecast" ? "unreadable" : super.payload(path)
     }
 }
 
 private final class MissingOptionalRenderServer: RenderFixtureServer, @unchecked Sendable {
     override func payload(_ path: String) -> String? {
-        path.hasPrefix("/api/app/samples/") || ["/api/app/kinds", "/api/app/tv-shows", "/api/app/computers"].contains(path)
+        path.hasPrefix("/api/app/samples/") || ["/api/app/kinds", "/api/app/tv-shows", "/api/app/facts/computers"].contains(path)
             ? nil : super.payload(path)
     }
 }

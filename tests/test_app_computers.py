@@ -6,13 +6,20 @@ from unittest.mock import patch
 from test_app_window import _item, connection
 from test_kind_approvals import _config
 
+from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import staged_artifacts
 from mediaforce.encoding.duration_estimate import _query_encode_duration_samples
 from mediaforce.web.runtime import app_computers
-from mediaforce.web.runtime.app_computers import computers_payload
+from mediaforce.web.runtime.app_computers import computer_facts as _computer_facts, running_file, work_windows
 
 NOW = datetime(2026, 11, 13, 17, 0, tzinfo=UTC)
+
+
+def computer_facts(
+        connection: DBClient, config: MediaforceConfig, computers: list[dict[str, Any]], *, observed_at: datetime,
+) -> dict[str, Any]:
+    return _computer_facts(connection, config, work_windows(config, computers, observed_at).rows, observed_at=observed_at)
 
 
 def _finished(
@@ -38,7 +45,7 @@ def _computer(**changes: Any) -> dict[str, Any]:
 
 def _payload(connection: DBClient, tmp_path: Path, *computers: dict[str, Any]) -> dict[str, Any]:
     with patch.object(app_computers, "host_targets_current_machine", return_value=False):
-        return computers_payload(connection, _config(tmp_path), computers or [_computer()], observed_at=NOW)
+        return computer_facts(connection, _config(tmp_path), list(computers or [_computer()]), observed_at=NOW)
 
 
 def test_work_done_counts_files_by_period_and_space_only_from_replaced_files(connection: DBClient, tmp_path: Path) -> None:
@@ -72,7 +79,7 @@ def test_files_are_named_by_show_season_and_episode(connection: DBClient, tmp_pa
     computer = _payload(connection, tmp_path, _computer(running_jobs=[running_job]))["computers"][0]
 
     assert {key: computer["recent"][0][key] for key in ("show", "season", "episode")} == {"show": "The Show", "season": 2, "episode": 7}
-    running = computer["running"][0]
+    running = running_file(running_job, NOW, str)
     assert (running["show"], running["season"], running["episode"], running["progress"]) == ("The Show", 2, 8, 0.4)
     assert datetime.fromisoformat(running["finishes_at"]) == NOW + timedelta(seconds=600)
 
@@ -100,3 +107,17 @@ def test_speed_is_unknown_until_the_computer_finishes_a_file(connection: DBClien
 def test_a_timed_out_storage_check_does_not_show_the_share_as_connected(connection: DBClient, tmp_path: Path) -> None:
     computer = _computer(available=False, check_failure="controller_storage_unavailable")
     assert _payload(connection, tmp_path, computer)["computers"][0]["storage"] == "missing"
+
+
+def test_computer_facts_expire_when_a_file_leaves_the_trailing_week(connection: DBClient, tmp_path: Path) -> None:
+    age = timedelta(days=7) - timedelta(minutes=1)
+    _finished(connection, "tv/Show/Season 1/Show.S01E01.mkv", host_key="me@mini.local", host_label="Mini",
+              at=NOW - age, saved=10)
+    deadline = NOW + timedelta(minutes=1)
+    config = _config(tmp_path)
+    with patch.object(app_computers, "host_targets_current_machine", return_value=False):
+        before = computer_facts(connection, config, [_computer()], observed_at=NOW)
+        after = computer_facts(connection, config, [_computer()], observed_at=deadline)
+    assert datetime.fromisoformat(before["valid_until"]) == deadline
+    assert before["computers"][0]["done"]["week"]["files"] == 1
+    assert after["computers"][0]["done"]["week"]["files"] == 0

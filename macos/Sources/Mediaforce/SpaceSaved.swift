@@ -8,7 +8,6 @@ struct SpaceSavedPage: View {
     @State private var highlighted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var listing = MediaListing()
-    @State private var machines = ComputersStore()
     @State private var cleanup: CleanupFolder?
     @State private var shows: [SpaceSavedFacts.Show]?
     @State private var refreshFailed = false
@@ -25,7 +24,7 @@ struct SpaceSavedPage: View {
                         StaleNotice(connection: .failing, lastHeard: lastHeard)
                             .padding(.horizontal, -34)
                     }
-                    SavingsSummary(facts: facts, listing: listing, machines: machines, posters: model.posters,
+                    SavingsSummary(facts: facts, listing: listing, machines: model.computers, posters: model.posters,
                                    backupBytes: backupFolder.totalSizeBytes)
                     VStack(alignment: .leading, spacing: 18) {
                         DeleteBackups(status: BackupsStatus(cleanup: backupFolder, asking: asking), model: model,
@@ -55,7 +54,7 @@ struct SpaceSavedPage: View {
             }
         }
         .task { await listing.watch(model.client, kind: .everything) }
-        .task { await machines.watch(model.client) }
+        .task { await model.follow(model.computers) }
         .task(id: facts.originalBackups.count) { await watch() }
         .task(id: deleting) { await followDeletion() }
     }
