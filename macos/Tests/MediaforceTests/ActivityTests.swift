@@ -24,7 +24,7 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(activity.linedUp.count, 1)
         XCTAssertNil(activity.linedUp[0].startsAt)
         XCTAssertNil(activity.linedUp[0].computerKey)
-        XCTAssertEqual(Words.forecastWait(activity.linedUp[0]), "Waiting for shared storage")
+        XCTAssertEqual(activity.linedUp[0].waitingCode, "storage")
         XCTAssertEqual(activity.nextSeason?.season, 2)
     }
 

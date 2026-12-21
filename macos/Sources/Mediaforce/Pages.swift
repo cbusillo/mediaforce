@@ -42,7 +42,7 @@ final class TopicFacts<Facts: Decodable & Sendable> {
     private var applied: SummaryRevision?
     private var task: Task<Void, Never>?
     private var readers = 0
-    var isCurrent: Bool { applied == wanted && facts != nil }
+    var isCurrent: Bool { applied == wanted && facts != nil && !failed }
 
     init(_ name: String) { self.name = name }
 
@@ -51,6 +51,7 @@ final class TopicFacts<Facts: Decodable & Sendable> {
         failed: ((Error) -> Void)? = nil, applied: ((Facts) -> Void)? = nil
     ) {
         if !reconnect, let wanted, wanted.instance == version.instance, version.revision <= wanted.revision { return }
+        if reconnect || (wanted != nil && wanted?.instance != version.instance) { cancelRead() }
         wanted = version
         if active || readers > 0 { _ = refresh(client, reconcile: reconnect, retry: true, failed: failed, applied: applied) }
     }
@@ -59,15 +60,20 @@ final class TopicFacts<Facts: Decodable & Sendable> {
         readers += 1
         defer {
             readers -= 1
-            if readers == 0 { task?.cancel() }
+            if readers == 0 { cancelRead() }
         }
-        if readers == 1 && (!isCurrent || failed) { _ = refresh(client, reconcile: false, retry: live) }
+        if client.renderLoads != nil || (readers == 1 && !isCurrent) { _ = refresh(client, reconcile: false, retry: live) }
         let (lifetime, _) = AsyncStream<Void>.makeStream()
         for await _ in lifetime {}
     }
 
-    func disconnect() {
+    private func cancelRead() {
         task?.cancel()
+        task = nil
+    }
+
+    func disconnect() {
+        cancelRead()
         failed = facts != nil || readers > 0
     }
 
@@ -76,28 +82,38 @@ final class TopicFacts<Facts: Decodable & Sendable> {
         _ client: MediaforceClient, reconcile: Bool, retry: Bool, failed: ((Error) -> Void)? = nil,
         applied: ((Facts) -> Void)? = nil
     ) -> Task<Void, Never> {
-        task?.cancel()
-        let expected = wanted
+        if reconcile { cancelRead() }
+        if let task { return task }
         let next = Task {
+            defer { if !Task.isCancelled { self.task = nil } }
             var reconcile = reconcile
             while !Task.isCancelled {
                 do {
                     let reply = try await client.readFacts(Facts.self, topic: name, reconcile: reconcile)
                     guard !Task.isCancelled else { return }
-                    if let expected, reply.instance != expected.instance || reply.revision < expected.revision {
+                    if let wanted, reply.instance != wanted.instance { throw LibraryReadInProgress() }
+                    if let current = self.applied, reply.instance == current.instance, reply.revision < current.revision {
                         throw LibraryReadInProgress()
                     }
-                    wanted = reply.version
+                    if let wanted, reply.revision < wanted.revision, reply.version == self.applied {
+                        throw LibraryReadInProgress()
+                    }
+                    if wanted == nil || reply.revision >= (wanted?.revision ?? 0) { wanted = reply.version }
                     self.applied = reply.version
                     facts = reply.facts
                     self.failed = false
                     lastHeard = .now
                     applied?(reply.facts)
-                    return
+                    if reply.version == wanted { return }
+                    reconcile = false
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self.failed = true
-                    failed?(error)
+                    if !(error is LibraryReadInProgress) {
+                        self.failed = true
+                        failed?(error)
+                    } else if facts == nil {
+                        failed?(error)
+                    }
                     guard retry else { return }
                     reconcile = false
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }

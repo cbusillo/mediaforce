@@ -143,9 +143,6 @@ enum RenderCommand {
     private static func capture(_ page: String, model: MainWindowModel, loads: RenderLoads, size: NSSize, dark: Bool, file: URL) async throws {
         await loads.startPage()
         let (view, paths) = try content(page, model: model)
-        if paths.contains("/api/app/facts/computers") { await model.computers.refresh(model.client, reconcile: false, retry: false).value }
-        if paths.contains("/api/app/facts/running") { await model.running.refresh(model.client, reconcile: false, retry: false).value }
-        if paths.contains("/api/app/facts/forecast") { await model.forecast.refresh(model.client, reconcile: false, retry: false).value }
         let previousAppearance = NSApp.appearance
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         defer { NSApp.appearance = previousAppearance }

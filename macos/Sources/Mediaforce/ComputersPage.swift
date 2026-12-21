@@ -152,11 +152,11 @@ struct ComputersPage: View {
         PageFrame(title: Words.computers, subtitle: Words.computersSummary(facts.computers)) {
             if facts.computers.isEmpty {
                 Text(Words.noComputers).foregroundStyle(.secondary)
-            } else if let machines = store.facts {
+            } else if let machines = store.facts, model.running.facts != nil {
                 TimelineView(.periodic(from: .now, by: 60)) { clock in
                     let wide = width >= ComputerRow.wideWidth
                     VStack(alignment: .leading, spacing: 0) {
-                        if store.failed || model.running.failed { ComputerFactsStale(lastHeard: store.lastHeard) }
+                        if store.failed || model.running.failed { ComputerFactsStale(lastHeard: model.running.failed ? model.running.lastHeard : store.lastHeard) }
                         if let wait = machines.updateWait {
                             Text(Words.updateWait(machines, running: model.running.facts, wait: wait, now: model.computerClock ?? clock.date)).foregroundStyle(.secondary).padding(.vertical, 8)
                         }
@@ -339,7 +339,7 @@ struct ComputerPage: View {
         TimelineView(.periodic(from: .now, by: 60)) { clock in
             let now = model.computerClock ?? clock.date
             PageFrame(title: name, subtitle: computer.map { Words.computerState($0.state) } ?? "") {
-                if store.failed || model.running.failed { ComputerFactsStale(lastHeard: store.lastHeard).padding(.horizontal, -34) }
+                if store.failed || model.running.failed { ComputerFactsStale(lastHeard: model.running.failed ? model.running.lastHeard : store.lastHeard).padding(.horizontal, -34) }
                 header(name: name, computer: computer, machine: machine, now: now)
                 if let computer, ComputerFix.inTrouble(computer) {
                     ComputerStatus(name: name, state: computer.state, needsYou: computer.needsYou, host: machine?.host) { action, password in
@@ -403,13 +403,15 @@ struct ComputerPage: View {
                     Text(detail).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if let running = model.running.facts?.on(machine.key), !running.isEmpty {
+            if model.running.facts == nil && !model.running.failed {
+                ProgressView()
+            } else if let running = model.running.facts?.on(machine.key), !running.isEmpty {
                 ForEach(running) { file in
                     RunningFile(file: file, model: model, posterWidth: 64, open: open)
                 }
-            } else if let computer, !ComputerFix.inTrouble(computer), machine.host.toolMessage == nil {
+            } else if let computer, !model.running.failed, !ComputerFix.inTrouble(computer), machine.host.toolMessage == nil {
                 ComputerStateLine(computer: computer)
-            } else {
+            } else if !model.running.failed {
                 Text(Words.nothingCompressing).foregroundStyle(.secondary)
             }
         }
@@ -517,7 +519,7 @@ private struct RunningFile: View {
         HStack(alignment: .center, spacing: 12) {
             link
             if let job = file.job, let run = file.run {
-                StopFileButton(id: job, run: run, title: Words.fileTitle(file), progress: file.progress, model: model)
+                StopFileButton(id: job, run: run, title: Words.fileTitle(file), progress: file.progressWhileCompressing, model: model)
             }
         }
     }
@@ -529,7 +531,7 @@ private struct RunningFile: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(Words.fileTitle(file)).fontWeight(.medium).foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let progress = file.progress {
+                    if let progress = file.progressWhileCompressing {
                         ProgressView(value: progress).accessibilityLabel(Words.fileTitle(file))
                     } else {
                         ProgressView().progressViewStyle(.linear).controlSize(.small).accessibilityLabel(Words.runningStage(file))

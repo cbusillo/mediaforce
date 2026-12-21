@@ -10,11 +10,11 @@ from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import encode_jobs
 from mediaforce.core.type_defs import float_value
 from mediaforce.encoding.plain_failure import plain_failure_summary
-from mediaforce.encoding.duration_estimate import estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples
+from mediaforce.encoding.duration_estimate import estimate_encode_job_duration, estimate_fits_before_schedule_close
 from mediaforce.encoding.encode_queue import EncodeRunFile, RUNNABLE_ENCODE_JOB_KINDS, encode_run_manifest_files, list_encode_jobs, load_queue_state
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.media_scopes import catalog_media_names
-from mediaforce.web.runtime.app_computers import host_deadlines, season_title
+from mediaforce.web.runtime.app_computers import host_deadlines, season_title, work_duration_samples
 from mediaforce.web.runtime.app_window import season_identity
 from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _host_allows_library
 
@@ -52,7 +52,7 @@ def work_forecast(
                 slots.append({"computer": computer, "windows": windows, "available": available})
     count = connection.execute(select(func.count()).select_from(encode_jobs)).scalar_one()
     jobs = list_encode_jobs(connection, statuses=("queued", "retry_backoff"), limit=count, job_kinds=RUNNABLE_ENCODE_JOB_KINDS)
-    samples = load_encode_duration_samples(connection)
+    samples = work_duration_samples(connection)
     manifest_items_cache: dict[Path, list[dict[str, Any]] | None] = {}
     paused = bool(load_queue_state(connection).get("is_paused")) or background_work_is_paused(connection)
     lined_up = []

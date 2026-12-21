@@ -8,7 +8,7 @@ final class StopFileTests: XCTestCase {
 
     nonisolated private static let stillRunning = ActivityTests.running
     nonisolated private static let waitingAgain = ActivityTests.running
-        .replacingOccurrences(of: #""id":"job-4""#, with: #""id":"job-5""#)
+        .replacingOccurrences(of: #""run":"2026-10-31T14:00:00+00:00""#, with: #""run":"2026-10-31T14:05:00+00:00""#)
 
     private func model(_ respond: @escaping @Sendable (URLRequest) -> (Int, String)) -> MainWindowModel {
         Self.requests = []
@@ -74,7 +74,7 @@ final class StopFileTests: XCTestCase {
         XCTAssertEqual(runningReads, 2)
         XCTAssertEqual(model.stopping, [])
         XCTAssertNil(model.notice)
-        XCTAssertEqual(model.running.facts?.on("mini").map(\.id), ["job-5"])
+        XCTAssertEqual(model.running.facts?.on("mini").first?.run, "2026-10-31T14:05:00+00:00")
     }
 
     func testComputerReadersShareOneReadAndIgnoreAnUnopenedForecast() async throws {
@@ -105,6 +105,8 @@ final class StopFileTests: XCTestCase {
         await list.value
         await totals.value
         model.receiveChanges(AppChange(instance: "fixture", topic: "computers", revision: 3, revisions: nil))
+        model.receiveChanges(AppChange(instance: "next-engine", topic: "computers", revision: 1, revisions: ["computers": 1]))
+        try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(Self.requests.count, 2)
     }
 

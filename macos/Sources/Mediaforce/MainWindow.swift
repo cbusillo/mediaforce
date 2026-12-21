@@ -9,6 +9,7 @@ final class MainWindowModel {
     static let kindsInterval: TimeInterval = 120
 
     private(set) var facts: MainWindowFacts?
+    private static let stopConfirmationLimit: Duration = .seconds(120)
     private let summaryFacts = TopicFacts<MainWindowFacts>("summary")
     var summary: MainWindowFacts? { summaryFacts.facts }
     let computers = TopicFacts<ComputersFacts>("computers")
@@ -284,6 +285,10 @@ final class MainWindowModel {
             return
         }
         stoppedRuns[file] = run
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.stopConfirmationLimit)
+            if self?.stoppedRuns[file] == run { self?.stoppedRuns.removeValue(forKey: file) }
+        }
         await running.refresh(client, reconcile: true, retry: false, applied: settleStops).value
         await refreshAfterAction()
     }
@@ -453,7 +458,11 @@ struct MainWindow: View {
         .frame(minWidth: 1100, minHeight: 700)
         .task(id: showsWork) {
             if showsWork {
-                if model.facts == nil { await model.refresh() }
+                while model.facts == nil && !Task.isCancelled {
+                    await model.refresh()
+                    if model.facts != nil { break }
+                    do { try await Task.sleep(for: MainWindowModel.refreshInterval) } catch { break }
+                }
             } else {
                 await model.watchWindow()
             }

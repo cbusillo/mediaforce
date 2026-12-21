@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from mediaforce.core.config import MediaforceConfig
-from mediaforce.core.db import open_db, open_readonly_db
+from mediaforce.core.db import DBClient, open_db, open_readonly_db
 from mediaforce.core.db_migrations import run_migrations
 from mediaforce.core.db_tables import encode_jobs, library_item_evidence_state
 from mediaforce.hosts.types import HostStatus
@@ -271,7 +271,6 @@ def test_work_topics_are_lazy_and_live_progress_does_not_rebuild_unrelated_facts
             first = json.loads((await anext(events)).removeprefix("data: "))
             assert {"summary", "computers", "running", "forecast"} <= first["revisions"].keys()
             assert not counts
-            assert not any(getattr(route, "path", None) in {"/api/app/activity", "/api/app/computers"} for route in app.routes)
 
             running, duplicate = await asyncio.gather(read("running"), read("running"))
             assert running.status_code == 200
@@ -303,5 +302,65 @@ def test_work_topics_are_lazy_and_live_progress_does_not_rebuild_unrelated_facts
             await exercise()
         finally:
             await summary.finish()
+
+    asyncio.run(check())
+
+
+def test_a_completed_work_snapshot_can_be_read_during_continuous_changes(database: Path) -> None:
+    from threading import Event
+
+    started, changed = Event(), Event()
+    input_value = 1
+
+    def collect() -> dict:
+        value = input_value
+        started.set()
+        assert changed.wait(timeout=5)
+        return {"count": value}
+
+    async def check() -> None:
+        nonlocal input_value
+        observer = AppSummaryRead(database, LibraryCalculations(), lambda: (), lambda: {})
+        observer.add_topic("computers", collect, lambda _: input_value, include=())
+        pending = asyncio.create_task(observer.response(name="computers"))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            input_value = 2
+            observer.observe()
+            input_value = 3
+            observer.observe()
+            changed.set()
+            snapshot = json.loads((await pending).body)
+            latest = json.loads((await observer.response(name="computers")).body)
+            assert snapshot["facts"]["count"] == 1
+            assert latest["facts"]["count"] == 3
+            assert latest["revision"] > snapshot["revision"]
+        finally:
+            changed.set()
+            await pending
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+def test_an_unreadable_forecast_input_keeps_the_other_topics_live(database: Path) -> None:
+    unreadable = True
+
+    def forecast_inputs(_: DBClient) -> None:
+        if unreadable:
+            raise PermissionError("One manifest could not be read")
+
+    async def check() -> None:
+        nonlocal unreadable
+        observer = AppSummaryRead(database, LibraryCalculations(), lambda: (), lambda: {})
+        observer.add_topic("forecast", lambda: {"lined_up": []}, forecast_inputs)
+        try:
+            observer.observe()
+            assert (await observer.response()).status_code == 200
+            assert (await observer.response(name="forecast")).status_code == 503
+            unreadable = False
+            assert (await observer.response(name="forecast")).status_code == 200
+        finally:
+            await observer.finish()
 
     asyncio.run(check())

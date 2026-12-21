@@ -88,8 +88,9 @@ decision deadlines can advance the revision. Live encode telemetry does not.
 The Mac opens `GET /api/app/changes` before fetching. The first SSE message
 includes the revision map for the current engine instance. Later messages
 name the changed topic and revision. Heartbeats keep an idle connection
-live. The app retries failed reads and discards replies superseded by a
-newer revision or a restart. It reconciles on activation, reconnect and
+live. The app can display a completed read while requesting a newer
+revision. It retries failed reads and discards replies from an older
+engine instance or older than the revision already on screen. It reconciles on activation, reconnect and
 every ten minutes for inputs that can change outside Mediaforce.
 
 Computers and Activity show current work and computer status from the summary

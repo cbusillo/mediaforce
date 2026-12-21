@@ -11,18 +11,20 @@ struct ActivityPage: View {
         PageFrame(title: "Activity", subtitle: "The next 24 hours") {
             if let activity = model.forecast.facts, let running = model.running.facts {
                 if model.forecast.failed || model.running.failed {
-                    StaleNotice(connection: .failing, lastHeard: model.forecast.lastHeard).padding(.horizontal, -34)
+                    StaleNotice(connection: .failing, lastHeard: model.running.failed ? model.running.lastHeard : model.forecast.lastHeard).padding(.horizontal, -34)
                 }
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     let now = model.client.renderLoads == nil ? context.date : nil
+                    let runningIDs = Set(running.files.values.joined().map(\.id))
+                    let linedUp = activity.linedUp.filter { !runningIDs.contains($0.id) }
                     VStack(alignment: .leading, spacing: 18) {
                         WorkStatus(facts: facts, open: open)
                         clock(activity, now: now)
                         ForEach(facts.computers) { computer in
-                            computerRow(computer, activity, running: running.on(computer.key), now: now)
+                            computerRow(computer, activity, running: running.on(computer.key), linedUp: linedUp, now: now)
                             Divider()
                         }
-                        lineUp(activity)
+                        lineUp(linedUp)
                         if let next = activity.nextSeason {
                             Button("Next: \(Words.season(next.show, next.season))") { open(.item(next.prefix)) }
                                 .buttonStyle(QuietLinkStyle(primary: true))
@@ -59,9 +61,9 @@ struct ActivityPage: View {
         }
     }
 
-    private func computerRow(_ computer: MainWindowFacts.Computer, _ activity: ActivityFacts, running: [ActivityFacts.File], now: Date?) -> some View {
+    private func computerRow(_ computer: MainWindowFacts.Computer, _ activity: ActivityFacts, running: [ActivityFacts.File], linedUp: [ActivityFacts.File], now: Date?) -> some View {
         let details = activity.computers.first { $0.key == computer.key }
-        let files = running + activity.linedUp.filter { $0.computerKey == computer.key }
+        let files = running + linedUp.filter { $0.computerKey == computer.key }
         return HStack(alignment: .top, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
                 Button { open(.computer(computer.key)) } label: {
@@ -111,17 +113,17 @@ struct ActivityPage: View {
         return "\(start) to \(end)"
     }
 
-    private func lineUp(_ activity: ActivityFacts) -> some View {
+    private func lineUp(_ files: [ActivityFacts.File]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Lined up").font(.headline)
                 Spacer()
                 Text("Times and computers are estimates").font(.caption).foregroundStyle(.secondary)
             }
-            if activity.linedUp.isEmpty {
+            if files.isEmpty {
                 Text("No files are lined up right now.").foregroundStyle(.secondary)
             }
-            ForEach(Array(activity.linedUp.enumerated()), id: \.element.id) { index, file in
+            ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
                 HStack(alignment: .center, spacing: 12) {
                     Text("\(index + 1)").foregroundStyle(.tertiary).monospacedDigit().frame(width: 28, alignment: .trailing)
                     Button { open(.item(file.prefix)) } label: {

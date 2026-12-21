@@ -92,7 +92,7 @@ def test_forecast_preserves_jobs_without_changing_queue_and_honors_pause(connect
     _queued_file(connection, tmp_path, prefix, 120)
     computer = _computer()
     sample = EncodeDurationSample(host_key="mini", host_label="Mini", encode_realtime_factor=1.0, quality_overhead_seconds=10)
-    with patch("mediaforce.web.runtime.app_activity.load_encode_duration_samples", return_value=(sample,)):
+    with patch("mediaforce.web.runtime.app_activity.work_duration_samples", return_value=(sample,)):
         facts = work_forecast(connection, config, [computer], observed_at=NOW, next_season="tv/Next/Season 1", storage_admits_work=True, running_files={})
         assert facts["lined_up"][0]["computer_key"] == "mini"
         assert datetime.fromisoformat(facts["lined_up"][0]["starts_at"]) == NOW
@@ -128,7 +128,7 @@ def test_unknown_or_long_front_file_cannot_give_later_files_an_early_start(
         _queued_file(connection, tmp_path, f"tv/Show/Season {index + 1}", duration)
     computer = _computer()
     sample = EncodeDurationSample(host_key="mini", host_label="Mini", encode_realtime_factor=1, quality_overhead_seconds=10)
-    with patch("mediaforce.web.runtime.app_activity.load_encode_duration_samples", return_value=(sample,)):
+    with patch("mediaforce.web.runtime.app_activity.work_duration_samples", return_value=(sample,)):
         result = work_forecast(connection, _config(tmp_path), [computer], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
     first, second = result["lined_up"]
     assert second["starts_at"] is None
@@ -152,7 +152,7 @@ def test_known_manifest_estimate_that_does_not_fit_leaves_room_for_later_work(
     _queued_file(connection, tmp_path, long_prefix, duration, video=video)
     _queued_file(connection, tmp_path, short_prefix, 120)
     sample = EncodeDurationSample(host_key="mini", host_label="Mini", encode_realtime_factor=1, quality_overhead_seconds=quality_overhead)
-    with patch("mediaforce.web.runtime.app_activity.load_encode_duration_samples", return_value=(sample,)):
+    with patch("mediaforce.web.runtime.app_activity.work_duration_samples", return_value=(sample,)):
         result = work_forecast(connection, config, [_computer("daytime")], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
     by_prefix = {file["prefix"]: file for file in result["lined_up"]}
     assert by_prefix[long_prefix]["starts_at"] is None
@@ -171,7 +171,7 @@ def test_retry_check_does_not_claim_or_block_a_computer(
     ))
     connection.commit()
     sample = EncodeDurationSample(host_key="mini", host_label="Mini", encode_realtime_factor=1, quality_overhead_seconds=10)
-    with patch("mediaforce.web.runtime.app_activity.load_encode_duration_samples", return_value=(sample,)):
+    with patch("mediaforce.web.runtime.app_activity.work_duration_samples", return_value=(sample,)):
         result = work_forecast(connection, _config(tmp_path), [_computer()], observed_at=NOW, next_season=None, storage_admits_work=True, running_files={})
     by_prefix = {file["prefix"]: file for file in result["lined_up"]}
     assert by_prefix[retry_prefix]["starts_at"] is None

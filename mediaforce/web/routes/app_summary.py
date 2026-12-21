@@ -49,6 +49,7 @@ class FactTopic:
     previous: object = None
     valid_until: datetime | None = None
     reconciled_at: float = float("-inf")
+    unavailable: bool = False
 
     def invalidate(self) -> None:
         self.valid_until = None
@@ -92,12 +93,12 @@ class AppSummaryRead:
         self._topics[name] = FactTopic(MainWindowRead(payload, keep_current=True, serialize=self._serialize), inputs)
 
     def _serialize(self, revision: int, facts: dict[str, Any]) -> JSONResponse:
-        headers = {"Cache-Control": "no-store"}
+        headers = {"Cache-Control": "no-store", "X-Mediaforce-Revision": str(revision)}
         if deadline := facts.get("valid_until"):
             headers["X-Mediaforce-Valid-Until"] = deadline
         return JSONResponse({"instance": self.instance, "revision": revision, "facts": facts}, headers=headers)
 
-    def observe(self, *, reconcile: str | None = None) -> int:
+    def observe(self, *, only: str | None = None, reconcile: bool = False) -> int:
         connection = self._connection
         if connection is None:
             connection = self._observer_context.run(self._connections.enter_context, open_readonly_db(self._database))
@@ -105,18 +106,30 @@ class AppSummaryRead:
         now = monotonic()
         clock = self._now()
         clock_reversed = self._last_clock is not None and clock < self._last_clock
-        for name, topic in self._topics.items():
-            inputs = topic.inputs(connection)
-            refresh_due = reconcile == name and now - topic.reconciled_at >= OBSERVATION_INTERVAL
+        if clock_reversed:
+            self.invalidate()
+        topics = self._topics.items() if only is None else [(only, self._topics[only])]
+        for name, topic in topics:
+            try:
+                inputs = topic.inputs(connection)
+            except (OSError, SQLAlchemyError):
+                if not topic.unavailable:
+                    LOGGER.exception("Unable to observe app facts for %s", name)
+                    topic.invalidate()
+                topic.unavailable = True
+                continue
+            refresh_due = reconcile and now - topic.reconciled_at >= OBSERVATION_INTERVAL
             time_changed = topic.valid_until is not None and clock >= topic.valid_until
-            if inputs != topic.previous or time_changed or clock_reversed or refresh_due:
+            if inputs != topic.previous or time_changed or topic.unavailable or refresh_due:
                 topic.previous = inputs
                 topic.invalidate()
                 if refresh_due:
                     topic.reconciled_at = now
+            topic.unavailable = False
         self._last_clock = clock
-        self._checked_at = now
-        return self._topics["summary"].read.revision
+        if only is None:
+            self._checked_at = now
+        return self._topics[only or "summary"].read.revision
 
     def invalidate(self) -> None:
         for topic in self._topics.values():
@@ -127,21 +140,24 @@ class AppSummaryRead:
         if topic is None:
             return JSONResponse({"detail": "Unknown facts."}, status_code=404)
         try:
-            self.observe(reconcile=name if reconcile else None)
-            revision = topic.read.revision
+            self.observe(only=name, reconcile=reconcile)
+            if topic.unavailable:
+                return JSONResponse({"detail": "Mediaforce could not observe these facts."}, status_code=503)
             response = await topic.read.response()
-            self.observe()
-            if topic.read.revision != revision:
-                return JSONResponse({"detail": "The facts changed while being read."}, status_code=503)
+            self.observe(only=name)
         except (OSError, SQLAlchemyError):
             LOGGER.exception("App facts inputs could not be read")
             return JSONResponse({"detail": "Mediaforce could not observe the library."}, status_code=503)
         if response.status_code == 200:
             deadline = response.headers.get("X-Mediaforce-Valid-Until")
-            topic.valid_until = datetime.fromisoformat(deadline) if deadline else None
-            if topic.valid_until is not None and self._now() >= topic.valid_until:
-                self.observe()
+            valid_until = datetime.fromisoformat(deadline) if deadline else None
+            is_current = response.headers["X-Mediaforce-Revision"] == str(topic.read.revision)
+            if valid_until is not None and self._now() >= valid_until:
+                if is_current:
+                    topic.invalidate()
                 return JSONResponse({"detail": "The facts expired while being read."}, status_code=503)
+            if is_current:
+                topic.valid_until = valid_until
         return response
 
     async def changes(self) -> AsyncGenerator[str, None]:

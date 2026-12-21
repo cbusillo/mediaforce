@@ -1345,7 +1345,7 @@ def create_app(
                 file_sample_cards=partial(library_file_sample_cards, connection, window_config, _page_state_sources()),
                 sample_retries=partial(_remaking_samples, connection),
                 computers=(
-                    _host_runtime_rows(connection, window_config, collect_statuses=_cached_host_statuses, now=observed_at, include_progress=False)
+                    _app_computer_rows(connection, window_config, observed_at, include_windows=False)
                     if summary else _cached_computers(connection, window_config)
                 ),
                 controller_storage=controller_storage_recovery_snapshot(window_config),
@@ -2520,7 +2520,7 @@ def create_app(
     )
     from mediaforce.ops.runtime_install import UPDATE_INTENT_NAME
     from mediaforce.web.runtime.app_activity import work_forecast
-    from mediaforce.web.runtime.app_computers import WorkHosts, computer_facts, running_file, work_windows
+    from mediaforce.web.runtime.app_computers import WorkHosts, computer_facts, host_deadlines, running_file, work_windows
     from mediaforce.web.runtime.host_runtime import running_encode_job_query, running_encode_jobs_for_hosts
     from mediaforce.web.runtime.kind_approvals import kind_retry_deadline
 
@@ -2551,15 +2551,24 @@ def create_app(
     def _app_summary_payload() -> dict[str, Any]:
         return _window_facts(_fresh_app_config(), summary=True)
 
-    def _app_computer_rows(connection: DBClient, snapshot: MediaforceConfig, now: datetime) -> list[dict[str, Any]]:
+    def _app_computer_rows(
+            connection: DBClient, snapshot: MediaforceConfig, now: datetime, *, include_windows: bool = True,
+    ) -> list[dict[str, Any]]:
         def collect() -> WorkHosts:
             rows = _host_runtime_rows(connection, snapshot, collect_statuses=_cached_host_statuses, now=now, include_progress=False)
-            return work_windows(snapshot, rows, now)
+            deadlines = [deadline for row in rows for deadline in host_deadlines(row, now)]
+            return WorkHosts(rows, now, min(deadlines, default=datetime.max.replace(tzinfo=UTC)))
 
         with facts_lock:
-            return reuse_library_calculation(
+            hosts = reuse_library_calculation(
                 connection, "app_work_hosts", [host_jobs, cooldown_jobs],
-                _host_inputs(include_last_answer=True), collect, reusable=lambda hosts: hosts.current_at(now),
+                _host_inputs(include_last_answer=True), collect, reusable=lambda work: work.current_at(now),
+            )
+            if not include_windows:
+                return hosts.rows
+            return reuse_library_calculation(
+                connection, "app_work_windows", (), (hosts.observed_at, now.astimezone().date()),
+                lambda: work_windows(snapshot, hosts.rows, now),
             ).rows
 
     def _running_files(connection: DBClient, snapshot: MediaforceConfig) -> dict[str, list[dict[str, Any]]]:

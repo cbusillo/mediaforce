@@ -13,9 +13,10 @@ from sqlalchemy import select
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
-from mediaforce.core.db_tables import library_items, staged_artifacts
+from mediaforce.core.db_tables import encode_jobs, library_items, staged_artifacts
 from mediaforce.core.type_defs import float_value, object_dict
-from mediaforce.encoding.duration_estimate import estimate_encode_duration, host_identity_tokens, load_encode_duration_samples, running_encode_finish
+from mediaforce.encoding.duration_estimate import EncodeDurationSample, estimate_encode_duration, host_identity_tokens, load_encode_duration_samples, running_encode_finish
+from mediaforce.library.calculation_reuse import reuse_library_calculation
 from mediaforce.library.scanner import VIDEO_EXTENSIONS
 from mediaforce.ops.runtime_install import read_update_intent
 from mediaforce.hosts.config import host_targets_current_machine
@@ -45,11 +46,18 @@ class _Finished:
     rel_path: str
 
 
+def work_duration_samples(connection: DBClient) -> tuple[EncodeDurationSample, ...]:
+    return reuse_library_calculation(
+        connection, "app_work_duration_samples", [staged_artifacts, library_items, select(encode_jobs.c.job_id, encode_jobs.c.started_at)],
+        (), lambda: load_encode_duration_samples(connection, fresh=True),
+    )
+
+
 def computer_facts(
         connection: DBClient, config: MediaforceConfig, computers: list[dict[str, Any]], *, observed_at: datetime,
 ) -> dict[str, Any]:
     finished = _finished_files(connection)
-    samples = load_encode_duration_samples(connection)
+    samples = work_duration_samples(connection)
     rows = []
     midnight, _ = _this_week(observed_at)
     deadlines = [datetime.combine(midnight.date() + timedelta(days=1), time.min).astimezone()]
@@ -154,7 +162,7 @@ def running_file(job: Mapping[str, Any], observed_at: datetime | None, file_name
     return {
         "id": job["job_id"], "run": job.get("started_at"), **identity, "stage": stage, "title": title,
         "starts_at": job.get("started_at"),
-        "progress": min(1.0, max(0.0, float_value(percent) / 100)) if percent is not None and stage == "compressing" else None,
+        "progress": min(1.0, max(0.0, float_value(percent) / 100)) if percent is not None else None,
         "finishes_at": finish.isoformat() if finish else None,
         "file_count": int(job.get("item_count") or 1),
     }

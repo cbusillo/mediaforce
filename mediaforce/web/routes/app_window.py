@@ -58,9 +58,9 @@ class MainWindowRead:
         if task is None:
             self._started_generation = generation
             self._pending = task = asyncio.create_task(run_in_threadpool(self._read, generation))
-        if self._started_generation == generation:
+        if self._keep_current or self._started_generation == generation:
             done, _ = await asyncio.wait((task,), timeout=MAIN_WINDOW_WAIT_SECONDS)
-            if done and self._generation == generation:
+            if done and (self._keep_current or self._generation == generation):
                 response = task.result()[1]
                 if self._pending is task and (not self._keep_current or response.status_code != 200):
                     self._pending = None

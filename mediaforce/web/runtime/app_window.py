@@ -931,7 +931,12 @@ def _computers_whose_window_fits_no_waiting_file(
     jobs = list_encode_jobs(
         connection, statuses=("queued",), limit=count_pending_encode_work(connection), job_kinds=RUNNABLE_ENCODE_JOB_KINDS,
     )
-    samples = load_encode_duration_samples(connection)
+    if deadlines is None:
+        samples = load_encode_duration_samples(connection)
+    else:
+        from mediaforce.web.runtime.app_computers import work_duration_samples
+
+        samples = work_duration_samples(connection)
     manifest_items_cache: dict[Path, list[dict[str, Any]] | None] = {}
 
     def fits_no_job(host: dict[str, Any]) -> bool:

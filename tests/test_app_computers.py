@@ -9,7 +9,7 @@ from test_kind_approvals import _config
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.db_tables import staged_artifacts
-from mediaforce.encoding.duration_estimate import _query_encode_duration_samples
+from mediaforce.encoding.duration_estimate import load_encode_duration_samples
 from mediaforce.web.runtime import app_computers
 from mediaforce.web.runtime.app_computers import computer_facts as _computer_facts, running_file, work_windows
 
@@ -95,11 +95,11 @@ def test_last_answered_is_the_last_good_check_or_when_answers_stopped(connection
 
 
 def test_speed_is_unknown_until_the_computer_finishes_a_file(connection: DBClient, tmp_path: Path) -> None:
-    with patch.object(app_computers, "load_encode_duration_samples", _query_encode_duration_samples):
-        unknown = _payload(connection, tmp_path)["computers"][0]["hour_takes_seconds"]
-        _finished(connection, "tv/Show/Season 1/Show.S01E01.mkv", host_key="me@mini.local", host_label="Mini",
-                  at=NOW - timedelta(hours=1), saved=10)
-        hour_takes = _payload(connection, tmp_path)["computers"][0]["hour_takes_seconds"]
+    assert not load_encode_duration_samples(connection)
+    unknown = _payload(connection, tmp_path)["computers"][0]["hour_takes_seconds"]
+    _finished(connection, "tv/Show/Season 1/Show.S01E01.mkv", host_key="me@mini.local", host_label="Mini",
+              at=NOW - timedelta(hours=1), saved=10)
+    hour_takes = _payload(connection, tmp_path)["computers"][0]["hour_takes_seconds"]
     assert unknown is None
     assert hour_takes is not None and hour_takes >= 2 * 3600
 

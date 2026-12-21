@@ -111,6 +111,7 @@ struct ComputersFacts: Decodable, Sendable {
         let waitingCode: String?
         let waitingDetail: String?
         var id: String { job ?? "\(prefix)/\(episode ?? 0)/\(finishedAt ?? "")" }
+        var progressWhileCompressing: Double? { stage == "compressing" ? progress : nil }
         var displayTitle: String { title ?? Words.fileTitle(self) }
 
         private enum CodingKeys: String, CodingKey {

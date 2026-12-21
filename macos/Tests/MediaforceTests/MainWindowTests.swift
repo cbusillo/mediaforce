@@ -300,7 +300,7 @@ final class MainWindowModelTests: XCTestCase {
         XCTAssertEqual(heard?.originalBackups.count, 46)
     }
 
-    func testANewerSummarySupersedesAnOutstandingFetchAndRetriesAFailedRead() async throws {
+    func testACompletedSummaryRemainsVisibleWhileTheNewestRevisionRetries() async throws {
         let retryStarted = expectation(description: "new revision read")
         let delivered = expectation(description: "retried summary delivered")
         let model = model { _ in
@@ -310,22 +310,22 @@ final class MainWindowModelTests: XCTestCase {
         var observed: [Int] = []
         model.onSummary = { facts in
             observed.append(facts.originalBackups.count)
-            delivered.fulfill()
+            if facts.originalBackups.count == 46 { delivered.fulfill() }
         }
         let held = StubServer.holdNext("/api/app/summary")
         model.receiveSummaryRevision(SummaryRevision(instance: "engine", revision: 1), reconnect: false)
         for await finish in held {
             model.receiveSummaryRevision(SummaryRevision(instance: "engine", revision: 2), reconnect: false)
-            await fulfillment(of: [retryStarted], timeout: 3)
             let older = MainWindowTests.facts.replacingOccurrences(of: #""count": 46"#, with: #""count": 45"#)
             finish(Data(#"{"instance":"engine","revision":1,"facts":\#(older)}"#.utf8))
+            await fulfillment(of: [retryStarted], timeout: 3)
             StubServer.respond = { request in
                 StubServer.body = Data(#"{"instance":"engine","revision":2,"facts":\#(MainWindowTests.facts)}"#.utf8)
                 return HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             }
         }
         await fulfillment(of: [delivered], timeout: 5)
-        XCTAssertEqual(observed, [46])
+        XCTAssertEqual(observed, [45, 46])
     }
 
     func testAFailedKindsReadWaitsBeforePollingAgainAndCanBeRetriedExplicitly() async {
