@@ -7,9 +7,11 @@ import threading
 from typing import Any
 
 from mediaforce.core.config import MediaforceConfig, load_runtime_settings, update_runtime_settings
+from mediaforce.core.db import open_db
 from mediaforce.hosts.config import _ssh_lookup_host, host_targets_current_machine
 from mediaforce.hosts.controller_mount import controller_mount_lock
 from mediaforce.hosts.status_helpers import computer_check_failure_copy
+from mediaforce.library.background_work import load_background_work_state
 from mediaforce.remote import (
     HostStatus, prepare_host_tools, probe_host_status, recover_remote_host_mounts_no_ui,
     remote_mount_recovery_supported,
@@ -17,7 +19,8 @@ from mediaforce.remote import (
 from mediaforce.web.runtime.host_status import checked_host_statuses, publish_host_status
 
 _INITIAL_RETRY_SECONDS = 30
-_MAX_RETRY_SECONDS = 300
+_MAX_RETRY_SECONDS = 3600
+_MAX_RETRY_DOUBLINGS = 7
 DESKTOP_ABSENCE_GRACE = timedelta(hours=12)
 _NETWORK_ABSENCE = frozenset({"unreachable", "not_found"})
 _ANSWERED_CHECK_FAILURES = frozenset({
@@ -67,6 +70,8 @@ def process_host_recovery_once(
 ) -> None:
     # One elected background owner runs these passes; Retry connection runs one more for a single
     # computer. Each computer's record is only written under that computer's connection lock.
+    if _work_paused_by_person(config):
+        return
     state_error = host_recovery_snapshot(config).get("state_error")
     _update_snapshot(config, lambda _hosts: None)
     latest_checks = {status.key: status for status in checked_host_statuses(config)}
@@ -93,6 +98,11 @@ def process_host_recovery_once(
         hosts = host_recovery_snapshot(config)["hosts"]
         if all(hosts.get(key, {}).get("status") == "ready" for key in remote_keys):
             _update_snapshot(config, lambda _hosts: None, clear_state_error=True)
+
+
+def _work_paused_by_person(config: MediaforceConfig) -> bool:
+    with open_db(config.paths.db_path) as connection:
+        return bool(load_background_work_state(connection)["is_paused"])
 
 
 def retry_host_connection(config: MediaforceConfig, host_key: str, *, requested: bool = True) -> tuple[bool, str]:
@@ -167,7 +177,7 @@ def _recovery_pass(
         "last_attempt_at": previous.get("last_attempt_at"),
         "failure_count": 0 if status.available else count,
         "next_retry_at": (now + timedelta(seconds=min(
-            _INITIAL_RETRY_SECONDS * 2 ** min(count - 1, 4), _MAX_RETRY_SECONDS,
+            _INITIAL_RETRY_SECONDS * 2 ** min(count - 1, _MAX_RETRY_DOUBLINGS), _MAX_RETRY_SECONDS,
         ))).isoformat(),
         "mount_uncertain": previous.get("mount_uncertain", False),
         "retry_paused": False,
