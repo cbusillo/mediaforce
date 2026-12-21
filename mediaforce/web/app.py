@@ -971,7 +971,7 @@ def create_app(
             _reset_folder_card_cache()
             with open_db(config.paths.db_path) as connection:
                 _maybe_schedule_scan(connection, config, prefix=None, force=True)
-        _refresh_host_status_cache(config)
+        _refresh_host_status_cache(config, requested=True)
 
     def _settings_snapshot(section: str) -> tuple[MediaforceConfig, str]:
         """Loaded settings and the stored `section` revision, both from one stored state.
@@ -1238,7 +1238,7 @@ def create_app(
         nonlocal config
         config = load_config(config.paths.config_path)
         app.state.config = config
-        _refresh_host_status_cache(config)
+        _refresh_host_status_cache(config, requested=True)
         notice = result.message if not result.detail else f"{result.message} Details: {result.detail}"
         return {"ok": result.ok, "message": notice, "kind": "success" if result.ok else "error"}
 
@@ -2703,8 +2703,8 @@ def _preferred_env(*names: str, default: str | None = None) -> str | None:
     return default
 
 
-def _refresh_host_status_cache(config: MediaforceConfig) -> list[HostStatus]:
-    return refresh_host_status_cache(config)
+def _refresh_host_status_cache(config: MediaforceConfig, *, requested: bool = False) -> list[HostStatus]:
+    return refresh_host_status_cache(config, requested=requested)
 
 
 def _safe_collect_host_statuses(config: MediaforceConfig) -> list[HostStatus]:

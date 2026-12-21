@@ -2,10 +2,12 @@ import threading
 import time
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.hosts.config import host_targets_current_machine
 from mediaforce.hosts.mount_runtime import controller_smb_mounts_path
+from mediaforce.library.background_work import paused_by_person
 from mediaforce.remote import HostStatus, collect_host_statuses, probe_host_status
 from mediaforce.web.runtime.controller_storage_recovery import controller_storage_recovery_snapshot
 from mediaforce.web.settings_runtime import normalize_host_capabilities
@@ -21,22 +23,22 @@ _HOST_STATUS_PENDING_MESSAGE = "Checking this computer..."
 _LOCAL_HOST_STORAGE_SIGNATURE: object = None
 
 
-def collect_host_statuses_with_fallback(config: MediaforceConfig) -> list[HostStatus]:
+def collect_host_statuses_with_fallback(config: MediaforceConfig, hosts: list[dict[str, Any]] | None = None) -> list[HostStatus]:
     try:
-        return collect_host_statuses(config)
+        return collect_host_statuses(config, hosts)
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
         return _host_status_error(str(exc))
 
 
-def refresh_host_status_cache(config: MediaforceConfig) -> list[HostStatus]:
+def refresh_host_status_cache(config: MediaforceConfig, *, requested: bool = False) -> list[HostStatus]:
     global _HOST_STATUS_CACHE_KEY
     global _HOST_STATUS_CACHE_FETCHED_AT
     global _HOST_STATUS_CACHE_VALUE
     global _HOST_STATUS_CACHE_REFRESH_FUTURE
 
-    cache_key, statuses = _host_status_refresh_payload(config)
+    cache_key, statuses = _host_status_refresh_payload(config, requested=requested)
     if _host_status_cache_key(config) != cache_key:
-        cache_key, statuses = _host_status_refresh_payload(config)
+        cache_key, statuses = _host_status_refresh_payload(config, requested=requested)
     if _host_status_cache_key(config) != cache_key:
         return list(statuses)
     with _HOST_STATUS_CACHE_LOCK:
@@ -177,8 +179,32 @@ def _path_mtime_ns(path: Path) -> int:
         return -1
 
 
-def _host_status_refresh_payload(config: MediaforceConfig) -> tuple[tuple[str, int, str, int, int], list[HostStatus]]:
-    return _host_status_cache_key(config), collect_host_statuses_with_fallback(config)
+def _host_status_refresh_payload(
+        config: MediaforceConfig, *, requested: bool = False,
+) -> tuple[tuple[str, int, str, int, int], list[HostStatus]]:
+    return _host_status_cache_key(config), _refreshed_statuses(config, requested=requested)
+
+
+def _refreshed_statuses(config: MediaforceConfig, *, requested: bool) -> list[HostStatus]:
+    cached = {status.key: status for status in _cached_statuses_for_current_key(config)}
+    if requested or not cached:
+        return collect_host_statuses_with_fallback(config)
+    if paused_by_person(config.paths.db_path):
+        return list(cached.values())
+    hosts = [host for host in config.remote_hosts if isinstance(host, dict)]
+    host_keys = [str(host.get("host") or "") for host in hosts]
+    kept = {key for key in cached if _recovery_owns_next_check(config, key)}
+    probed = collect_host_statuses_with_fallback(config, [host for host, key in zip(hosts, host_keys) if key not in kept])
+    probed_by_key = {status.key: status for status in probed}
+    if not probed_by_key.keys() <= set(host_keys):
+        return probed
+    return [probed_by_key.get(key) or cached[key] for key in host_keys if key in probed_by_key or key in cached]
+
+
+def _recovery_owns_next_check(config: MediaforceConfig, host_key: str) -> bool:
+    from mediaforce.web.runtime.host_recovery import recovery_is_backing_off
+
+    return recovery_is_backing_off(config, host_key)
 
 
 def _fallback_host_statuses(config: MediaforceConfig) -> list[HostStatus]:

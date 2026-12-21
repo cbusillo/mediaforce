@@ -26,6 +26,7 @@ from mediaforce.encoding.cadence import CADENCE_EVIDENCE_KIND, reclassify_cadenc
 from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND, fingerprint_video_decode_timed_out, reclassify_media_fingerprint_summary
 from mediaforce.encoding.remote_media import RemoteMediaCommands, RemoteMediaConnections, RemoteMediaHostUnavailableError
 from mediaforce.library.animation_probe import ANIMATION_PROBE
+from mediaforce.library.background_work import paused_by_person
 from mediaforce.library.evidence_hosts import ControllerDigestWindowClosed, EVIDENCE_HOST_WAIT_REASON, collect_evidence_host_rows, controller_digest_window, \
     evidence_source_path_on_host, remote_evidence_hosts, select_evidence_host, unmeasurable_evidence_roots
 from mediaforce.library.evidence_queue import EVIDENCE_BACKGROUND_RETRY_SECONDS, DEFAULT_EVIDENCE_BATCH_LIMIT, MAX_CONCURRENT_EVIDENCE_FILES, SOURCE_ROOT_WAIT_REASON, EVIDENCE_WORK_REASON_ORIGINAL_SOURCE, EvidenceWorkClaim, claim_next_evidence_work, \
@@ -299,6 +300,8 @@ def discover_originals(config: MediaforceConfig, deps: EvidenceWorkerDeps) -> in
     from mediaforce.library.original_registration import queue_confirmed_originals
 
     try:
+        if paused_by_person(config.paths.db_path):
+            return 0
         queue_confirmed_originals(config)
         window = controller_digest_window(config, deps.evidence_host_rows)
         with open_db(config.paths.db_path) as connection:

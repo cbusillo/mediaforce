@@ -1,9 +1,10 @@
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from mediaforce.core.db import DBClient, database_file_path
+from mediaforce.core.db import DBClient, database_file_path, open_db
 from mediaforce.core.db_tables import background_work_state
 from mediaforce.core.utils import timestamp
 from mediaforce.ops.runtime_install import update_hold_reason
@@ -51,6 +52,11 @@ def background_work_is_paused(connection: DBClient) -> bool:
     database = database_file_path(connection)
     held = database is not None and update_hold_reason(database.parent) is not None
     return held or bool(load_background_work_state(connection)["is_paused"])
+
+
+def paused_by_person(db_path: Path) -> bool:
+    with open_db(db_path) as connection:
+        return bool(load_background_work_state(connection)["is_paused"])
 
 
 def set_background_work_paused(

@@ -7,11 +7,10 @@ import threading
 from typing import Any
 
 from mediaforce.core.config import MediaforceConfig, load_runtime_settings, update_runtime_settings
-from mediaforce.core.db import open_db
 from mediaforce.hosts.config import _ssh_lookup_host, host_targets_current_machine
 from mediaforce.hosts.controller_mount import controller_mount_lock
 from mediaforce.hosts.status_helpers import computer_check_failure_copy
-from mediaforce.library.background_work import load_background_work_state
+from mediaforce.library.background_work import paused_by_person
 from mediaforce.remote import (
     HostStatus, prepare_host_tools, probe_host_status, recover_remote_host_mounts_no_ui,
     remote_mount_recovery_supported,
@@ -70,7 +69,7 @@ def process_host_recovery_once(
 ) -> None:
     # One elected background owner runs these passes; Retry connection runs one more for a single
     # computer. Each computer's record is only written under that computer's connection lock.
-    if _work_paused_by_person(config):
+    if paused_by_person(config.paths.db_path):
         return
     state_error = host_recovery_snapshot(config).get("state_error")
     _update_snapshot(config, lambda _hosts: None)
@@ -100,9 +99,10 @@ def process_host_recovery_once(
             _update_snapshot(config, lambda _hosts: None, clear_state_error=True)
 
 
-def _work_paused_by_person(config: MediaforceConfig) -> bool:
-    with open_db(config.paths.db_path) as connection:
-        return bool(load_background_work_state(connection)["is_paused"])
+def recovery_is_backing_off(config: MediaforceConfig, host_key: str) -> bool:
+    record = host_recovery_snapshot(config)["hosts"].get(host_key, {})
+    retry_at = _parse_time(record.get("next_retry_at"))
+    return record.get("status", "ready") != "ready" and retry_at is not None and retry_at > datetime.now(timezone.utc)
 
 
 def retry_host_connection(config: MediaforceConfig, host_key: str, *, requested: bool = True) -> tuple[bool, str]:
