@@ -115,7 +115,6 @@ final class TopicFacts<Facts: Decodable & Sendable> {
                         failed?(error)
                     }
                     guard retry else { return }
-                    reconcile = false
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 }
             }

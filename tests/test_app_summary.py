@@ -329,9 +329,11 @@ def test_a_completed_work_snapshot_can_be_read_during_continuous_changes(databas
             observer.observe()
             input_value = 3
             observer.observe()
+            reconcile = asyncio.create_task(observer.response(name="computers", reconcile=True))
+            await asyncio.sleep(0)
             changed.set()
             snapshot = json.loads((await pending).body)
-            latest = json.loads((await observer.response(name="computers")).body)
+            latest = json.loads((await reconcile).body)
             assert snapshot["facts"]["count"] == 1
             assert latest["facts"]["count"] == 3
             assert latest["revision"] > snapshot["revision"]
@@ -357,7 +359,7 @@ def test_an_unreadable_forecast_input_keeps_the_other_topics_live(database: Path
         try:
             observer.observe()
             assert (await observer.response()).status_code == 200
-            assert (await observer.response(name="forecast")).status_code == 503
+            assert (await observer.response(name="forecast")).status_code == 500
             unreadable = False
             assert (await observer.response(name="forecast")).status_code == 200
         finally:

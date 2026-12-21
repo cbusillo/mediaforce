@@ -140,14 +140,14 @@ class AppSummaryRead:
         if topic is None:
             return JSONResponse({"detail": "Unknown facts."}, status_code=404)
         try:
-            self.observe(only=name, reconcile=reconcile)
+            revision = self.observe(only=name, reconcile=reconcile)
             if topic.unavailable:
-                return JSONResponse({"detail": "Mediaforce could not observe these facts."}, status_code=503)
-            response = await topic.read.response()
+                return JSONResponse({"detail": "Mediaforce could not observe these facts."}, status_code=500)
+            response = await topic.read.response(minimum_revision=revision if reconcile else None)
             self.observe(only=name)
         except (OSError, SQLAlchemyError):
             LOGGER.exception("App facts inputs could not be read")
-            return JSONResponse({"detail": "Mediaforce could not observe the library."}, status_code=503)
+            return JSONResponse({"detail": "Mediaforce could not observe the library."}, status_code=500)
         if response.status_code == 200:
             deadline = response.headers.get("X-Mediaforce-Valid-Until")
             valid_until = datetime.fromisoformat(deadline) if deadline else None
