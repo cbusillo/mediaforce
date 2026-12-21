@@ -1,4 +1,5 @@
 import json
+import logging
 import subprocess
 import threading
 from contextlib import ExitStack
@@ -214,7 +215,10 @@ def _status(config: MediaforceConfig, item_id: int) -> str:
 
 @pytest.mark.parametrize("root", ["tv/Show/Season 1", "movies/Title", "other/Folder"])
 @pytest.mark.parametrize("origin", ["queue", "cli-production"])
-def test_checks_and_publishes_each_file_without_manual_action(config: MediaforceConfig, root: str, origin: str) -> None:
+def test_checks_and_publishes_each_file_without_manual_action(
+        config: MediaforceConfig, root: str, origin: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=delivery.LOGGER.name)
     item_id, item, staged = _stage(config, f"{root}/one.mkv", origin=origin)
     _run(config)
     assert _status(config, item_id) == "promoted"
@@ -223,6 +227,9 @@ def test_checks_and_publishes_each_file_without_manual_action(config: Mediaforce
     assert not staged.exists()
     _run(config)
     assert (config.archive_root / item["rel_path"]).read_bytes() == b"original media file"
+    [event] = [record for record in caplog.records if record.name == delivery.LOGGER.name]
+    assert event.levelno == logging.INFO
+    assert item["rel_path"] in event.getMessage()
 
 
 def test_ready_file_publishes_beside_running_and_failed_siblings(config: MediaforceConfig) -> None:

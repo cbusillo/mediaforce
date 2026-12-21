@@ -263,6 +263,12 @@ jobs:
           test_command="$(jq -er '.qualityGate.test.fileIntegrityMacos | select(type == "string" and length > 0)' .github/github.json)"
           bash -euo pipefail -c "$test_command"
 
+      - name: Run macOS service log tests
+        run: |
+          set -euo pipefail
+          test_command="$(jq -er '.qualityGate.test.serviceLogsMacos | select(type == "string" and length > 0)' .github/github.json)"
+          bash -euo pipefail -c "$test_command"
+
   mac-app:
     name: mac-app
     needs: changes

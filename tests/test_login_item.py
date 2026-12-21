@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from mediaforce.ops.login_item import LOGIN_ITEM_LABEL, LoginItemError, LoginItemPaths, disable_login_item, \
-    enable_login_item, install_login_item, login_item_status, render_login_item_plist, rotate_login_item_logs, \
+    enable_login_item, install_login_item, login_item_status, render_login_item_plist, \
     run_login_item_command, uninstall_login_item
 
 
@@ -89,27 +89,13 @@ class LoginItemTests(unittest.TestCase):
 
     def test_enable_orders_launchctl_operations(self) -> None:
         calls: list[list[str]] = []
-        rotation_call_count: int | None = None
-        self.paths.log_dir.mkdir(parents=True)
-        self.paths.stdout_log.write_bytes(b"a" * 32)
-
         def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
-            nonlocal rotation_call_count
             calls.append(command)
-            if rotation_call_count is None and not self.paths.stdout_log.exists():
-                rotation_call_count = len(calls)
             if command[1] == "print":
                 return subprocess.CompletedProcess(command, 113, "", "not loaded")
             return subprocess.CompletedProcess(command, 0, "", "")
 
-        def _rotate(paths: LoginItemPaths) -> None:
-            nonlocal rotation_call_count
-            rotation_call_count = len(calls)
-            rotate_login_item_logs(paths, maximum_bytes=16)
-
-        with patch("mediaforce.ops.login_item._require_supported_platform"), patch(
-                "mediaforce.ops.login_item.rotate_login_item_logs", side_effect=_rotate
-        ):
+        with patch("mediaforce.ops.login_item._require_supported_platform"):
             enable_login_item(self.paths, runner=_run)
 
         self.assertEqual([call[1] for call in calls], ["bootout", "print", "enable", "bootstrap", "kickstart"])
@@ -117,8 +103,6 @@ class LoginItemTests(unittest.TestCase):
         # Registered is not running: launchd can defer the first spawn, so the job is started explicitly, never killed.
         self.assertEqual(calls[4][-1], calls[0][-1])
         self.assertNotIn("-k", calls[4])
-        self.assertEqual(rotation_call_count, 2)
-        self.assertTrue(self.paths.stdout_log.with_name("web.log.1").exists())
 
     def test_enable_retries_bootstrap_after_transient_launchctl_error(self) -> None:
         calls: list[list[str]] = []
@@ -212,16 +196,6 @@ class LoginItemTests(unittest.TestCase):
             status, _ = login_item_status(self.paths, runner=Mock())
 
         self.assertEqual(status, 4)
-
-    def test_log_rotation_bounds_each_log(self) -> None:
-        self.paths.log_dir.mkdir(parents=True)
-        self.paths.stdout_log.write_bytes(b"a" * 32)
-        self.paths.stdout_log.with_name("web.log.1").write_text("old")
-
-        rotate_login_item_logs(self.paths, maximum_bytes=16)
-
-        self.assertFalse(self.paths.stdout_log.exists())
-        self.assertEqual(self.paths.stdout_log.with_name("web.log.1").stat().st_size, 32)
 
     def test_uninstall_disables_and_removes_plist(self) -> None:
         with patch("mediaforce.ops.login_item._require_supported_platform"):

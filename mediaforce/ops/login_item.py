@@ -127,7 +127,6 @@ def enable_login_item(paths: LoginItemPaths, *, runner: CommandRunner | None = N
     domain = _launch_domain()
     target = _launch_target(paths.label)
     unload_login_item(paths.label, command_runner)
-    rotate_login_item_logs(paths)
     _require_success(command_runner(["/bin/launchctl", "enable", target]), "enable the login item")
     _bootstrap(command_runner, domain, paths.plist)
     return install_state
@@ -186,7 +185,7 @@ def login_item_status(paths: LoginItemPaths, *, runner: CommandRunner | None = N
         f"login item: {'enabled' if result.returncode == 0 else 'installed but not running'} {paths.label}",
         f"  plist    {paths.plist} (current)",
         f"  program  {paths.program} --no-reload",
-        f"  logs     {paths.stdout_log}",
+        f"  logs     {latest_service_log(paths.stdout_log)}",
     ]
     if result.returncode != 0:
         detail = _command_detail(result)
@@ -197,16 +196,6 @@ def login_item_status(paths: LoginItemPaths, *, runner: CommandRunner | None = N
     if pid:
         lines[0] += f" pid {pid}"
     return 0, lines
-
-
-def rotate_login_item_logs(paths: LoginItemPaths, *, maximum_bytes: int = LOGIN_ITEM_LOG_ROTATION_BYTES) -> None:
-    paths.log_dir.mkdir(parents=True, exist_ok=True)
-    for path in (paths.stdout_log, paths.stderr_log):
-        if not path.exists() or path.stat().st_size <= maximum_bytes:
-            continue
-        rotated = path.with_name(f"{path.name}.1")
-        rotated.unlink(missing_ok=True)
-        path.replace(rotated)
 
 
 def run_login_item_command(
@@ -289,7 +278,10 @@ def run_login_item_command(
             print("\n".join(output))
             return status
         if action == "logs":
-            return _show_logs(paths.stderr_log if stderr else paths.stdout_log, follow=follow, lines=lines)
+            path = paths.stderr_log if stderr else paths.stdout_log
+            active = active_service_log(path)
+            selected = active if follow and active.exists() else latest_service_log(path)
+            return _show_logs(selected, follow=follow, lines=lines)
     except (LoginItemError, OSError, ValueError, KeyError) as exc:
         print(f"login item: {exc}")
         return 1
@@ -446,13 +438,29 @@ def _require_program(path: Path) -> None:
         raise LoginItemError(f"program is unavailable at {path}")
 
 
+def active_service_log(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".current")
+
+
+def latest_service_log(path: Path) -> Path:
+    current = active_service_log(path)
+    try:
+        current_mtime = current.stat().st_mtime_ns
+    except FileNotFoundError:
+        return path
+    try:
+        return current if current_mtime >= path.stat().st_mtime_ns else path
+    except FileNotFoundError:
+        return current
+
+
 def _show_logs(path: Path, *, follow: bool, lines: int) -> int:
     if not path.exists():
         print(f"login item: log does not exist yet ({path})")
         return 1
     command = ["/usr/bin/tail", "-n", str(max(1, lines))]
     if follow:
-        command.append("-f")
+        command.append("-F")
     command.append(str(path))
     return subprocess.run(command, check=False).returncode
 
@@ -460,6 +468,9 @@ def _show_logs(path: Path, *, follow: bool, lines: int) -> int:
 __all__ = [
     # Deploy and update transactions share these launchd and file steps.
     "CommandRunner",
+    "LOGIN_ITEM_LOG_ROTATION_BYTES",
+    "active_service_log",
+    "latest_service_log",
     "_atomic_write",
     "_bootstrap",
     "_bundle_code_hash",
@@ -478,7 +489,6 @@ __all__ = [
     "install_login_item",
     "login_item_status",
     "render_login_item_plist",
-    "rotate_login_item_logs",
     "run_login_item_command",
     "uninstall_login_item",
     "unload_login_item",

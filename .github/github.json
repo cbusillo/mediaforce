@@ -28,6 +28,7 @@
       "local": "uv run --with pytest pytest {test_paths}",
       "ci": "uv run --with pytest pytest -q --durations=20",
       "fileIntegrityMacos": "uv run --with pytest pytest -q tests/test_file_integrity.py tests/test_db_connection_custody.py tests/test_db_connection_checkpoint.py tests/test_db_runtime.py",
+      "serviceLogsMacos": "uv run --with pytest pytest -q tests/test_bundled_server.py",
       "macApp": "bash scripts/build-mac-app.sh test"
     },
     "build": {
