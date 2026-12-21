@@ -2005,7 +2005,8 @@ def create_app(
                 queue_held_files=_queue_held_files,
                 now_iso=_now_iso,
         ):
-            LOGGER.info("Held files joining production: %s", result.get("message") or result.get("code"))
+            if result.get("ok"):
+                LOGGER.info("Held files joining production: %s", result.get("message") or result.get("code"))
 
         retry_changed_size_searches(load_config(config.paths.config_path), _queue_changed_size_search, _load_calibration_state, _cached_computers)
 
@@ -2013,7 +2014,7 @@ def create_app(
         try:
             _queue_encode_action(path, "Measuring again after a change.", False, size_search_job=job_id)
         except HTTPException as exc:
-            LOGGER.info("Size search for %s waits: %s", path, exc.detail)
+            LOGGER.debug("Size search for %s waits: %s", path, exc.detail)
 
     sample_start_waits: dict[str, SampleStartWait] = {}
 
@@ -2060,7 +2061,8 @@ def create_app(
         except HTTPException as refusal:
             result = {"ok": False, "message": str(refusal.detail)}
         record_kind_attempt(config, chosen, result, at=wall_time())
-        LOGGER.info("Approved season %s: %s", season, result.get("message") or result.get("code") or result.get("ok"))
+        if result.get("ok"):
+            LOGGER.info("Queued approved season %s", season)
 
     def _prepare_sample(
             folder: Mapping[str, Any], status: Mapping[str, Any], size: str | None = None,
@@ -2070,7 +2072,8 @@ def create_app(
             folder, status, size, balance, ai_tune=_folder_ai_tune_action, retry_saved=_folder_ai_tune_confirm_action,
             keep_full_height=keep_full_height, group_size_mb=group_size_mb,
         ))
-        LOGGER.info("Making the sample for %s: %s", folder["prefix"], result.get("message") or result.get("code") or result["ok"])
+        if result.get("ok"):
+            LOGGER.info("Making the sample for %s", folder["prefix"])
         return result
 
     def _prepare_group_sample(kind: str, folder: Mapping[str, Any], status: Mapping[str, Any]) -> dict[str, Any]:

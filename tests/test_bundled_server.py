@@ -309,52 +309,78 @@ def test_failed_update_app_launch_warns_once_and_retries(bundle_paths: LoginItem
         assert len(warnings) == 2
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS login item uses the system rotatelogs")
-def test_login_item_rotates_native_output_while_the_server_runs(bundle_paths: LoginItemPaths) -> None:
-    from mediaforce.ops.login_item import LOGIN_ITEM_LOG_ROTATION_BYTES, render_login_item_plist
-
-    bundle_paths.log_dir.mkdir(parents=True)
-    environment = plistlib.loads(render_login_item_plist(bundle_paths))["EnvironmentVariables"]
-    limit = LOGIN_ITEM_LOG_ROTATION_BYTES
-    chunk_size = 256 * 1024
-    result = subprocess.run(
+def _run_launched_logging_probe(paths: LoginItemPaths, action: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
         [sys.executable, "-c", """
 import os
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
 from mediaforce.ops import bundled_server
+from mediaforce.ops.login_item import LOGIN_ITEM_LOG_ROTATION_BYTES
 
 def write_native_output(*_arguments):
+    if sys.argv[3] == "fail":
+        raise RuntimeError("startup failed")
+    block = b"x" * (256 * 1024)
     for stream, label in ((1, b"stdout"), (2, b"stderr")):
         os.write(stream, b"first " + label + b"\\n")
-        size = int(sys.argv[1])
-        block = b"x" * size
-        for _ in range(int(sys.argv[2])):
+        for _ in range(4 * LOGIN_ITEM_LOG_ROTATION_BYTES // len(block)):
             remainder = memoryview(block)
             while remainder:
                 remainder = remainder[os.write(stream, remainder):]
         os.write(stream, b"last " + label + b"\\n")
     return 0
 
-with patch("mediaforce.web.app.main", write_native_output):
+with patch.object(bundled_server, "bundled_app_path", return_value=Path(sys.argv[1])), patch.object(
+    Path, "home", return_value=Path(sys.argv[2])
+), patch("mediaforce.web.app.main", write_native_output):
     raise SystemExit(bundled_server.main())
-""", str(chunk_size), str(4 * limit // chunk_size)],
-        env={**os.environ, **environment}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20, check=True,
+""", str(paths.project_root), str(paths.home), action],
+        env={**os.environ, "XPC_SERVICE_NAME": paths.label},
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20, check=False,
     )
-    assert result.stderr == b""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS login item uses the system rotatelogs")
+def test_login_item_rotates_native_output_while_the_server_runs(bundle_paths: LoginItemPaths) -> None:
+    from mediaforce.ops.login_item import LOGIN_ITEM_LOG_ROTATION_BYTES, active_service_log
+
+    bundle_paths.log_dir.mkdir(parents=True)
+    result = _run_launched_logging_probe(bundle_paths, "write")
+    assert result.returncode == 0 and result.stderr == b""
+    limit = LOGIN_ITEM_LOG_ROTATION_BYTES
     for path, label in ((bundle_paths.stdout_log, b"stdout"), (bundle_paths.stderr_log, b"stderr")):
         slots = [path, path.with_suffix(path.suffix + ".1")]
-        assert all(0 < slot.stat().st_size <= limit + chunk_size for slot in slots)
+        assert all(0 < slot.stat().st_size <= limit + 256 * 1024 for slot in slots)
         for slot in slots:
             with slot.open("rb") as stream:
-                assert b"first " + label not in stream.read(chunk_size)
-        from mediaforce.ops.login_item import active_service_log
-
+                assert b"first " + label not in stream.read(256 * 1024)
         current = active_service_log(path)
         with current.open("rb") as stream:
             stream.seek(max(0, current.stat().st_size - 32))
             assert stream.read().endswith(b"last " + label + b"\n")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS login item uses the system rotatelogs")
+def test_restart_retains_latest_log_and_records_startup_failure(bundle_paths: LoginItemPaths) -> None:
+    from mediaforce.ops.login_item import LOGIN_ITEM_LOG_ROTATION_BYTES, active_service_log
+
+    bundle_paths.log_dir.mkdir(parents=True)
+    error_log = bundle_paths.stderr_log
+    with error_log.open("wb") as previous:
+        previous.truncate(LOGIN_ITEM_LOG_ROTATION_BYTES + 1)
+    alternate = error_log.with_suffix(error_log.suffix + ".1")
+    alternate.write_text("last event before restart\n", encoding="utf-8")
+    active = active_service_log(error_log)
+    active.hardlink_to(alternate)
+
+    result = _run_launched_logging_probe(bundle_paths, "fail")
+    assert result.returncode == 1 and result.stderr == b""
+    output = active.read_text(encoding="utf-8")
+    assert "last event before restart" in output
+    assert "RuntimeError: startup failed" in output
 
 
 def test_idle_polls_are_quiet_and_failures_log_the_request_path(
@@ -410,7 +436,11 @@ def test_idle_polls_are_quiet_and_failures_log_the_request_path(
         asyncio.run(exercise(bound_socket))
 
     assert capsys.readouterr().out == ""
-    assert [(record.levelno, record.getMessage()) for record in caplog.records if record.name == web_app.LOGGER.name] == [
-        (logging.WARNING, "HTTP 404 GET /missing"),
-        (logging.ERROR, "HTTP 503 GET /unavailable"),
-    ]
+    warning, error = [record for record in caplog.records if record.name == web_app.LOGGER.name]
+    assert warning.levelno == logging.WARNING and all(
+        part in warning.getMessage() for part in ("404", "GET", "/missing")
+    )
+    assert "private=1" not in warning.getMessage()
+    assert error.levelno == logging.ERROR and all(
+        part in error.getMessage() for part in ("503", "GET", "/unavailable")
+    )

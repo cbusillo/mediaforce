@@ -159,7 +159,8 @@ The generated plist:
   `~/Library/Logs/mediaforce/web.err.log`.
 
 While the service runs, macOS `rotatelogs` cycles each stream between its base
-file and one `.1` file at 16 MiB. It checks the size between writes. Use
+file and one `.1` file at 16 MiB. It checks the size between writes and
+continues with the most recent log after a restart. Use
 `mediaforce service logs --follow` (add `--stderr` for diagnostics) to follow
 the active file through rotation. Existing larger logs age out as the slots
 are reused.

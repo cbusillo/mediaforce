@@ -18,8 +18,6 @@ MACOS_SIGNING_TEAM = "MM5YXC7T6E"
 BUNDLED_UPDATE_RECOVERY = "Restore the saved app and configuration; a new build arrives through the app's update."
 BOOTOUT_ACCEPTED_EXIT_CODES = frozenset({0, 3, 36, 113})
 LOGIN_ITEM_LOG_ROTATION_BYTES = 16 * 1024 * 1024
-SERVICE_STDOUT_LOG = "MEDIAFORCE_SERVICE_STDOUT_LOG"
-SERVICE_STDERR_LOG = "MEDIAFORCE_SERVICE_STDERR_LOG"
 LOGIN_ITEM_PATH = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -92,11 +90,7 @@ def render_login_item_plist(paths: LoginItemPaths) -> bytes:
         "Label": paths.label,
         "ProgramArguments": arguments,
         "WorkingDirectory": str(paths.working_directory),
-        "EnvironmentVariables": {
-            "PATH": _login_item_path(paths.home),
-            SERVICE_STDOUT_LOG: str(paths.stdout_log),
-            SERVICE_STDERR_LOG: str(paths.stderr_log),
-        },
+        "EnvironmentVariables": {"PATH": _login_item_path(paths.home)},
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": 30,
@@ -133,7 +127,6 @@ def enable_login_item(paths: LoginItemPaths, *, runner: CommandRunner | None = N
     domain = _launch_domain()
     target = _launch_target(paths.label)
     unload_login_item(paths.label, command_runner)
-    rotate_login_item_logs(paths)
     _require_success(command_runner(["/bin/launchctl", "enable", target]), "enable the login item")
     _bootstrap(command_runner, domain, paths.plist)
     return install_state
@@ -192,7 +185,7 @@ def login_item_status(paths: LoginItemPaths, *, runner: CommandRunner | None = N
         f"login item: {'enabled' if result.returncode == 0 else 'installed but not running'} {paths.label}",
         f"  plist    {paths.plist} (current)",
         f"  program  {paths.program} --no-reload",
-        f"  logs     {paths.stdout_log}",
+        f"  logs     {latest_service_log(paths.stdout_log)}",
     ]
     if result.returncode != 0:
         detail = _command_detail(result)
@@ -203,16 +196,6 @@ def login_item_status(paths: LoginItemPaths, *, runner: CommandRunner | None = N
     if pid:
         lines[0] += f" pid {pid}"
     return 0, lines
-
-
-def rotate_login_item_logs(paths: LoginItemPaths, *, maximum_bytes: int = LOGIN_ITEM_LOG_ROTATION_BYTES) -> None:
-    paths.log_dir.mkdir(parents=True, exist_ok=True)
-    for path in (paths.stdout_log, paths.stderr_log):
-        if not path.exists() or path.stat().st_size <= maximum_bytes:
-            continue
-        rotated = path.with_name(f"{path.name}.1")
-        rotated.unlink(missing_ok=True)
-        path.replace(rotated)
 
 
 def run_login_item_command(
@@ -232,11 +215,9 @@ def run_login_item_command(
     requested_bundle = root.suffix == ".app"
     plist = LoginItemPaths(project_root=root, home=home).plist
     saved_label = None
-    environment: object = {}
     if plist.exists():
         try:
             installed = plistlib.loads(plist.read_bytes())
-            environment = installed.get("EnvironmentVariables", {})
             saved_label = installed.get("Label") if isinstance(installed.get("Label"), str) else None
             arguments = installed.get("ProgramArguments", [])
             installed_program = Path(arguments[0])
@@ -298,11 +279,7 @@ def run_login_item_command(
             return status
         if action == "logs":
             path = paths.stderr_log if stderr else paths.stdout_log
-            if isinstance(environment, dict) and environment.get(SERVICE_STDERR_LOG if stderr else SERVICE_STDOUT_LOG) == str(path):
-                current = active_service_log(path)
-                if current.exists():
-                    path = current
-            return _show_logs(path, follow=follow, lines=lines)
+            return _show_logs(latest_service_log(path), follow=follow, lines=lines)
     except (LoginItemError, OSError, ValueError, KeyError) as exc:
         print(f"login item: {exc}")
         return 1
@@ -463,6 +440,18 @@ def active_service_log(path: Path) -> Path:
     return path.with_suffix(path.suffix + ".current")
 
 
+def latest_service_log(path: Path) -> Path:
+    current = active_service_log(path)
+    try:
+        current_mtime = current.stat().st_mtime_ns
+    except FileNotFoundError:
+        return path
+    try:
+        return current if current_mtime >= path.stat().st_mtime_ns else path
+    except FileNotFoundError:
+        return current
+
+
 def _show_logs(path: Path, *, follow: bool, lines: int) -> int:
     if not path.exists():
         print(f"login item: log does not exist yet ({path})")
@@ -478,9 +467,8 @@ __all__ = [
     # Deploy and update transactions share these launchd and file steps.
     "CommandRunner",
     "LOGIN_ITEM_LOG_ROTATION_BYTES",
-    "SERVICE_STDERR_LOG",
-    "SERVICE_STDOUT_LOG",
     "active_service_log",
+    "latest_service_log",
     "_atomic_write",
     "_bootstrap",
     "_bundle_code_hash",
@@ -499,7 +487,6 @@ __all__ = [
     "install_login_item",
     "login_item_status",
     "render_login_item_plist",
-    "rotate_login_item_logs",
     "run_login_item_command",
     "uninstall_login_item",
     "unload_login_item",
