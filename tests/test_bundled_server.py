@@ -368,6 +368,10 @@ def test_restart_retains_latest_log_and_records_startup_failure(bundle_paths: Lo
     from mediaforce.ops.login_item import LOGIN_ITEM_LOG_ROTATION_BYTES, active_service_log
 
     bundle_paths.log_dir.mkdir(parents=True)
+    output_log = bundle_paths.stdout_log
+    with output_log.open("wb") as previous:
+        previous.seek(LOGIN_ITEM_LOG_ROTATION_BYTES + 1)
+        previous.write(b"\nlast stdout before restart\n")
     error_log = bundle_paths.stderr_log
     with error_log.open("wb") as previous:
         previous.truncate(LOGIN_ITEM_LOG_ROTATION_BYTES + 1)
@@ -378,6 +382,10 @@ def test_restart_retains_latest_log_and_records_startup_failure(bundle_paths: Lo
 
     result = _run_launched_logging_probe(bundle_paths, "fail")
     assert result.returncode == 1 and result.stderr == b""
+    assert 0 < output_log.stat().st_size <= LOGIN_ITEM_LOG_ROTATION_BYTES
+    with output_log.open("rb") as kept:
+        kept.seek(-len(b"last stdout before restart\n"), os.SEEK_END)
+        assert kept.read() == b"last stdout before restart\n"
     output = active.read_text(encoding="utf-8")
     assert "last event before restart" in output
     assert "RuntimeError: startup failed" in output

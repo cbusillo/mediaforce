@@ -162,8 +162,7 @@ While the service runs, macOS `rotatelogs` cycles each stream between its base
 file and one `.1` file at 16 MiB. It checks the size between writes and
 continues with the most recent log after a restart. Use
 `mediaforce service logs --follow` (add `--stderr` for diagnostics) to follow
-the active file through rotation. Existing larger logs age out as the slots
-are reused.
+the active file through rotation. On startup, the service keeps the most recent part of any oversized log.
 
 Successful HTTP requests are quiet. Failed requests include the method, path
 and HTTP status in the diagnostic log. Mediaforce records significant events at

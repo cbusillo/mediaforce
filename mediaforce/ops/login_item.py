@@ -279,7 +279,9 @@ def run_login_item_command(
             return status
         if action == "logs":
             path = paths.stderr_log if stderr else paths.stdout_log
-            return _show_logs(latest_service_log(path), follow=follow, lines=lines)
+            active = active_service_log(path)
+            selected = active if follow and active.exists() else latest_service_log(path)
+            return _show_logs(selected, follow=follow, lines=lines)
     except (LoginItemError, OSError, ValueError, KeyError) as exc:
         print(f"login item: {exc}")
         return 1

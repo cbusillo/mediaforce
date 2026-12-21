@@ -1,4 +1,5 @@
 import os
+import stat
 import subprocess
 import sys
 import traceback
@@ -7,8 +8,24 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TextIO
 
-from mediaforce.ops.login_item import LOGIN_ITEM_LOG_ROTATION_BYTES, LoginItemPaths, active_service_log, latest_service_log
+from mediaforce.ops.login_item import LOGIN_ITEM_LOG_ROTATION_BYTES, LoginItemPaths, _atomic_write, active_service_log, latest_service_log
 from mediaforce.ops.runtime_install import bundled_app_path
+
+
+def _bound_existing_log(path: Path) -> None:
+    try:
+        existing = path.stat()
+    except FileNotFoundError:
+        return
+    if existing.st_size <= LOGIN_ITEM_LOG_ROTATION_BYTES:
+        return
+    with path.open("rb") as source:
+        source.seek(-LOGIN_ITEM_LOG_ROTATION_BYTES, os.SEEK_END)
+        tail = source.read(LOGIN_ITEM_LOG_ROTATION_BYTES)
+    first_newline = tail.find(b"\n")
+    if first_newline >= 0:
+        tail = tail[first_newline + 1:]
+    _atomic_write(path, tail, mode=stat.S_IMODE(existing.st_mode))
 
 
 @contextmanager
@@ -17,6 +34,8 @@ def _rotate_stream(stream: TextIO, path: Path) -> Iterator[None]:
     alternate = path.with_suffix(path.suffix + ".1")
     if latest_service_log(path) == active and alternate.exists() and active.samefile(alternate):
         alternate.replace(path)
+    _bound_existing_log(path)
+    _bound_existing_log(alternate)
     descriptor = stream.fileno()
     original = os.dup(descriptor)
     limit = f"{LOGIN_ITEM_LOG_ROTATION_BYTES}B"
