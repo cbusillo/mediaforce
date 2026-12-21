@@ -14,19 +14,27 @@ from sqlalchemy.sql import visitors
 from mediaforce.core.db import DBClient
 
 
+@dataclass(frozen=True, slots=True)
+class _ObservedChanges:
+    revision: tuple[object, int, int, int]
+    tokens: tuple[tuple[str, bytes], ...]
+
+
 class LibraryCalculations:
     def __init__(self) -> None:
         self._saved: dict[str, tuple[object, Any]] = {}
         self._reads: dict[str, tuple[object, bytes]] = {}
-        self._observed_changes: tuple[object, tuple[tuple[str, bytes], ...]] | None = None
+        self._observed_changes: _ObservedChanges | None = None
 
     def committed_inputs(self, connection: DBClient, *, exclude: Collection[str]) -> object:
         revision = _database_revision(connection)
         saved = self._observed_changes
-        if saved is None or saved[0] != revision:
+        if saved is None or saved.revision != revision:
             rows = connection.exec_driver_sql("SELECT table_name, token FROM table_change_tokens ORDER BY table_name")
-            saved = self._observed_changes = revision, tuple((str(row[0]), bytes(row[1])) for row in rows)
-        return tuple((name, token) for name, token in saved[1] if name not in exclude)
+            tokens = tuple((str(row[0]), bytes(row[1])) for row in rows)
+            saved = _ObservedChanges(revision, tokens)
+            self._observed_changes = saved
+        return tuple((name, token) for name, token in saved.tokens if name not in exclude)
 
     @contextmanager
     def request(self, connection: DBClient) -> Iterator[None]:
