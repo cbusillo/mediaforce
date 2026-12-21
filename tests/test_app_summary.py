@@ -74,7 +74,8 @@ with sqlite3.connect(sys.argv[1]) as writer:
             assert calls == 1
             with open_db(database) as writer:
                 writer.execute(encode_jobs.update().values(progress_json='{"failure_analysis":{"kind":"size_conflict"}}'))
-            assert await summary.response() is not response
+            changed = await summary.response()
+            assert json.loads(changed.body)["revision"] > next_event["revision"]
             assert calls == 2
             summary.stop_streams()
             with pytest.raises(StopAsyncIteration):
@@ -193,8 +194,8 @@ def test_app_summary_route_shares_facts_and_rebuilds_after_an_outside_pause(wind
         before = json.loads(first.body)
         assert not before["facts"]["work"]["paused_by_owner"]
         assert before["facts"]["work"]["running_seasons"][0]["show"] == "Show"
-        with open_db(path) as writer:
-            set_background_work_paused(writer, is_paused=True)
+        with open_db(path) as pause_writer:
+            set_background_work_paused(pause_writer, is_paused=True)
         paused = json.loads((await read_summary()).body)
         assert paused["revision"] > before["revision"]
         assert paused["facts"]["work"]["paused_by_owner"]

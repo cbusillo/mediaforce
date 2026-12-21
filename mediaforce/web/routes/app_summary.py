@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -69,9 +69,11 @@ class AppSummaryRead:
         return JSONResponse({"instance": self.instance, "revision": revision, "facts": facts}, headers=headers)
 
     def observe(self, *, reconcile: bool = False) -> int:
-        if self._connection is None:
-            self._connection = self._connections.enter_context(open_readonly_db(self._database))
-        database = self._calculations.committed_inputs(self._connection)
+        connection = self._connection
+        if connection is None:
+            connection = self._connections.enter_context(open_readonly_db(self._database))
+            self._connection = connection
+        database = self._calculations.committed_inputs(connection)
         inputs = (database, self._external_inputs())
         now = monotonic()
         refresh_due = reconcile and now - self._reconciled_at >= OBSERVATION_INTERVAL
@@ -105,7 +107,7 @@ class AppSummaryRead:
                 return JSONResponse({"detail": "The summary expired while being read."}, status_code=503)
         return response
 
-    async def changes(self) -> AsyncIterator[str]:
+    async def changes(self) -> AsyncGenerator[str, None]:
         last_revision = None
         sent_at = monotonic()
         while self._streaming:
@@ -117,7 +119,7 @@ class AppSummaryRead:
                     return
             revision = self._read.revision
             if revision != last_revision:
-                change = {"instance": self.instance, "topic": "summary", "revision": revision}
+                change: dict[str, object] = {"instance": self.instance, "topic": "summary", "revision": revision}
                 if last_revision is None:
                     change["revisions"] = {"summary": revision}
                 yield f"data: {json.dumps(change)}\n\n"

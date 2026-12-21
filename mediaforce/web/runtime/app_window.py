@@ -199,10 +199,11 @@ def app_window_payload(
         "kept_original": _kept_original(kept, [*cards, *title_cards]),
     }
     if summary:
-        deadlines.extend(
-            deadline for row in computers for key in ("schedule_closes_at", "schedule_next_opens_at", "cooldown_until")
-            if (deadline := parse_schedule_close_deadline(row.get(key))) is not None and deadline > observed_at
-        )
+        for row in computers:
+            for key in ("schedule_closes_at", "schedule_next_opens_at", "cooldown_until"):
+                deadline = parse_schedule_close_deadline(row.get(key))
+                if deadline is not None and deadline > observed_at:
+                    deadlines.append(deadline)
         payload["valid_until"] = min(deadlines).isoformat() if deadlines else None
     else:
         payload.update({

@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from functools import lru_cache, partial
 from pathlib import Path
 from time import monotonic, time as wall_time
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -756,28 +756,28 @@ def create_app(
             connection: DBClient, *, summary: bool = False, decisions: list[CandidateDecision] | None = None, motion: MotionHolds | None = None,
             window_config: MediaforceConfig | None = None,
     ) -> dict[str, Any]:
-        config = window_config or app.state.config
+        library_config = window_config or app.state.config
         with movie_calculations.request(connection):
             movie_roots = {
                 root
-                for root, library_type in config.library_type_map.items()
+                for root, library_type in library_config.library_type_map.items()
                 if library_type == "movie"
             }
             if not movie_roots:
                 return load_movie_library_payload(
                     connection,
-                    config,
+                    library_config,
                     include_details=True,
                     candidate_decisions=[],
                 )
             if decisions is None:
-                decisions = project_candidates(connection, config, prefixes=sorted(movie_roots))
+                decisions = project_candidates(connection, library_config, prefixes=sorted(movie_roots))
             cards = _folder_cards_for_group(
-                config,
+                library_config,
                 connection,
                 folder_group=lambda rel_path: _movie_folder_group(
                     rel_path,
-                    library_types=config.library_type_map,
+                    library_types=library_config.library_type_map,
                 ),
                 minimum_recommended_savings_bytes=None,
                 media_roots=movie_roots,
@@ -787,7 +787,7 @@ def create_app(
             ) if not summary else []
             library = load_movie_library_payload(
                 connection,
-                config,
+                library_config,
                 include_details=True,
                 metrics_by_prefix={card.prefix: asdict(card) for card in cards},
                 catalog_destinations=True,
@@ -795,31 +795,31 @@ def create_app(
                 motion_holds=motion,
                 candidate_decisions=decisions,
             )
-            library["titles"] = catalog_title_cards(connection, config, _page_state_sources(), library["titles"])
+            library["titles"] = catalog_title_cards(connection, library_config, _page_state_sources(), library["titles"])
             return library
 
     def _other_library(
             connection: DBClient, *, summary: bool = False, decisions: list[CandidateDecision] | None = None, motion: MotionHolds | None = None,
             window_config: MediaforceConfig | None = None,
     ) -> dict[str, Any]:
-        config = window_config or app.state.config
+        library_config = window_config or app.state.config
         with other_calculations.request(connection):
             other_roots = {
                 root
-                for root, library_type in config.library_type_map.items()
+                for root, library_type in library_config.library_type_map.items()
                 if library_type == "other"
             }
             if not other_roots:
                 return load_other_library_payload(
                     connection,
-                    config,
+                    library_config,
                     include_details=True,
                     candidate_decisions=[],
                 )
             if decisions is None:
                 structure = load_other_library_payload(
                     connection,
-                    config,
+                    library_config,
                     include_details=False,
                 )
                 work_unit_prefixes = [
@@ -829,19 +829,19 @@ def create_app(
                     and int(unit.get("item_count") or 0) <= OTHER_FOLDER_SCOPE_MAX_ITEMS
                 ]
                 work_unit_prefixes = [scope.prefix for scope in resolve_media_scopes(
-                    connection, work_unit_prefixes, library_types=config.library_type_map, omit_ambiguous=True,
+                    connection, work_unit_prefixes, library_types=library_config.library_type_map, omit_ambiguous=True,
                 )]
                 decisions = (
-                    project_candidates(connection, config, prefixes=work_unit_prefixes)
+                    project_candidates(connection, library_config, prefixes=work_unit_prefixes)
                     if work_unit_prefixes
                     else []
                 )
             cards = _folder_cards_for_group(
-                config,
+                library_config,
                 connection,
                 folder_group=lambda rel_path: (
                     scope.group_tuple()
-                    if (scope := other_group_scope_for_rel_path(rel_path, config)) is not None
+                    if (scope := other_group_scope_for_rel_path(rel_path, library_config)) is not None
                     else None
                 ),
                 minimum_recommended_savings_bytes=None,
@@ -853,13 +853,13 @@ def create_app(
             ) if not summary else []
             library = load_other_library_payload(
                 connection,
-                config,
+                library_config,
                 include_details=True,
                 metrics_by_prefix={card.prefix: asdict(card) for card in cards},
                 motion_holds=motion,
                 candidate_decisions=decisions,
             )
-            library["work_units"] = catalog_title_cards(connection, config, _page_state_sources(), library["work_units"])
+            library["work_units"] = catalog_title_cards(connection, library_config, _page_state_sources(), library["work_units"])
             return library
 
     def _mac_movies() -> dict[str, Any]:
@@ -1320,34 +1320,34 @@ def create_app(
     def _main_window_payload() -> dict[str, Any]:
         return _window_facts(config, summary=False)
 
-    def _window_facts(config: MediaforceConfig, *, summary: bool) -> dict[str, Any]:
+    def _window_facts(window_config: MediaforceConfig, *, summary: bool) -> dict[str, Any]:
         observed_at = datetime.now(UTC)
         database = open_readonly_db if summary else open_db
-        with (database(config.paths.db_path) as connection, library_calculations.request(connection),
-              file_name_snapshot(connection, config.library_type_map), kind_snapshot(connection, config, _load_calibration_state)):
+        with (database(window_config.paths.db_path) as connection, library_calculations.request(connection),
+              file_name_snapshot(connection, window_config.library_type_map), kind_snapshot(connection, window_config, _load_calibration_state)):
             cards = [{"prefix": card.prefix, "page_state": card.page_state, "lifecycle": card.lifecycle,
                       "item_count": card.item_count, "total_size_bytes": card.total_size_bytes}
-                     for card in _list_library_detail_cards(config, connection, window_summary=True)]
+                     for card in _list_library_detail_cards(window_config, connection, window_summary=True)]
             payload = app_window_payload(
                 connection,
-                production_roots=config.source_root_map.keys(),
-                library_types=config.library_type_map,
+                production_roots=window_config.source_root_map.keys(),
+                library_types=window_config.library_type_map,
                 season_cards=cards,
-                library_questions=partial(library_questions, connection, config, file_calculations, partial(_catalog_title_rows, connection, config)),
-                file_sample_cards=partial(library_file_sample_cards, connection, config, _page_state_sources()),
+                library_questions=partial(library_questions, connection, window_config, file_calculations, partial(_catalog_title_rows, connection, window_config)),
+                file_sample_cards=partial(library_file_sample_cards, connection, window_config, _page_state_sources()),
                 sample_retries=partial(_remaking_samples, connection),
                 computers=(
-                    _host_runtime_rows(connection, config, collect_statuses=_cached_host_statuses, now=observed_at, include_progress=False)
-                    if summary else _cached_computers(connection, config)
+                    _host_runtime_rows(connection, window_config, collect_statuses=_cached_host_statuses, now=observed_at, include_progress=False)
+                    if summary else _cached_computers(connection, window_config)
                 ),
-                controller_storage=controller_storage_recovery_snapshot(config),
-                storage_admits_work=controller_storage_admission_issue(config, None) is None,
+                controller_storage=controller_storage_recovery_snapshot(window_config),
+                storage_admits_work=controller_storage_admission_issue(window_config, None) is None,
                 observed_at=observed_at,
-                kinds=_sample_start_status(kinds_payload(connection, config, load_calibration_state=_load_calibration_state)["kinds"]),
+                kinds=_sample_start_status(kinds_payload(connection, window_config, load_calibration_state=_load_calibration_state)["kinds"]),
                 summary=summary,
             )
-            payload["work"]["needs_genre_sound_decision"] = config.needs_genre_sound_decision
-            payload["original_previews"] = list_original_previews(config, snapshot=connection) if summary else list_original_previews(config)
+            payload["work"]["needs_genre_sound_decision"] = window_config.needs_genre_sound_decision
+            payload["original_previews"] = list_original_previews(window_config, snapshot=connection) if summary else list_original_previews(window_config)
             return payload
 
     def _activity_payload() -> dict[str, Any]:
@@ -2589,7 +2589,7 @@ class WebStartupSettings:
 
 class MediaforceServer(uvicorn.Server):
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        self.config.app.state.stop_summary_streams()
+        cast(FastAPI, self.config.app).state.stop_summary_streams()
         await super().shutdown(sockets)
 
 

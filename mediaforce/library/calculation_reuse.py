@@ -25,7 +25,7 @@ class LibraryCalculations:
         saved = self._observed_changes
         if saved is None or saved[0] != revision:
             rows = connection.exec_driver_sql("SELECT table_name, token FROM table_change_tokens ORDER BY table_name")
-            saved = self._observed_changes = revision, tuple((name, token) for name, token in rows)
+            saved = self._observed_changes = revision, tuple((str(row[0]), bytes(row[1])) for row in rows)
         return saved[1]
 
 
