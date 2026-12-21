@@ -77,6 +77,25 @@ one. The service always runs with
 `--no-reload`, has no `/Volumes` dependency and does not mount storage. See
 [macOS login item](macos-login-item.md).
 
+## App summary and change stream
+
+The menu bar, Dock badge, notifications and Needs You use
+`GET /api/app/summary`. Its response names the engine instance and summary
+revision and carries the next known decision expiry. The engine shares one
+build per revision. SQLite commits, computer checks, approval receipts and
+decision deadlines can advance the revision. Live encode telemetry does not.
+
+The Mac opens `GET /api/app/changes` before fetching. The first SSE message
+includes the revision map for the current engine instance. Later messages
+name the changed topic and revision. Heartbeats keep an idle connection
+live. The app retries failed reads and discards replies superseded by a
+newer revision or a restart. It reconciles on activation, reconnect and
+every ten minutes for inputs that can change outside Mediaforce.
+
+The remaining main-window payload and sidebar kinds are refreshed with the
+window open. The render command uses the summary for Needs You, the menu,
+and original-file requests.
+
 ## Configuration
 
 Settings resolve in this order:

@@ -7,7 +7,7 @@ struct MenuBarPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let facts = model.facts {
+            if let facts = model.summary {
                 header(facts)
                 if Attention.waitingOnYou(facts) > 0 {
                     Divider().padding(.horizontal, 10)
@@ -151,7 +151,7 @@ struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(nsImage: MenuBarGlyph.image(waiting: model.facts.map(Attention.waitingOnYou) ?? 0 > 0))
+        Image(nsImage: MenuBarGlyph.image(waiting: model.summary.map(Attention.waitingOnYou) ?? 0 > 0))
             .onChange(of: model.placeRequest, initial: true) { _, request in
                 if request != nil { openWindow(id: MainWindow.id) }
             }

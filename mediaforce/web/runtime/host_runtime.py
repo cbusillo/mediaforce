@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, null
 from sqlalchemy import select
 
 from mediaforce.core.config import MediaforceConfig
@@ -57,9 +57,10 @@ def host_runtime_rows(
         format_eta_seconds: Any,
         default_host_schedule_profile: str,
         now: datetime | None = None,
+        include_progress: bool = True,
 ) -> list[dict[str, Any]]:
     statuses = safe_collect_statuses(config)
-    running_jobs = _running_encode_jobs_for_hosts(connection, format_eta_seconds=format_eta_seconds)
+    running_jobs = _running_encode_jobs_for_hosts(connection, format_eta_seconds=format_eta_seconds, include_progress=include_progress)
     running_counts = running_encode_counts_by_host(connection)
     profiles = encode_queue_schedule_profiles(config)
     recovery = host_recovery_snapshot(config)["hosts"]
@@ -256,7 +257,9 @@ def _running_encode_counts_by_host(
     return counts
 
 
-def _running_encode_jobs_for_hosts(connection: DBClient, *, format_eta_seconds: Any) -> list[dict[str, Any]]:
+def _running_encode_jobs_for_hosts(
+        connection: DBClient, *, format_eta_seconds: Any, include_progress: bool = True,
+) -> list[dict[str, Any]]:
     rows = connection.execute(
         select(
             encode_jobs.c.job_id,
@@ -265,7 +268,7 @@ def _running_encode_jobs_for_hosts(connection: DBClient, *, format_eta_seconds: 
             encode_jobs.c.item_count,
             encode_jobs.c.bypass_schedule,
             encode_jobs.c.schedule_close_deadline_at,
-            encode_jobs.c.progress_json,
+            (encode_jobs.c.progress_json if include_progress else null()).label("progress_json"),
             _running_job_host_key_sql().label("host_key"),
         )
         .where(encode_jobs.c.status == "running")

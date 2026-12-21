@@ -400,7 +400,7 @@ private struct AnimationResults: View {
                 model.notice = .unanswered
             }
             await model.refreshKinds()
-            await model.refresh()
+            await model.refreshAfterAction()
         }
     }
 }

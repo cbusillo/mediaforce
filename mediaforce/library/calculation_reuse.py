@@ -1,7 +1,7 @@
 from hashlib import sha256
 from pickle import dumps
 from sqlite3 import Connection as SQLiteConnection
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
@@ -14,10 +14,27 @@ from sqlalchemy.sql import visitors
 from mediaforce.core.db import DBClient
 
 
+@dataclass(frozen=True, slots=True)
+class _ObservedChanges:
+    revision: tuple[object, int, int, int]
+    tokens: tuple[tuple[str, bytes], ...]
+
+
 class LibraryCalculations:
     def __init__(self) -> None:
         self._saved: dict[str, tuple[object, Any]] = {}
         self._reads: dict[str, tuple[object, bytes]] = {}
+        self._observed_changes: _ObservedChanges | None = None
+
+    def committed_inputs(self, connection: DBClient, *, exclude: Collection[str]) -> object:
+        revision = _database_revision(connection)
+        saved = self._observed_changes
+        if saved is None or saved.revision != revision:
+            rows = connection.exec_driver_sql("SELECT table_name, token FROM table_change_tokens ORDER BY table_name")
+            tokens = tuple((str(row[0]), bytes(row[1])) for row in rows)
+            saved = _ObservedChanges(revision, tokens)
+            self._observed_changes = saved
+        return tuple((name, token) for name, token in saved.tokens if name not in exclude)
 
     @contextmanager
     def request(self, connection: DBClient) -> Iterator[None]:

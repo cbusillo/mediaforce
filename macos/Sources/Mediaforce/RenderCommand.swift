@@ -96,9 +96,17 @@ enum RenderCommand {
         let loads = RenderLoads()
         let client = MediaforceClient(baseURL: options.server, session: session, renderLoads: loads)
         let model = MainWindowModel(client: client)
-        await model.refresh()
-        try await loads.wait(for: ["/api/app/main-window"])
-        guard model.facts != nil else { throw RenderFailure("Main window did not load") }
+        await model.refreshSummary()
+        try await loads.wait(for: ["/api/app/summary"])
+        guard model.summary != nil else { throw RenderFailure("App summary did not load") }
+        let summaryPages = ["needs-you", "menu", "originals"]
+        if options.pages.isEmpty || options.pages.contains(where: { !summaryPages.contains($0) }) {
+            await model.refresh()
+            try await loads.wait(for: ["/api/app/main-window"])
+            guard model.facts != nil else { throw RenderFailure("Main window did not load") }
+        } else if options.pages.contains("needs-you") {
+            await model.refreshKinds()
+        }
         let pages = options.pages.isEmpty ? try await defaultPages(model) : options.pages
         try FileManager.default.createDirectory(at: options.output, withIntermediateDirectories: true)
         var rendered: [String: [URL]] = [:]
@@ -179,7 +187,7 @@ enum RenderCommand {
         let value = parts.count > 1 ? parts[1] : ""
         if name == "menu" { return (AnyView(MenuBarPanel(model: model)), []) }
         if name == "originals" {
-            guard let preview = model.facts?.originalPreviews?.first else { throw RenderFailure("No original-file request is waiting") }
+            guard let preview = model.summary?.originalPreviews?.first else { throw RenderFailure("No original-file request is waiting") }
             return (AnyView(OriginalApprovalView(preview: preview, model: model)), [])
         }
         if name == "settings" {
@@ -221,8 +229,9 @@ enum RenderCommand {
             default: throw RenderFailure("Unknown page: \(page)")
             }
         }
-        let view = MainPage(place: place, facts: model.facts!, model: model, open: { _ in })
-            .toolbar { ToolbarItem(placement: .navigation) { PauseButton(facts: model.facts!, model: model) } }
+        guard let facts = place == .needsYou ? model.summary : model.facts else { throw RenderFailure("Page facts did not load") }
+        let view = MainPage(place: place, facts: facts, model: model, open: { _ in })
+            .toolbar { ToolbarItem(placement: .navigation) { PauseButton(facts: facts, model: model) } }
             .frame(minWidth: RenderOptions.narrowestPage, minHeight: 700)
         return (AnyView(view), paths)
     }

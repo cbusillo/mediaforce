@@ -1,0 +1,238 @@
+import asyncio
+import json
+import subprocess
+import sys
+from concurrent.futures import Future
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from mediaforce.core.config import MediaforceConfig
+from mediaforce.core.db import open_db, open_readonly_db
+from mediaforce.core.db_migrations import run_migrations
+from mediaforce.core.db_tables import encode_jobs, library_item_evidence_state
+from mediaforce.hosts.types import HostStatus
+from mediaforce.library.background_work import set_background_work_paused
+from mediaforce.library.calculation_reuse import LibraryCalculations
+from mediaforce.library import original_registration
+from mediaforce.web.app import create_app
+from mediaforce.web.routes import app_summary
+from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs
+from mediaforce.web.runtime import host_status
+from mediaforce.web.runtime.app_window import app_window_payload
+from test_app_window import LIBRARY_TYPES, READY_STORAGE, _computer, _encode_job, _item, window_config
+from test_web_route_security import _route_endpoint
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Path:
+    path = tmp_path / "library.sqlite3"
+    run_migrations(path)
+    with open_db(path):
+        return path
+
+
+def test_stream_observes_a_second_connection_but_ignores_encode_progress(database: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    monkeypatch.setattr(app_summary, "HEARTBEAT_INTERVAL", 0)
+    builds: list[None] = []
+
+    def build() -> dict:
+        builds.append(None)
+        return {"valid_until": None}
+
+    async def check() -> None:
+        summary = AppSummaryRead(database, LibraryCalculations(), lambda: (), build)
+        changes = summary.changes()
+        try:
+            first = json.loads((await anext(changes)).removeprefix("data: "))
+            assert first["revisions"] == {"summary": first["revision"]}
+            assert (await anext(changes)).startswith(":")
+            subprocess.run(
+                [sys.executable, "-c", """
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as writer:
+    writer.execute(
+        "INSERT INTO encode_jobs (job_id, prefix, status, manifest_path, host_json, created_at, updated_at) "
+        "VALUES ('job', 'tv/Show/Season 1', 'running', '/manifest', '{}', 'start', 'start')"
+    )
+""", str(database)],
+                check=True,
+            )
+            next_event = json.loads((await anext(changes)).removeprefix("data: "))
+            assert next_event["instance"] == first["instance"]
+            assert next_event["revision"] > first["revision"]
+            response = await summary.response()
+            assert json.loads(response.body)["revision"] == next_event["revision"]
+            with open_db(database) as writer:
+                writer.execute(encode_jobs.update().values(progress_json='{"percent_complete":50}', updated_at="later"))
+            assert await summary.response() is response
+            assert len(builds) == 1
+            with open_db(database) as writer:
+                writer.execute(encode_jobs.update().values(progress_json='{"failure_analysis":{"kind":"size_conflict"}}'))
+            changed = await summary.response()
+            assert json.loads(changed.body)["revision"] > next_event["revision"]
+            assert len(builds) == 2
+            with open_db(database) as writer:
+                item = _item(writer, "tv/Show/Season 1/file.mkv")
+                writer.execute(library_item_evidence_state.insert().values(
+                    library_item_id=item, evidence_kind="picture", state="unknown", policy_hash="policy", updated_at="start",
+                ))
+            before_heartbeat = summary.observe()
+            with open_db(database) as writer:
+                writer.execute(library_item_evidence_state.update().values(heartbeat_at="later", updated_at="later"))
+            assert summary.observe() == before_heartbeat
+            summary.stop_streams()
+            with pytest.raises(StopAsyncIteration):
+                await anext(changes)
+        finally:
+            await changes.aclose()
+            await summary.finish()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("suffix", [".json", ".dismissed"])
+def test_original_receipts_invalidate_on_add_replace_and_remove(database: Path, tmp_path: Path, suffix: str) -> None:
+    directory = tmp_path / "receipts"
+    receipt = directory / f"source{suffix}"
+
+    async def check() -> None:
+        summary = AppSummaryRead(database, LibraryCalculations(), lambda: directory_inputs(directory, ".json", ".dismissed"),
+                                 lambda: {"valid_until": None})
+        try:
+            first = summary.observe()
+            directory.mkdir()
+            receipt.write_text("one")
+            added = summary.observe()
+            temporary = directory / "receipt.tmp"
+            temporary.write_text("two")
+            temporary.replace(receipt)
+            replaced = summary.observe()
+            receipt.unlink()
+            removed = summary.observe()
+            assert first < added < replaced < removed
+        finally:
+            await summary.finish()
+
+    asyncio.run(check())
+
+
+def test_time_boundary_expires_the_summary_without_a_commit(database: Path) -> None:
+    with open_db(database) as writer:
+        _item(writer, "tv/Show/Season 1/episode.mkv")
+    before = datetime(2026, 10, 24, 12, tzinfo=UTC)
+    deadline = before + timedelta(seconds=5)
+    now = before
+
+    def build() -> dict:
+        with open_readonly_db(database) as reader:
+            return app_window_payload(
+                reader, library_types=LIBRARY_TYPES, season_cards=[],
+                computers=[_computer("studio", schedule_open=now < deadline, schedule_closes_at=deadline.isoformat())],
+                controller_storage=READY_STORAGE, storage_admits_work=True, observed_at=now, summary=True,
+            )
+
+    async def check() -> None:
+        nonlocal now
+        summary = AppSummaryRead(database, LibraryCalculations(), lambda: (), build, now=lambda: now)
+        try:
+            before_reply = json.loads((await summary.response()).body)
+            assert before_reply["facts"]["valid_until"] == deadline.isoformat()
+            assert "history" not in before_reply["facts"]["space_saved"]
+            assert "approved_not_started" not in before_reply["facts"]["samples"]
+            assert before_reply["facts"]["computers"][0]["state"] == "ready"
+            now = deadline
+            after_reply = json.loads((await summary.response()).body)
+            assert after_reply["revision"] > before_reply["revision"]
+            assert after_reply["facts"]["computers"][0]["state"] == "outside_schedule"
+        finally:
+            await summary.finish()
+
+    asyncio.run(check())
+
+
+def test_host_full_refresh_async_completion_and_key_change_invalidate_summary(
+        database: Path, window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = window_config
+    status = HostStatus("studio", "Studio", "local", 0, ["encode_queue"], True, "Ready", [])
+    key = host_status._host_status_cache_key(config)
+    monkeypatch.setattr(host_status, "_HOST_STATUS_CACHE_KEY", key)
+    monkeypatch.setattr(host_status, "_HOST_STATUS_CACHE_VALUE", [])
+    monkeypatch.setattr(host_status, "_HOST_STATUS_CACHE_FETCHED_AT", 0)
+    monkeypatch.setattr(host_status, "_HOST_STATUS_CACHE_REVISION", 0)
+    monkeypatch.setattr(host_status, "_HOST_STATUS_CACHE_REFRESH_FUTURE", None)
+    monkeypatch.setattr(host_status, "_host_status_refresh_payload", lambda *_args, **_kwargs: (key, [status]))
+
+    async def check() -> None:
+        summary = AppSummaryRead(database, LibraryCalculations(), lambda: host_status.host_status_inputs(config), lambda: {})
+        try:
+            first = summary.observe()
+            host_status.refresh_host_status_cache(config)
+            synchronous = summary.observe()
+            future = Future()
+            future.set_result((key, [replace(status, available=False)]))
+            host_status._HOST_STATUS_CACHE_REFRESH_FUTURE = future
+            asynchronous = summary.observe()
+            older_refresh = Future()
+            older_refresh.set_result((key, [status]))
+            host_status._HOST_STATUS_CACHE_REFRESH_FUTURE = older_refresh
+            latest = replace(status, available=False, check_failure="new_name")
+            host_status.publish_host_status(config, latest)
+            assert host_status.cached_host_statuses(config) == [latest]
+            published = summary.observe()
+            config.paths.runtime_settings_path.parent.mkdir(parents=True, exist_ok=True)
+            config.paths.runtime_settings_path.write_text("{}")
+            invalidated = summary.observe()
+            assert first < synchronous < asynchronous < published < invalidated
+        finally:
+            await summary.finish()
+
+    asyncio.run(check())
+
+
+def test_app_summary_route_observes_external_writes(
+        window_config: MediaforceConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = window_config.paths.db_path
+    with open_db(path) as writer:
+        _encode_job(writer, "tv/Show/Season 1", status="running")
+    receipts = tmp_path / "confirmations"
+    monkeypatch.setattr(original_registration, "confirmation_directory", lambda: receipts)
+    app = create_app(window_config.paths.config_path)
+    read_summary = _route_endpoint(app, "/api/app/summary", "GET")
+
+    async def check() -> None:
+        first = await read_summary()
+        assert first.status_code == 200
+        before = json.loads(first.body)
+        assert json.loads((await read_summary()).body)["revision"] == before["revision"]
+        assert not before["facts"]["work"]["paused_by_owner"]
+        assert before["facts"]["work"]["running_seasons"][0]["show"] == "Show"
+        with open_db(path) as pause_writer:
+            set_background_work_paused(pause_writer, is_paused=True)
+        paused = json.loads((await read_summary()).body)
+        assert paused["revision"] > before["revision"]
+        assert paused["facts"]["work"]["paused_by_owner"]
+        receipts.mkdir()
+        (receipts / "request.dismissed").write_text("{}")
+        dismissed = json.loads((await read_summary()).body)
+        assert dismissed["revision"] > paused["revision"]
+        state = window_config.paths.web_state_dir
+        state.mkdir(exist_ok=True)
+        (state / "tv-show-season-1.json").write_text("{}")
+        calibrated = json.loads((await read_summary()).body)
+        assert calibrated["revision"] > dismissed["revision"]
+
+    async def run_in_request_context() -> None:
+        try:
+            await asyncio.create_task(check())
+        finally:
+            await app.state.summary_read.finish()
+
+    asyncio.run(run_in_request_context())

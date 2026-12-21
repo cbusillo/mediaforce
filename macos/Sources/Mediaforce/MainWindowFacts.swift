@@ -3,19 +3,30 @@ import Foundation
 struct MainWindowFacts: Decodable, Sendable {
     let observedAt: String
     var work: Work
-    let library: Library
+    private let windowLibrary: Library?
+    var library: Library { windowLibrary ?? .empty }
     let spaceSaved: SpaceSaved
     let recentlyFinishedSeasons: [FinishedSeason]
     private let recentlyFinished: [FinishedSeason]?
     var finishedLately: [FinishedSeason] { recentlyFinished ?? recentlyFinishedSeasons }
-    let biggestNotStarted: [NotStartedTitle]
+    private let windowBiggestNotStarted: [NotStartedTitle]?
+    var biggestNotStarted: [NotStartedTitle] { windowBiggestNotStarted ?? [] }
     let samples: Samples
     let computers: [Computer]
-    let events: [Event]
+    private let windowEvents: [Event]?
+    var events: [Event] { windowEvents ?? [] }
     let lastChange: Event?
     let originalBackups: OriginalBackups
     let keptOriginal: KeptOriginal
     var originalPreviews: [OriginalPreview]?
+
+    private enum CodingKeys: String, CodingKey {
+        case observedAt, work, spaceSaved, recentlyFinishedSeasons, recentlyFinished, samples
+        case computers, lastChange, originalBackups, keptOriginal, originalPreviews
+        case windowBiggestNotStarted = "biggestNotStarted"
+        case windowEvents = "events"
+        case windowLibrary = "library"
+    }
 
     mutating func settleSizeQuestion(_ file: ItemFacts.File, in details: inout ItemFacts, allowLarger: Bool) {
         guard details.settleSizeQuestion(file, allowLarger: allowLarger) else { return }
@@ -125,6 +136,12 @@ struct MainWindowFacts: Decodable, Sendable {
     }
 
     struct Library: Decodable, Sendable {
+        static let empty = Library(
+            tv: TV(showCount: 0, seasonCount: 0, episodeCount: 0, totalBytes: 0, originalBytes: 0),
+            movies: Movies(titleCount: 0, totalBytes: 0, originalBytes: 0),
+            other: Other(itemCount: 0, totalBytes: 0, originalBytes: 0)
+        )
+
         let tv: TV
         let movies: Movies
         let other: Other
@@ -195,7 +212,13 @@ struct MainWindowFacts: Decodable, Sendable {
 
     struct Samples: Decodable, Sendable {
         let waitingOnYou: [Sample]
-        let approvedNotStarted: [Sample]
+        private let windowApprovedNotStarted: [Sample]?
+        var approvedNotStarted: [Sample] { windowApprovedNotStarted ?? [] }
+
+        private enum CodingKeys: String, CodingKey {
+            case waitingOnYou
+            case windowApprovedNotStarted = "approvedNotStarted"
+        }
     }
 
     struct Sample: Decodable, Sendable, Identifiable {

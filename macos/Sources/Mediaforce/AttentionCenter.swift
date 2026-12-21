@@ -62,15 +62,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // A proof copy never asks for notifications or posts them; they belong to the live app.
         guard !BackgroundService.isProof else {
             Self.chooseCheckForUpdatesOnProofSignal()
-            model.startWatching()
+            Task { await model.watchSummary() }
             return
         }
         UNUserNotificationCenter.current().delegate = self
         let attention = AttentionCenter()
         attention.requestPermission()
-        model.onFacts = { attention.review($0) }
-        model.startWatching()
+        model.onSummary = { attention.review($0) }
+        Task { await model.watchSummary() }
         self.attention = attention
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard !Self.isRunningTests else { return }
+        model.reconcileLiveSummary()
     }
 
     nonisolated func userNotificationCenter(
@@ -80,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let value = response.notification.request.content.userInfo[Place.notificationKey] as? String
         await MainActor.run {
             NSApp.activate()
-            model.placeRequest = PlaceRequest(place: Attention.openingPlace(model.facts, fallback: value.flatMap(Place.init(notificationValue:)) ?? .library))
+            model.placeRequest = PlaceRequest(place: Attention.openingPlace(model.summary, fallback: value.flatMap(Place.init(notificationValue:)) ?? .library))
         }
     }
 

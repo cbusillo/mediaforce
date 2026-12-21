@@ -210,7 +210,7 @@ struct OriginalApprovalView: View {
     private func dismissRequest() async {
         do {
             try OriginalApprovalStore().dismiss(preview)
-            await model.refresh()
+            await model.refreshAfterAction()
             dismiss()
         } catch {
             problem = error.localizedDescription
@@ -223,7 +223,7 @@ struct OriginalApprovalView: View {
         do {
             try await OriginalApprovalStore().confirm(preview)
             try Task.checkCancellation()
-            await model.refresh()
+            await model.refreshAfterAction()
             dismiss()
         } catch {
             problem = error.localizedDescription

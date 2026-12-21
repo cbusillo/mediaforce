@@ -137,7 +137,7 @@ struct NeedsYouPage: View {
             } catch {
                 model.notice = .unanswered
             }
-            await model.refresh()
+            await model.refreshAfterAction()
             await model.refreshKinds()
             reads += 1
             working.remove(item)

@@ -93,8 +93,9 @@ def test_bundled_web_uses_external_credentials_for_the_custom_database(bundle_pa
         "mediaforce.ops.runtime_install.bundled_app_path", return_value=bundle_paths.project_root
     ), patch("mediaforce.ops.login_item.verify_bundled_startup"), patch.object(
         web_app, "DEFAULT_CONFIG_PATH", bundle_paths.home / "legacy/config/defaults.toml"
-    ), patch.object(web_app, "create_app", return_value=object()), patch.object(web_app.uvicorn, "run"):
+    ), patch.object(web_app, "create_app", return_value=object()), patch.object(web_app, "MediaforceServer") as server:
         web_app.main(arguments)
+        server.return_value.run.assert_called_once()
         assert os.environ["MEDIAFORCE_TEST_VALUE"] == ("explicit-source" if explicit else "beside-database")
 
 

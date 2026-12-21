@@ -93,6 +93,7 @@ final class RenderTests: XCTestCase {
         let rendered = try await RenderCommand.run(options, session: session)
         XCTAssertFalse(try XCTUnwrap(rendered["menu"]).isEmpty)
         XCTAssertTrue(CompressingRenderServer.requested.withLock { $0.contains("/api/app/posters/\(CompressingRenderServer.show)") })
+        XCTAssertFalse(CompressingRenderServer.requested.withLock { $0.contains("/api/app/main-window") })
     }
 
     func testBlockedFilesAndKeptOriginalsRenderOnNativePages() async throws {
@@ -185,6 +186,8 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
 
     func payload(_ path: String) -> String? {
         switch path {
+        case "/api/app/summary":
+            payload("/api/app/main-window").map { #"{"instance":"render","revision":1,"facts":\#($0)}"# }
         case "/api/app/main-window": Self.busierDay
         case "/api/app/kinds": """
             {"kinds": [{"kind": "cartoon", "one_time": true, "seasons": 1, "waiting_bytes": 1000,

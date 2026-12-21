@@ -1,7 +1,7 @@
 import json
 import os
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -260,13 +260,13 @@ def _problem_entry(member: Mapping[str, Any], reason: str, *, check_id: str | No
     return entry
 
 
-def list_original_previews(config: MediaforceConfig) -> list[dict[str, Any]]:
+def list_original_previews(config: MediaforceConfig, *, snapshot: DBClient | None = None) -> list[dict[str, Any]]:
     from mediaforce.library.evidence_queue import load_evidence_queue_state
 
     pending = []
     previews = _stored_previews(config)
     item_ids = [item["item_id"] for preview in previews for item in json.loads(preview["canonical_json"])["items"]]
-    with open_db(config.paths.db_path) as connection:
+    with (nullcontext(snapshot) if snapshot is not None else open_db(config.paths.db_path)) as connection:
         confirmations: dict[str, Any] = {}
         queue_state = load_evidence_queue_state(connection)
         evidence = load_source_evidence_bulk(connection, item_ids)

@@ -50,15 +50,11 @@ final class AttentionTests: XCTestCase {
         let json = """
         {"observed_at": "2026-10-24T12:00:00+00:00",
          "work": {"replacement_problems": \(replacementProblems),"state": "idle", "paused_by_owner": false, "stop_reasons": [], "running_count": 0, "waiting_count": 0, "kinds_needing_you": [\(kindsJSON.joined(separator: ","))]},
-         "library": {"tv": {"show_count": 0, "season_count": 0, "episode_count": 0, "total_bytes": 0, "original_bytes": 0},
-                     "movies": {"title_count": 0, "total_bytes": 0, "original_bytes": 0},
-                     "other": {"item_count": 0, "total_bytes": 0, "original_bytes": 0}},
          "space_saved": {"bytes": 0, "item_count": 0, "episode_count": 0, "season_count": \(finished.count)},
          "recently_finished_seasons": [\(finishedJSON.joined(separator: ","))],
-         "biggest_not_started": [],
-         "samples": {"waiting_on_you": [\(samplesJSON.joined(separator: ","))], "approved_not_started": []},
+         "samples": {"waiting_on_you": [\(samplesJSON.joined(separator: ","))]},
          "computers": [\(computersJSON.joined(separator: ","))],
-         "events": [], "last_change": null,
+         "last_change": null,
          "original_backups": {"count": \(backups), "bytes": \(backups * 1_000_000_000)},
          "kept_original": {"kept_item_count": 0, "kept": [\(keptJSON.joined(separator: ","))]}}
         """

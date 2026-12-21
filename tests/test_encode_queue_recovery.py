@@ -8871,7 +8871,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 clear=True,
         ), patch("mediaforce.web.app.load_config", return_value=config), patch(
                 "mediaforce.web.app.create_app", return_value=object()
-        ) as create_app_mock, patch("mediaforce.web.app.uvicorn.run") as uvicorn_run_mock:
+        ) as create_app_mock, patch("mediaforce.web.app.MediaforceServer") as server:
             web_app.main(["--host", "127.0.0.9", "--port", str(requested_port), "--no-reload"])
 
         create_app_mock.assert_called_once_with(
@@ -8879,10 +8879,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             runtime_host="127.0.0.9",
             runtime_port=requested_port,
         )
-        uvicorn_run_mock.assert_called_once()
-        self.assertEqual(uvicorn_run_mock.call_args.kwargs["host"], "127.0.0.9")
-        self.assertEqual(uvicorn_run_mock.call_args.kwargs["port"], requested_port)
-        self.assertNotIn("reload", uvicorn_run_mock.call_args.kwargs)
+        server.assert_called_once()
+        server.return_value.run.assert_called_once()
+        self.assertEqual(server.call_args.args[0].host, "127.0.0.9")
+        self.assertEqual(server.call_args.args[0].port, requested_port)
+        self.assertFalse(server.call_args.args[0].reload)
 
     def test_main_uses_cli_config_path_for_reload_app(self) -> None:
         config = self.config
@@ -8907,11 +8908,12 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 "mediaforce.web.app.load_config", return_value=config
         ), patch(
                 "mediaforce.web.app.create_app", return_value=object()
-        ), patch("mediaforce.web.app.uvicorn.run") as uvicorn_run_mock:
+        ), patch("mediaforce.web.app.MediaforceServer") as server:
             web_app.main([])
 
-        uvicorn_run_mock.assert_called_once()
-        self.assertEqual(uvicorn_run_mock.call_args.kwargs["port"], 8777)
+        server.assert_called_once()
+        server.return_value.run.assert_called_once()
+        self.assertEqual(server.call_args.args[0].port, 8777)
 
     def test_runtime_lock_rejects_second_backend_instance(self) -> None:
         lock_path = runtime_lock_module.mediaforce_runtime_lock_path(self.config)
