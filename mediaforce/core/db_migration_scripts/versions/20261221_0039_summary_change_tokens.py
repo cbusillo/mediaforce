@@ -65,7 +65,7 @@ def upgrade() -> None:
             when = ""
             if change == "update" and (decision := CHANGED_FIELDS.get(key)):
                 when = f" WHEN {_decision_changed(*decision)}"
-            op.execute(f"CREATE TRIGGER {key}_change_token_{change} AFTER {change} ON {table}{when} BEGIN {write}; END")
+            op.execute(f"CREATE TRIGGER IF NOT EXISTS {key}_change_token_{change} AFTER {change} ON {table}{when} BEGIN {write}; END")
         op.execute(write)
 
 

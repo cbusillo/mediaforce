@@ -6653,21 +6653,8 @@ class DatabaseRuntimeTests(unittest.TestCase):
     def test_open_db_adds_calibration_progress_columns_to_previous_revision(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "library.sqlite3"
-            with open_db(db_path):
-                pass
-            reset_engine_cache()
-
-            raw_connection = sqlite3.connect(db_path)
-            try:
-                raw_connection.execute("ALTER TABLE calibration_jobs DROP COLUMN heartbeat_at")
-                raw_connection.execute("ALTER TABLE calibration_jobs DROP COLUMN progress_json")
-                raw_connection.execute(
-                    "UPDATE alembic_version SET version_num = ?",
-                    ("20260719_0014",),
-                )
-                raw_connection.commit()
-            finally:
-                raw_connection.close()
+            with _alembic_script_location() as script_location:
+                command.upgrade(_alembic_config(db_path, script_location), "20260719_0014")
 
             with open_db(db_path) as connection:
                 version = connection.execute(select(alembic_version.c.version_num)).scalar_one()
