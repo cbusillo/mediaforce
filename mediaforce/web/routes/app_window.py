@@ -47,24 +47,31 @@ class MainWindowRead:
             response = JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
         return monotonic(), response
 
-    async def response(self) -> JSONResponse:
-        generation = self._generation
-        task = self._pending
-        if task is not None and task.done():
-            completed_at, _ = task.result()
-            expired = not self._keep_current and monotonic() - completed_at > COMPLETED_WINDOW_RETENTION_SECONDS
-            if self._started_generation != generation or expired:
-                task = None
-        if task is None:
-            self._started_generation = generation
-            self._pending = task = asyncio.create_task(run_in_threadpool(self._read, generation))
-        if self._started_generation == generation:
-            done, _ = await asyncio.wait((task,), timeout=MAIN_WINDOW_WAIT_SECONDS)
-            if done and self._generation == generation:
-                response = task.result()[1]
-                if self._pending is task and (not self._keep_current or response.status_code != 200):
-                    self._pending = None
-                return response
+    async def response(self, *, minimum_revision: int | None = None) -> JSONResponse:
+        wait_until = monotonic() + MAIN_WINDOW_WAIT_SECONDS
+        for _ in range(2):
+            generation = self._generation
+            task = self._pending
+            if task is not None and task.done():
+                completed_at, _ = task.result()
+                expired = not self._keep_current and monotonic() - completed_at > COMPLETED_WINDOW_RETENTION_SECONDS
+                if self._started_generation != generation or expired:
+                    task = None
+            if task is None:
+                self._started_generation = generation
+                self._pending = task = asyncio.create_task(run_in_threadpool(self._read, generation))
+            started_generation = self._started_generation
+            if not self._keep_current and started_generation != generation:
+                break
+            done, _ = await asyncio.wait((task,), timeout=max(0, wait_until - monotonic()))
+            if not done or (not self._keep_current and self._generation != generation):
+                break
+            if minimum_revision is not None and started_generation < minimum_revision:
+                continue
+            response = task.result()[1]
+            if self._pending is task and (not self._keep_current or response.status_code != 200):
+                self._pending = None
+            return response
         return JSONResponse({"detail": "Mediaforce is still reading your library."}, status_code=503)
 
 
@@ -81,8 +88,6 @@ def register_app_window_routes(
         compress_season_action: Callable[[str], dict[str, Any]],
         item_payload: Callable[[str], dict[str, Any] | None] | None = None,
         player_source: Callable[[int, str], Path | None] | None = None,
-        activity_payload: Callable[[], dict[str, Any]] | None = None,
-        computers_payload: Callable[[], dict[str, Any]] | None = None,
         kinds_payload: Callable[[], dict[str, Any]] | None = None,
         approve_kind_action: Callable[[str, str], dict[str, Any]] | None = None,
         stop_kind_action: Callable[[str], dict[str, Any]] | None = None,
@@ -96,20 +101,6 @@ def register_app_window_routes(
     @app.get("/api/app/main-window")
     async def api_app_main_window() -> JSONResponse:
         return await window.response()
-
-    if computers_payload is not None:
-        read_computers = computers_payload
-
-        @app.get("/api/app/computers")
-        def api_app_computers() -> JSONResponse:
-            return JSONResponse(read_computers())
-
-    if activity_payload is not None:
-        read_activity = activity_payload
-
-        @app.get("/api/app/activity")
-        def api_app_activity() -> JSONResponse:
-            return JSONResponse(read_activity())
 
     @app.get("/api/app/tv-shows")
     def api_app_tv_shows() -> JSONResponse:

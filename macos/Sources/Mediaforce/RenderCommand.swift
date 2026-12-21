@@ -99,8 +99,8 @@ enum RenderCommand {
         await model.refreshSummary()
         try await loads.wait(for: ["/api/app/summary"])
         guard model.summary != nil else { throw RenderFailure("App summary did not load") }
-        let summaryPages = ["needs-you", "menu", "originals"]
-        if options.pages.isEmpty || options.pages.contains(where: { !summaryPages.contains($0) }) {
+        let summaryPages = ["needs-you", "menu", "originals", "computers", "computer", "activity"]
+        if options.pages.isEmpty || options.pages.contains(where: { !summaryPages.contains($0.components(separatedBy: ":")[0]) }) {
             await model.refresh()
             try await loads.wait(for: ["/api/app/main-window"])
             guard model.facts != nil else { throw RenderFailure("Main window did not load") }
@@ -211,15 +211,15 @@ enum RenderCommand {
         case "movies": place = .mediaKind(.movies); paths = ["/api/app/movies"]
         case "other": place = .mediaKind(.other); paths = ["/api/app/other"]
         case "needs-you": place = .needsYou; paths = []
-        case "activity": place = .activity; paths = ["/api/app/activity"]
-        case "computers": place = .computer(nil); paths = ["/api/app/computers"]
-        case "space-saved": place = .spaceSaved; paths = libraryPaths.union(["/api/completed", "/api/archive-cleanup", "/api/app/computers"])
+        case "activity": place = .activity; paths = ["/api/app/facts/forecast", "/api/app/facts/running"]
+        case "computers": place = .computer(nil); paths = ["/api/app/facts/computers", "/api/app/facts/running"]
+        case "space-saved": place = .spaceSaved; paths = libraryPaths.union(["/api/completed", "/api/archive-cleanup", "/api/app/facts/computers"])
         default:
             guard !value.isEmpty else { throw RenderFailure("Unknown page: \(page)") }
             switch name {
             case "item": place = .item(value); paths = ["/api/app/items/\(value)"]
             case "sample": place = .sample(value); paths = ["/api/app/samples/\(value)"]
-            case "computer": place = .computer(value); paths = ["/api/app/computers"]
+            case "computer": place = .computer(value); paths = ["/api/app/facts/computers", "/api/app/facts/running"]
             case "kind":
                 guard let kinds = model.kinds else { throw RenderFailure("Kinds did not load") }
                 guard kinds.kinds.contains(where: { $0.kind == value }) else {
@@ -229,7 +229,7 @@ enum RenderCommand {
             default: throw RenderFailure("Unknown page: \(page)")
             }
         }
-        guard let facts = place == .needsYou ? model.summary : model.facts else { throw RenderFailure("Page facts did not load") }
+        guard let facts = place == .needsYou || place.usesLiveWorkFacts ? model.summary : model.facts else { throw RenderFailure("Page facts did not load") }
         let view = MainPage(place: place, facts: facts, model: model, open: { _ in })
             .toolbar { ToolbarItem(placement: .navigation) { PauseButton(facts: facts, model: model) } }
             .frame(minWidth: RenderOptions.narrowestPage, minHeight: 700)

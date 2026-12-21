@@ -1935,3 +1935,17 @@ extension Words {
         return "Confirm \(count(list.items.count, "file")) \(list.items.count == 1 ? "was" : "were") acquired independently."
     }
 }
+
+extension Words {
+    static func forecastWait(_ file: ActivityFacts.File) -> String {
+        if let detail = file.waitingDetail { return detail }
+        switch file.waitingCode {
+        case "paused": return "Paused. Starts after you resume work"
+        case "storage": return "Waiting for shared storage"
+        case "work_window": return "Waiting for a computer with an open work window"
+        case "retry_check": return "Waiting for its retry check"
+        case "unknown_start": return "Start time and computer are not known yet"
+        default: return "Start time is not known yet"
+        }
+    }
+}

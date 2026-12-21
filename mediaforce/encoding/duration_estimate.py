@@ -52,7 +52,9 @@ class EncodeDurationEstimate:
         return self.total_seconds <= (deadline - now).total_seconds()
 
 
-def load_encode_duration_samples(connection: DBClient) -> tuple[EncodeDurationSample, ...]:
+def load_encode_duration_samples(connection: DBClient, *, fresh: bool = False) -> tuple[EncodeDurationSample, ...]:
+    if fresh:
+        return _query_encode_duration_samples(connection)
     cache_key = str(connection.engine.url.database or id(connection.engine))
     current_time = time.monotonic()
     with _DURATION_SAMPLE_CACHE_LOCK:

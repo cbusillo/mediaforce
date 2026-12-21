@@ -3,9 +3,9 @@ from __future__ import annotations
 import functools
 import re
 import subprocess
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -13,9 +13,11 @@ from sqlalchemy import select
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
-from mediaforce.core.db_tables import library_items, staged_artifacts
+from mediaforce.core.db_tables import encode_jobs, library_items, staged_artifacts
 from mediaforce.core.type_defs import float_value, object_dict
-from mediaforce.encoding.duration_estimate import estimate_encode_duration, host_identity_tokens, load_encode_duration_samples, running_encode_finish
+from mediaforce.encoding.duration_estimate import EncodeDurationSample, estimate_encode_duration, host_identity_tokens, load_encode_duration_samples, running_encode_finish
+from mediaforce.library.calculation_reuse import reuse_library_calculation
+from mediaforce.library.scanner import VIDEO_EXTENSIONS
 from mediaforce.ops.runtime_install import read_update_intent
 from mediaforce.hosts.config import host_targets_current_machine
 from mediaforce.web.runtime.app_window import season_identity
@@ -44,19 +46,27 @@ class _Finished:
     rel_path: str
 
 
-def computers_payload(
-        connection: DBClient, config: MediaforceConfig, computers: Iterable[Mapping[str, Any]], *, observed_at: datetime,
+def work_duration_samples(connection: DBClient) -> tuple[EncodeDurationSample, ...]:
+    return reuse_library_calculation(
+        connection, "app_work_duration_samples", [staged_artifacts, library_items, select(encode_jobs.c.job_id, encode_jobs.c.started_at)],
+        (), lambda: load_encode_duration_samples(connection, fresh=True),
+    )
+
+
+def computer_facts(
+        connection: DBClient, config: MediaforceConfig, computers: list[dict[str, Any]], *, observed_at: datetime,
 ) -> dict[str, Any]:
     finished = _finished_files(connection)
-    samples = load_encode_duration_samples(connection)
-    deps = schedule_policy_deps()
-    profiles = encode_queue_schedule_profiles(config, deps)
+    samples = work_duration_samples(connection)
     rows = []
+    midnight, _ = _this_week(observed_at)
+    deadlines = [datetime.combine(midnight.date() + timedelta(days=1), time.min).astimezone()]
+    deadlines.extend(file.finished_at + WEEK for file in finished if file.finished_at + WEEK > observed_at)
     for computer in computers:
-        tokens = host_identity_tokens(dict(computer))
+        tokens = host_identity_tokens(computer)
         own = [file for file in finished if _made_by(file, tokens)]
-        policy = schedule_profile_policy_for_host(config, dict(computer), deps, profiles=profiles)
         estimate = estimate_encode_duration(TYPICAL_EPISODE, dict(computer), samples)
+        deadlines.extend(host_deadlines(computer, observed_at))
         rows.append({
             "key": computer["key"],
             "name": computer.get("label"),
@@ -70,20 +80,19 @@ def computers_payload(
             "connection_advice": next(iter(computer.get("issues") or []), None)
             if not computer.get("available") and computer.get("check_failure") in {"unreachable", "not_found"} else None,
             "window": {
-                "name": str(policy.get("label") or ""),
+                "name": computer["schedule_name"],
                 "open": bool(computer.get("schedule_open")),
                 "closes_at": computer.get("schedule_closes_at"),
                 "opens_at": computer.get("schedule_next_opens_at"),
-                "week": _open_windows(computer, policy, *_this_week(observed_at)),
+                "week": computer["work_windows"],
             },
-            "running": [_running(job, observed_at) for job in computer.get("running_jobs") or []],
             "done": _done(own, observed_at),
             "hour_takes_seconds": estimate.total_seconds if estimate.host_sample_size else None,
             "recent": [_recent(file) for file in own[:RECENT_FILE_LIMIT]],
             **{field: computer.get(field) for field in FIX_FIELDS},
         })
     intent = read_update_intent(config.paths.db_path.parent)
-    return {"observed_at": observed_at.isoformat(timespec="seconds"), "computers": rows,
+    return {"valid_until": min(deadlines).isoformat(), "observed_at": observed_at.isoformat(), "computers": rows,
             "update_wait": {"originals": intent.get("original_encodes", []), "other_work": intent.get("waiting", [])}
             if intent and intent.get("phase") == "draining" else None}
 
@@ -121,11 +130,10 @@ def _made_by(file: _Finished, tokens: set[str]) -> bool:
 
 
 def _done(files: list[_Finished], observed_at: datetime) -> dict[str, Any]:
-    local_now = observed_at.astimezone()
-    midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight, _ = _this_week(observed_at)
     return {
         "today": _tally(file for file in files if file.finished_at >= midnight),
-        "week": _tally(file for file in files if file.finished_at >= local_now - WEEK),
+        "week": _tally(file for file in files if file.finished_at > observed_at - WEEK),
         "all": _tally(files),
         "since": files[-1].finished_at.isoformat() if files else None,
     }
@@ -141,16 +149,20 @@ def _recent(file: _Finished) -> dict[str, Any]:
             "replaced": file.replaced}
 
 
-def _running(job: Mapping[str, Any], observed_at: datetime) -> dict[str, Any]:
+def running_file(job: Mapping[str, Any], observed_at: datetime | None, file_name: Callable[[str], str]) -> dict[str, Any]:
     progress = object_dict(job.get("progress"))
     rel_path = str(progress.get("current_item_rel_path") or progress.get("rel_path") or "")
-    identity = _file_identity(rel_path) if rel_path else {**season_identity(str(job["prefix"])), "episode": None}
+    prefix = str(job["prefix"])
+    season = season_identity(prefix)
+    identity = _file_identity(rel_path) if rel_path else {**season, "episode": None}
+    title = file_name(rel_path) if rel_path else season_title(prefix, file_name)
     percent = progress.get("percent_complete")
     stage = STARTING_STATES.get(str(progress.get("progress_state") or "").lower(), "compressing")
-    finish = running_encode_finish(progress, observed_at)
+    finish = running_encode_finish(progress, observed_at or datetime.min.replace(tzinfo=UTC))
     return {
-        "id": job["job_id"], "run": job.get("started_at"), **identity, "stage": stage,
-        "progress": min(1.0, max(0.0, float_value(percent) / 100)) if percent is not None and stage == "compressing" else None,
+        "id": job["job_id"], "run": job.get("started_at"), **identity, "stage": stage, "title": title,
+        "starts_at": job.get("started_at"),
+        "progress": min(1.0, max(0.0, float_value(percent) / 100)) if percent is not None else None,
         "finishes_at": finish.isoformat() if finish else None,
         "file_count": int(job.get("item_count") or 1),
     }
@@ -163,25 +175,75 @@ def _file_identity(rel_path: str) -> dict[str, Any]:
 
 
 def _this_week(observed_at: datetime) -> tuple[datetime, datetime]:
-    start = observed_at.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-    return start, start + WEEK
+    today = observed_at.astimezone().date()
+    return datetime.combine(today, time.min).astimezone(), datetime.combine(today + WEEK, time.min).astimezone()
 
 
-def _open_windows(computer: Mapping[str, Any], policy: dict[str, Any], start: datetime, end: datetime) -> list[dict[str, str]]:
+@dataclass(frozen=True)
+class WorkHosts:
+    rows: list[dict[str, Any]]
+    observed_at: datetime
+    valid_until: datetime
+
+    def current_at(self, now: datetime) -> bool:
+        return self.observed_at <= now < self.valid_until
+
+
+def work_windows(config: MediaforceConfig, computers: list[dict[str, Any]], observed_at: datetime) -> WorkHosts:
+    deps = schedule_policy_deps()
+    profiles = encode_queue_schedule_profiles(config, deps)
+    start, end = _this_week(observed_at)
+    deadlines = [datetime.combine(start.date() + timedelta(days=1), time.min).astimezone()]
+    rows = []
+    for computer in computers:
+        policy = schedule_profile_policy_for_host(config, computer, deps, profiles=profiles)
+        deadlines.extend(host_deadlines(computer, observed_at))
+        rows.append({
+            **computer,
+            "schedule_name": str(policy.get("label") or ""),
+            "finish_current_file": policy.get("finish_current_file") is True,
+            "work_windows": open_windows(computer, policy, start, end),
+        })
+    return WorkHosts(rows, observed_at, min(deadlines))
+
+
+def open_windows(
+        computer: dict[str, Any], policy: dict[str, Any], start: datetime, end: datetime,
+) -> list[dict[str, str | None]]:
     deps = schedule_policy_deps()
     windows = []
     cursor = start
     while cursor < end:
-        transition = evaluate_encode_schedule_transition(policy, deps, now=cursor, host_payload=dict(computer))
+        transition = evaluate_encode_schedule_transition(policy, deps, now=cursor, host_payload=computer)
         if transition.is_open:
             close = min(transition.current_closes_at or end, end)
-            windows.append({"starts_at": cursor.isoformat(), "ends_at": close.isoformat()})
+            windows.append({
+                "starts_at": cursor.isoformat(), "ends_at": close.isoformat(),
+                "closes_at": transition.current_closes_at.isoformat() if transition.current_closes_at else None,
+            })
             cursor = close
         elif transition.next_opens_at is not None:
             cursor = transition.next_opens_at
         else:
             break
     return windows
+
+
+def host_deadlines(computer: dict[str, Any], now: datetime) -> list[datetime]:
+    deadlines: list[datetime] = []
+    for key in ("schedule_closes_at", "schedule_next_opens_at", "cooldown_until"):
+        deadline = _timestamp(computer.get(key))
+        if deadline is not None and deadline > now:
+            deadlines.append(deadline)
+    return deadlines
+
+
+
+def season_title(prefix: str, file_name: Callable[[str], str]) -> str:
+    if PurePosixPath(prefix).suffix.lower() in VIDEO_EXTENSIONS:
+        return file_name(prefix)
+    identity = season_identity(prefix)
+    return f"{identity['show']}, Season {identity['season']}" if identity["season"] is not None else identity["show"]
 
 
 def _last_answered_at(computer: Mapping[str, Any]) -> str | None:

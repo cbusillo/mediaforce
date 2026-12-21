@@ -6,9 +6,9 @@ import XCTest
 final class StopFileTests: XCTestCase {
     nonisolated(unsafe) static var requests: [URLRequest] = []
 
-    nonisolated private static let stillRunning = ActivityTests.payload
-    nonisolated private static let waitingAgain = ActivityTests.payload
-        .replacingOccurrences(of: #""id":"job-4""#, with: #""id":"job-5""#)
+    nonisolated private static let stillRunning = ActivityTests.running
+    nonisolated private static let waitingAgain = ActivityTests.running
+        .replacingOccurrences(of: #""run":"2026-10-31T14:00:00+00:00""#, with: #""run":"2026-10-31T14:05:00+00:00""#)
 
     private func model(_ respond: @escaping @Sendable (URLRequest) -> (Int, String)) -> MainWindowModel {
         Self.requests = []
@@ -21,7 +21,6 @@ final class StopFileTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubServer.self]
         let model = MainWindowModel(client: MediaforceClient(baseURL: ServerConnection.localServer, session: URLSession(configuration: configuration)))
-        model.stopCheckInterval = .zero
         return model
     }
 
@@ -47,14 +46,16 @@ final class StopFileTests: XCTestCase {
     }
 
     private var stopRequests: [URLRequest] { Self.requests.filter { $0.httpMethod == "POST" } }
-    private var activityReads: Int { Self.requests.filter { $0.url?.path == "/api/app/activity" }.count }
+    private var runningReads: Int { Self.requests.filter { $0.url?.path == "/api/app/facts/running" }.count }
 
-    func testStopNamesTheOneRunAndStaysStoppingUntilActivityNoLongerShowsItRunning() async throws {
+    func testStopNamesTheOneRunAndStaysStoppingUntilTheStreamReportsItStopped() async throws {
         let model = model { request in
             switch request.url?.path {
             case "/api/encode-queue/running/job-4/stop": (200, #"{"ok": true}"#)
-            case "/api/app/activity": StopFileTests.requests.filter { $0.url?.path == "/api/app/activity" }.count < 2
-                ? (200, StopFileTests.stillRunning) : (200, StopFileTests.waitingAgain)
+            case "/api/app/facts/running":
+                StopFileTests.requests.filter { $0.url?.path == "/api/app/facts/running" }.count < 2
+                    ? (200, #"{"instance":"fixture","revision":1,"facts":\#(StopFileTests.stillRunning)}"#)
+                    : (200, #"{"instance":"fixture","revision":2,"facts":\#(StopFileTests.waitingAgain)}"#)
             default: (200, MainWindowTests.facts)
             }
         }
@@ -64,10 +65,49 @@ final class StopFileTests: XCTestCase {
         XCTAssertEqual(stopRequests.map(\.url?.path), ["/api/encode-queue/running/job-4/stop"])
         let body = try XCTUnwrap(stopRequests.first.flatMap(StopFileTests.body))
         XCTAssertEqual(body["run"], "2026-10-31T14:00:00+00:00")
-        XCTAssertEqual(activityReads, 2)
+        XCTAssertEqual(runningReads, 1)
+        XCTAssertEqual(model.stopping, ["job-4"])
+        model.receiveChanges(AppChange(instance: "fixture", topic: "running", revision: 2, revisions: nil))
+        for _ in 0..<100 where model.stopping.contains("job-4") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(runningReads, 2)
         XCTAssertEqual(model.stopping, [])
         XCTAssertNil(model.notice)
-        XCTAssertEqual(model.activity.facts?.computers.first?.running.map(\.id), ["job-5"])
+        XCTAssertEqual(model.running.facts?.on("mini").first?.run, "2026-10-31T14:05:00+00:00")
+    }
+
+    func testComputerReadersShareOneReadAndIgnoreAnUnopenedForecast() async throws {
+        let model = model { request in
+            guard request.url?.path == "/api/app/facts/computers" else { return (500, "") }
+            let revision = StopFileTests.requests.count
+            return (200, #"{"instance":"fixture","revision":\#(revision),"facts":\#(ComputerFixTests.payload)}"#)
+        }
+        let list = Task { await model.follow(model.computers) }
+        let totals = Task { await model.follow(model.computers) }
+        defer {
+            list.cancel()
+            totals.cancel()
+        }
+        for _ in 0..<100 where model.computers.facts == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(model.computers.facts)
+        XCTAssertEqual(Self.requests.map(\.url?.path), ["/api/app/facts/computers"])
+
+        model.receiveChanges(AppChange(instance: "fixture", topic: "forecast", revision: 2, revisions: nil))
+        let previous = model.computers.lastHeard
+        model.receiveChanges(AppChange(instance: "fixture", topic: "computers", revision: 2, revisions: nil))
+        for _ in 0..<100 where model.computers.lastHeard == previous { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotEqual(model.computers.lastHeard, previous)
+        XCTAssertEqual(Self.requests.map(\.url?.path), Array(repeating: "/api/app/facts/computers", count: 2))
+
+        list.cancel()
+        totals.cancel()
+        await list.value
+        await totals.value
+        model.receiveChanges(AppChange(instance: "fixture", topic: "computers", revision: 3, revisions: nil))
+        model.receiveChanges(AppChange(instance: "next-engine", topic: "computers", revision: 1, revisions: ["computers": 1]))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(Self.requests.count, 2)
     }
 
     func testEachRefusalSaysWhyNothingWasStopped() async {
@@ -82,7 +122,7 @@ final class StopFileTests: XCTestCase {
 
             XCTAssertEqual(model.notice?.message, message, code)
             XCTAssertEqual(model.stopping, [])
-            XCTAssertEqual(activityReads, 0)
+            XCTAssertEqual(runningReads, 0)
         }
     }
 

@@ -22,7 +22,7 @@ from mediaforce.hosts.transport import REQUEST_FULL_WAKE_SHELL_LINE
 from mediaforce import remote
 from mediaforce.remote import HostReadinessError, HostStatus
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime.app_computers import computers_payload
+from test_app_computers import computer_facts
 from mediaforce.web.runtime import host_recovery as recovery, host_runtime, host_status, recovery_alerts as alerts
 
 NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
@@ -1170,7 +1170,7 @@ def test_computers_remembers_which_local_address_answered(
     message, issues = status_helpers.computer_check_failure_copy(kind, missing.label)
     assert card["probe_message"] == message
     with open_db(config.paths.db_path) as connection:
-        machine, = computers_payload(connection, config, [card], observed_at=NOW)["computers"]
+        machine, = computer_facts(connection, config, [card], observed_at=NOW)["computers"]
     assert machine["connection_advice"] == issues[0]
     assert card["recovery"]["reason"] == card["probe_message"]
 

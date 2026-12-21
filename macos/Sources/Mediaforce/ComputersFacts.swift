@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the server knows about each computer for the Computers pages, from `/api/app/computers`: what it is, when it
+/// What the server knows about each computer for the Computers pages, from the shared model: what it is, when it
 /// last answered, what it is doing, when it works, what it has done, and the fixes it offers.
 struct ComputersFacts: Decodable, Sendable {
     struct UpdateWait: Decodable, Sendable {
@@ -8,8 +8,8 @@ struct ComputersFacts: Decodable, Sendable {
         let otherWork: [String]
     }
 
+    let observedAt: String?
     let updateWait: UpdateWait?
-    let observedAt: String
     let computers: [Machine]
 
     struct Machine: Decodable, Sendable, Identifiable {
@@ -23,7 +23,6 @@ struct ComputersFacts: Decodable, Sendable {
         let libraryKinds: [String]
         let storage: String
         let window: Window
-        let running: [File]
         let done: Done
         let hourTakesSeconds: Int?
         let recent: [File]
@@ -32,7 +31,7 @@ struct ComputersFacts: Decodable, Sendable {
         var id: String { key }
 
         private enum CodingKeys: String, CodingKey {
-            case key, name, model, thisMac, platform, lastAnsweredAt, abilities, libraryKinds, storage, window, running, done,
+            case key, name, model, thisMac, platform, lastAnsweredAt, abilities, libraryKinds, storage, window, done,
                  hourTakesSeconds, recent
         }
 
@@ -48,7 +47,6 @@ struct ComputersFacts: Decodable, Sendable {
             libraryKinds = try container.decode([String].self, forKey: .libraryKinds)
             storage = try container.decode(String.self, forKey: .storage)
             window = try container.decode(Window.self, forKey: .window)
-            running = try container.decode([File].self, forKey: .running)
             done = try container.decode(Done.self, forKey: .done)
             hourTakesSeconds = try container.decodeIfPresent(Int.self, forKey: .hourTakesSeconds)
             recent = try container.decode([File].self, forKey: .recent)
@@ -97,30 +95,36 @@ struct ComputersFacts: Decodable, Sendable {
         let show: String
         let season: Int?
         let episode: Int?
-        var stage: String?
-        var progress: Double?
-        var finishesAt: String?
-        var fileCount: Int?
-        var finishedAt: String?
-        var bytesSaved: Int64?
-        var replaced: Bool?
-        /// The running file's job, which its Stop names; finished files have none.
-        var job: String?
-        var run: String?
-        var id: String { "\(prefix)/\(episode ?? 0)/\(finishedAt ?? "")" }
+        let stage: String?
+        let progress: Double?
+        let finishesAt: String?
+        let fileCount: Int?
+        let finishedAt: String?
+        let bytesSaved: Int64?
+        let replaced: Bool?
+        let job: String?
+        let run: String?
+        let title: String?
+        let startsAt: String?
+        let computerKey: String?
+        let computerName: String?
+        let waitingCode: String?
+        let waitingDetail: String?
+        var id: String { job ?? "\(prefix)/\(episode ?? 0)/\(finishedAt ?? "")" }
+        var progressWhileCompressing: Double? { stage == "compressing" ? progress : nil }
+        var displayTitle: String { title ?? Words.fileTitle(self) }
 
         private enum CodingKeys: String, CodingKey {
             case prefix, showPrefix, show, season, episode, stage, progress, finishesAt, fileCount, finishedAt, bytesSaved, replaced, run
+            case title, startsAt, computerKey, computerName, waitingCode, waitingDetail
             case job = "id"
         }
         var mediaKind: MediaKind { MediaKind(rawValue: String(prefix.split(separator: "/").first ?? "")) ?? .other }
     }
 }
 
-extension MediaforceClient {
-    func computers() async throws -> ComputersFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/computers"))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(ComputersFacts.self, from: request)
-    }
+struct RunningFacts: Decodable, Sendable {
+    let files: [String: [ComputersFacts.File]]
+
+    func on(_ computer: String) -> [ComputersFacts.File] { files[computer] ?? [] }
 }
