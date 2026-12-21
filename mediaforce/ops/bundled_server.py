@@ -68,6 +68,7 @@ def main() -> int:
         paths = LoginItemPaths(bundle, Path.home())
         if os.environ.get("XPC_SERVICE_NAME") == paths.label:
             with _rotate_stream(sys.stdout, paths.stdout_log), _rotate_stream(sys.stderr, paths.stderr_log):
+                # noinspection PyBroadException
                 try:
                     return _run_command(service_command)
                 except SystemExit as exc:
