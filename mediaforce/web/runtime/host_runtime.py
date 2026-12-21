@@ -386,7 +386,10 @@ def host_lifecycle_start_timeout_seconds(host: dict[str, Any] | None) -> int:
 
 
 def fresh_host_status_for_key(config: MediaforceConfig, host_key: str) -> HostStatus | None:
-    statuses = collect_host_statuses(config)
+    statuses = collect_host_statuses(config, [
+        host for host in config.remote_hosts
+        if isinstance(host, dict) and host_key in {str(host.get("host") or ""), str(host.get("label") or "")}
+    ])
     for status in statuses:
         publish_host_status(config, status)
     return next((status for status in statuses if host_key in {status.key, status.label}), None)

@@ -620,8 +620,8 @@ def test_two_computer_outage_keeps_work_on_the_other_and_readmits_after_a_fresh_
         controller, "probe_controller_mount", return_value=ready,
     ):
         controller.process_controller_storage_recovery_once(config)
-    with patch_attr(host_status, "collect_host_statuses", side_effect=lambda cfg: [
-        probe(cfg, host) for host in cfg.remote_hosts
+    with patch_attr(host_status, "collect_host_statuses", side_effect=lambda cfg, hosts=None: [
+        probe(cfg, host) for host in (cfg.remote_hosts if hosts is None else hosts)
     ]):
         host_status.refresh_host_status_cache(config)
 
@@ -979,7 +979,7 @@ def test_a_computer_started_by_its_start_command_must_also_be_fully_awake(
     off = status()
     off.missing_mounts = []
     checks = iter([[off]])
-    with patch_attr(host_runtime, "collect_host_statuses", side_effect=lambda _config: next(checks, [_dark_woken()])), \
+    with patch_attr(host_runtime, "collect_host_statuses", side_effect=lambda _config, _hosts=None: next(checks, [_dark_woken()])), \
             patch_attr(host_runtime, "run_host_lifecycle_command",
                        return_value=subprocess.CompletedProcess(["wake-worker"], 0, "", "")) as start, \
             patch_attr(host_runtime, "run_remote_command") as wake_request, \
@@ -1207,3 +1207,34 @@ def test_long_outage_keeps_backing_off_past_the_early_retry_cadence(config: Medi
         clock.now.return_value = NOW
         recovery.process_host_recovery_once(config)
         assert delay_after(1000) > delay_after(5)
+
+
+def test_background_status_refresh_probes_nothing_while_paused_but_a_request_still_checks(
+        config: MediaforceConfig, empty_host_status_cache: None,
+) -> None:
+    from mediaforce.library.background_work import set_background_work_paused
+
+    with patch_attr(host_status, "collect_host_statuses", return_value=[status(available=True)]) as collect:
+        host_status.refresh_host_status_cache(config)
+        with open_db(config.paths.db_path) as connection:
+            set_background_work_paused(connection, is_paused=True)
+        collect.reset_mock()
+        assert [item.available for item in host_status.refresh_host_status_cache(config)] == [True]
+        collect.assert_not_called()
+        host_status.refresh_host_status_cache(config, requested=True)
+        collect.assert_called_once()
+
+
+def test_background_status_refresh_leaves_a_backed_off_computer_to_recovery(
+        config: MediaforceConfig, empty_host_status_cache: None,
+) -> None:
+    with patch_attr(host_status, "collect_host_statuses", return_value=[status()]):
+        host_status.refresh_host_status_cache(config)
+    with patch_attr(recovery, "probe_host_status", return_value=status()), patch_attr(
+        recovery, "recover_remote_host_mounts_no_ui", return_value=NoUiMountResult(ok=False),
+    ):
+        recovery.process_host_recovery_once(config)
+    with patch_attr(host_status, "collect_host_statuses", return_value=[]) as collect:
+        [kept] = host_status.refresh_host_status_cache(config)
+    assert kept.key == "user@worker"
+    collect.assert_called_once_with(config, [])

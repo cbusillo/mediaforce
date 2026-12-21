@@ -1904,3 +1904,19 @@ def test_retained_source_lookup_finds_versions_by_identity_without_reading_every
     with open_db(tmp_path / "library.sqlite3") as database:
         plan = [str(row[-1]) for row in database.exec_driver_sql(f"EXPLAIN QUERY PLAN {lookup}").all()]
     assert not [step for step in plan if step.startswith("SCAN source_versions")], plan
+
+
+def test_paused_discovery_reads_no_computer_rows(tmp_path: Path) -> None:
+    from dataclasses import replace as replace_deps
+
+    from mediaforce.library.background_work import set_background_work_paused
+    from mediaforce.library.evidence_worker import default_evidence_worker_deps, discover_originals
+
+    config = _config(tmp_path)
+    config.raw["remote_hosts"] = [{"host": "this-mac", "label": "This Mac", "mode": "local"}]
+    _source(config)
+    with open_db(config.paths.db_path) as database:
+        set_background_work_paused(database, is_paused=True)
+    host_rows = Mock(return_value=[])
+    assert discover_originals(config, replace_deps(default_evidence_worker_deps(), evidence_host_rows=host_rows)) == 0
+    host_rows.assert_not_called()

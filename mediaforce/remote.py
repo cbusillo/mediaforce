@@ -417,8 +417,8 @@ def _run_subprocess_text(
     )
 
 
-def collect_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
-    hosts = list(config.remote_hosts)
+def collect_host_statuses(config: MediaforceConfig, hosts: list[dict[str, Any]] | None = None) -> list[HostStatus]:
+    hosts = list(config.remote_hosts if hosts is None else hosts)
     if len(hosts) <= 1:
         return [_remote_host_status(config, host) for host in hosts]
 
