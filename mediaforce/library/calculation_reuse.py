@@ -18,6 +18,16 @@ class LibraryCalculations:
     def __init__(self) -> None:
         self._saved: dict[str, tuple[object, Any]] = {}
         self._reads: dict[str, tuple[object, bytes]] = {}
+        self._observed_changes: tuple[object, tuple[tuple[str, bytes], ...]] | None = None
+
+    def committed_inputs(self, connection: DBClient) -> object:
+        revision = _database_revision(connection)
+        saved = self._observed_changes
+        if saved is None or saved[0] != revision:
+            rows = connection.exec_driver_sql("SELECT table_name, token FROM table_change_tokens ORDER BY table_name")
+            saved = self._observed_changes = revision, tuple((name, token) for name, token in rows)
+        return saved[1]
+
 
     @contextmanager
     def request(self, connection: DBClient) -> Iterator[None]:

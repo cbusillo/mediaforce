@@ -18,11 +18,18 @@ COMPLETED_WINDOW_RETENTION_SECONDS = 60
 
 
 class MainWindowRead:
-    def __init__(self, payload: Callable[[], dict[str, Any]]) -> None:
+    def __init__(self, payload: Callable[[], dict[str, Any]], *, keep_current: bool = False,
+                 serialize: Callable[[int, dict[str, Any]], JSONResponse] | None = None) -> None:
         self._payload = payload
+        self._keep_current = keep_current
+        self._serialize = serialize
         self._generation = 0
         self._started_generation = 0
         self._pending: asyncio.Task[tuple[float, JSONResponse]] | None = None
+
+    @property
+    def revision(self) -> int:
+        return self._generation
 
     def invalidate(self) -> None:
         self._generation += 1
@@ -31,9 +38,10 @@ class MainWindowRead:
         if self._pending is not None:
             await self._pending
 
-    def _read(self) -> tuple[float, JSONResponse]:
+    def _read(self, revision: int) -> tuple[float, JSONResponse]:
         try:
-            response = JSONResponse(self._payload())
+            facts = self._payload()
+            response = self._serialize(revision, facts) if self._serialize else JSONResponse(facts)
         except Exception:
             logging.getLogger(__name__).exception("Main-window library read failed")
             response = JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
@@ -44,17 +52,19 @@ class MainWindowRead:
         task = self._pending
         if task is not None and task.done():
             completed_at, _ = task.result()
-            if self._started_generation != generation or monotonic() - completed_at > COMPLETED_WINDOW_RETENTION_SECONDS:
+            expired = not self._keep_current and monotonic() - completed_at > COMPLETED_WINDOW_RETENTION_SECONDS
+            if self._started_generation != generation or expired:
                 task = None
         if task is None:
             self._started_generation = generation
-            self._pending = task = asyncio.create_task(run_in_threadpool(self._read))
+            self._pending = task = asyncio.create_task(run_in_threadpool(self._read, generation))
         if self._started_generation == generation:
             done, _ = await asyncio.wait((task,), timeout=MAIN_WINDOW_WAIT_SECONDS)
             if done and self._generation == generation:
-                if self._pending is task:
+                response = task.result()[1]
+                if self._pending is task and (not self._keep_current or response.status_code != 200):
                     self._pending = None
-                return task.result()[1]
+                return response
         return JSONResponse({"detail": "Mediaforce is still reading your library."}, status_code=503)
 
 

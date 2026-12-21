@@ -228,7 +228,7 @@ struct SampleWork: View {
             }
             working = false
             refreshes += 1
-            await model.refresh()
+            await model.refreshAfterAction()
             await model.refreshKinds()
             await acted()
         }

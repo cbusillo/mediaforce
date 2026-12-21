@@ -13,6 +13,7 @@ from mediaforce.library.replacement_state import replacements_needing_attention
 from mediaforce.library.season_redo import redo_item_ids
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
+from mediaforce.core.schedule_deadline import parse_schedule_close_deadline
 from mediaforce.core.db_tables import (
     calibration_jobs, encode_jobs, item_events, kept_titles, library_items, motion_keep_decisions, source_admissions, source_versions, staged_artifacts,
 )
@@ -130,6 +131,7 @@ def app_window_payload(
         library_questions: Callable[[list[_Item], set[str]], LibraryQuestionRows] | None = None,
         sample_retries: Callable[[list[Mapping[str, Any]]], Collection[str]] | None = None,
         file_sample_cards: Callable[[set[str]], list[dict[str, Any]]] | None = None,
+        summary: bool = False,
 ) -> dict[str, Any]:
     items = _present_items(connection, library_types)
     promotions = _promotions(connection)
@@ -162,7 +164,7 @@ def app_window_payload(
     pending_kinds = [kind for kind in pending_kinds if _kind_asks_the_director(kind)]
     kind_samples = {kind["sample_season"] for kind in pending_kinds
                     if kind["sample_season"] and (kind.get("sample_ready", True) or kind.get("sample_status") in {"failed", "stopped", "needs_attention", "missing_clips", "choose_size"})}
-    samples = _samples(sample_cards)
+    samples = _samples(sample_cards, include_approved=not summary)
     waiting_samples = {sample["prefix"] for sample in samples["waiting_on_you"]}
     season_decisions = (_season_decision(card) for card in cards if card["prefix"] not in waiting_samples)
     samples["waiting_on_you"] = [sample for sample in samples["waiting_on_you"]
@@ -170,7 +172,10 @@ def app_window_payload(
     finished = _finished_seasons(items, promotions, seasons, kept)
     events = _events(connection, library_types, file_name)
     computers = list(computers)
-    short_windows = _computers_whose_window_fits_no_waiting_file(connection, computers, now=observed_at)
+    deadlines: list[datetime] = []
+    short_windows = _computers_whose_window_fits_no_waiting_file(
+        connection, computers, now=observed_at, deadlines=deadlines if summary else None,
+    )
     computer_states = [_computer(row, window_too_short=row.get("key") in short_windows) for row in computers]
     payload = {
         "schema_version": SCHEMA_VERSION,
@@ -184,20 +189,29 @@ def app_window_payload(
                                   for title in group.get("animation_titles", []) if title.get("error")],
             "seasons_needing_you": [decision for decision in season_decisions if decision is not None],
         },
-        "library": _library_totals(items),
-        "space_saved": _space_saved(items, promotions, finished, observed_at, kept),
+        "space_saved": _space_saved(items, promotions, finished, observed_at, kept, include_history=not summary),
         "recently_finished_seasons": finished[:RECENT_SEASON_LIMIT],
         "recently_finished": _recently_finished(items, finished, promotions, kept, file_name),
-        "biggest_not_started": _biggest_not_started(
-            connection, items, kept, samples["waiting_on_you"], library_types.keys() if production_roots is None else production_roots,
-        ),
         "samples": samples,
         "computers": computer_states,
-        "events": events,
         "last_change": events[0] if events else None,
         "original_backups": _original_backups(connection, promotions),
         "kept_original": _kept_original(kept, [*cards, *title_cards]),
     }
+    if summary:
+        deadlines.extend(
+            deadline for row in computers for key in ("schedule_closes_at", "schedule_next_opens_at", "cooldown_until")
+            if (deadline := parse_schedule_close_deadline(row.get(key))) is not None and deadline > observed_at
+        )
+        payload["valid_until"] = min(deadlines).isoformat() if deadlines else None
+    else:
+        payload.update({
+            "library": _library_totals(items),
+            "events": events,
+            "biggest_not_started": _biggest_not_started(
+                connection, items, kept, samples["waiting_on_you"], library_types.keys() if production_roots is None else production_roots,
+            ),
+        })
     payload["work"]["titles_needing_you"] = titles_needing_you(payload, (_title_row(row) for row in title_rows if row["prefix"] not in remaking_samples))
     return payload
 
@@ -587,8 +601,17 @@ def _ring_folders(items: list[_Item], finished_seasons: set[str], kept: Mapping[
 
 def _space_saved(
         items: list[_Item], promotions: Mapping[int, _Promotion], finished: list[dict[str, Any]], observed_at: datetime, kept: Mapping[int, Any],
+        *, include_history: bool,
 ) -> dict[str, Any]:
     replaced = [item for item in items if item.promoted and item.item_id in promotions]
+    totals = {
+        "bytes": sum(promotions[item.item_id].bytes_saved for item in replaced),
+        "item_count": len(replaced),
+        "episode_count": sum(1 for item in replaced if item.kind == "tv"),
+        "season_count": sum(1 for season in finished if season["episode_count"]),
+    }
+    if not include_history:
+        return totals
     today = observed_at.astimezone(UTC).date()
     monday = today - timedelta(days=today.weekday())
     weeks = {monday - timedelta(weeks=offset): 0 for offset in reversed(range(8))}
@@ -622,10 +645,7 @@ def _space_saved(
                      "before": before, "after": before - saved})
     wins.sort(key=lambda win: (win["after"] - win["before"], win["prefix"]))
     return {
-        "bytes": sum(promotions[item.item_id].bytes_saved for item in replaced),
-        "item_count": len(replaced),
-        "episode_count": sum(1 for item in replaced if item.kind == "tv"),
-        "season_count": sum(1 for season in finished if season["episode_count"]),
+        **totals,
         "history": {"weeks": [{"start": week.isoformat(), "bytes": size} for week, size in sorted(weeks.items())],
                     "published_sizes": published_sizes, "ring_folders": _ring_folders(items, finished_seasons, kept),
                     "wins": wins[:3]},
@@ -818,7 +838,7 @@ def library_file_sample_cards(
     ]
 
 
-def _samples(cards: list[Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+def _samples(cards: list[Mapping[str, Any]], *, include_approved: bool = True) -> dict[str, list[dict[str, Any]]]:
     waiting, approved = [], []
     for card in cards:
         state = card.get("page_state") or {}
@@ -835,10 +855,10 @@ def _samples(cards: list[Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
         )
         if state.get("needs_you") and sample_judgment:
             waiting.append(entry)
-        elif key == "ready_to_make":
+        elif include_approved and key == "ready_to_make":
             approved.append(entry)
     waiting.sort(key=lambda sample: sample["state"] != "ready_to_compare")
-    return {"waiting_on_you": waiting, "approved_not_started": approved}
+    return {"waiting_on_you": waiting, **({"approved_not_started": approved} if include_approved else {})}
 
 
 def _work_identity(prefix: str, library_types: Mapping[str, str], files: Mapping[str, _Item], name: CatalogName) -> dict[str, Any]:
@@ -902,7 +922,7 @@ def _running_seasons(connection: DBClient, library_types: Mapping[str, str], fil
 
 
 def _computers_whose_window_fits_no_waiting_file(
-        connection: DBClient, computers: list[Mapping[str, Any]], *, now: datetime,
+        connection: DBClient, computers: list[Mapping[str, Any]], *, now: datetime, deadlines: list[datetime] | None = None,
 ) -> set[str]:
     ready = [dict(row) for row in computers if _computer_state(row) == "ready" and row.get("schedule_closes_at")]
     if not ready:
@@ -915,7 +935,12 @@ def _computers_whose_window_fits_no_waiting_file(
 
     def fits_no_job(host: dict[str, Any]) -> bool:
         allowed = [job for job in jobs if _host_allows_library(host, _encode_job_library_key(job))]
-        return bool(allowed) and not any(fits_window(job, host) for job in allowed)
+        if not allowed:
+            return False
+        if deadlines is None:
+            return not any(fits_window(job, host) for job in allowed)
+        fits = [fits_window(job, host) for job in allowed]
+        return not any(fits)
 
     def fits_window(job: dict[str, Any], host: dict[str, Any]) -> bool:
         if job.get("bypass_schedule"):
@@ -923,7 +948,11 @@ def _computers_whose_window_fits_no_waiting_file(
         items = _encode_job_estimate_items(job, manifest_items_cache=manifest_items_cache)
         if not items:
             return True
-        return estimate_fits_before_schedule_close(estimate_encode_job_duration(items, host, samples), host, now=now)
+        estimate = estimate_encode_job_duration(items, host, samples)
+        fits = estimate_fits_before_schedule_close(estimate, host, now=now)
+        if deadlines is not None and fits and (close := parse_schedule_close_deadline(host.get("schedule_closes_at"))):
+            deadlines.append(close - timedelta(seconds=estimate.total_seconds) + timedelta(microseconds=1))
+        return fits
 
     return {str(host.get("key")) for host in ready if fits_no_job(host)}
 

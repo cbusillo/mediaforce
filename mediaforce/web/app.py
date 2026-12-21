@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import signal
+import socket
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -117,6 +118,7 @@ from mediaforce.tuning.compression_intent import compression_intent_options
 from mediaforce.tuning.size_goals import guided_size_goal_options, operator_intent_from_policy, tallest_picture
 from mediaforce.tuning.target_provenance import exact_item_target_provenance_blocker, target_size_provenance
 from mediaforce.core.type_defs import JSONValue, float_value, int_value, mapping_dict, object_dict, object_list
+from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs, register_app_summary_routes
 from mediaforce.web.routes import register_app_window_routes, register_completed_routes, \
     register_compression_settings_routes, register_computer_settings_routes, register_dashboard_routes, \
     register_folder_routes, register_host_routes, register_library_settings_routes, \
@@ -687,6 +689,7 @@ def create_app(
                 if background_runtime is not None:
                     background_runtime.release()
                 await window_read.finish()
+                await app_summary.finish()
 
     app = FastAPI(title="Mediaforce Calibration Bench", lifespan=_app_lifespan)
     app.mount(
@@ -751,7 +754,9 @@ def create_app(
 
     def _movie_library(
             connection: DBClient, *, summary: bool = False, decisions: list[CandidateDecision] | None = None, motion: MotionHolds | None = None,
+            window_config: MediaforceConfig | None = None,
     ) -> dict[str, Any]:
+        config = window_config or app.state.config
         with movie_calculations.request(connection):
             movie_roots = {
                 root
@@ -795,7 +800,9 @@ def create_app(
 
     def _other_library(
             connection: DBClient, *, summary: bool = False, decisions: list[CandidateDecision] | None = None, motion: MotionHolds | None = None,
+            window_config: MediaforceConfig | None = None,
     ) -> dict[str, Any]:
+        config = window_config or app.state.config
         with other_calculations.request(connection):
             other_roots = {
                 root
@@ -1263,11 +1270,40 @@ def create_app(
 
     register_release_routes(app, work_snapshot=_release_work_snapshot)
 
-    from mediaforce.library.original_registration import list_original_previews
+    from mediaforce.library.original_registration import confirmation_directory, list_original_previews
+    from mediaforce.web.runtime.host_recovery import host_absence_state, host_recovery_snapshot
+    from mediaforce.web.runtime.host_status import host_status_inputs
 
-    def _catalog_title_rows(connection: DBClient, decisions: list[CandidateDecision], motion: MotionHolds) -> list[dict[str, Any]]:
-        movies = _movie_library(connection, summary=True, decisions=[d for d in decisions if d.media_domain == "movie"], motion=motion)
-        other = _other_library(connection, summary=True, decisions=[d for d in decisions if d.media_domain == "other"], motion=motion)
+    def _summary_inputs() -> object:
+        state = config.paths.web_state_dir
+        return (
+            host_status_inputs(config),
+            directory_inputs(confirmation_directory(), ".json", ".dismissed"),
+            directory_inputs(state / "original-previews", ".json"),
+            directory_inputs(state / "kinds", ".json"),
+            tuple(sorted(
+                (key, record.get("status"), record.get("reason"), record.get("first_failure_at"), host_absence_state(record))
+                for key, record in host_recovery_snapshot(config)["hosts"].items()
+            )),
+            _summary_storage_inputs(),
+            tuple(sorted(sample_start_waits.items())),
+        )
+
+    def _summary_storage_inputs() -> object:
+        storage = controller_storage_recovery_snapshot(config)
+        return (
+            storage.get("state_error"),
+            tuple((mount["mount_point"], mount["status"], mount.get("last_failure_kind")) for mount in storage["mounts"]),
+            controller_storage_admission_issue(config, None),
+        )
+
+    def _catalog_title_rows(
+            connection: DBClient, window_config: MediaforceConfig, decisions: list[CandidateDecision], motion: MotionHolds,
+    ) -> list[dict[str, Any]]:
+        movies = _movie_library(connection, summary=True, decisions=[d for d in decisions if d.media_domain == "movie"],
+                                motion=motion, window_config=window_config)
+        other = _other_library(connection, summary=True, decisions=[d for d in decisions if d.media_domain == "other"],
+                               motion=motion, window_config=window_config)
         return movies["titles"] + other["work_units"]
 
     def _remaking_samples(connection: DBClient, cards: list[Mapping[str, Any]]) -> list[str]:
@@ -1282,8 +1318,12 @@ def create_app(
         return cards
 
     def _main_window_payload() -> dict[str, Any]:
+        return _window_facts(config, summary=False)
+
+    def _window_facts(config: MediaforceConfig, *, summary: bool) -> dict[str, Any]:
         observed_at = datetime.now(UTC)
-        with (open_db(config.paths.db_path) as connection, library_calculations.request(connection),
+        database = open_readonly_db if summary else open_db
+        with (database(config.paths.db_path) as connection, library_calculations.request(connection),
               file_name_snapshot(connection, config.library_type_map), kind_snapshot(connection, config, _load_calibration_state)):
             cards = [{"prefix": card.prefix, "page_state": card.page_state, "lifecycle": card.lifecycle,
                       "item_count": card.item_count, "total_size_bytes": card.total_size_bytes}
@@ -1293,17 +1333,21 @@ def create_app(
                 production_roots=config.source_root_map.keys(),
                 library_types=config.library_type_map,
                 season_cards=cards,
-                library_questions=partial(library_questions, connection, config, file_calculations, partial(_catalog_title_rows, connection)),
+                library_questions=partial(library_questions, connection, config, file_calculations, partial(_catalog_title_rows, connection, config)),
                 file_sample_cards=partial(library_file_sample_cards, connection, config, _page_state_sources()),
                 sample_retries=partial(_remaking_samples, connection),
-                computers=_cached_computers(connection, config),
+                computers=(
+                    _host_runtime_rows(connection, config, collect_statuses=_cached_host_statuses, now=observed_at, include_progress=False)
+                    if summary else _cached_computers(connection, config)
+                ),
                 controller_storage=controller_storage_recovery_snapshot(config),
                 storage_admits_work=controller_storage_admission_issue(config, None) is None,
                 observed_at=observed_at,
                 kinds=_sample_start_status(kinds_payload(connection, config, load_calibration_state=_load_calibration_state)["kinds"]),
+                summary=summary,
             )
             payload["work"]["needs_genre_sound_decision"] = config.needs_genre_sound_decision
-            payload["original_previews"] = list_original_previews(config)
+            payload["original_previews"] = list_original_previews(config, snapshot=connection) if summary else list_original_previews(config)
             return payload
 
     def _activity_payload() -> dict[str, Any]:
@@ -2487,6 +2531,15 @@ def create_app(
         kind_sample_action=_make_kind_sample,
         kind_picture_action=lambda kind, keep: {"ok": choose_kind_picture_height(config, kind, keep_full_height=keep)},
     )
+    def _app_summary_payload() -> dict[str, Any]:
+        snapshot = load_config(config.paths.config_path)
+        return _window_facts(replace(snapshot, paths=replace(snapshot.paths, db_path=config.paths.db_path)), summary=True)
+
+    app_summary = AppSummaryRead(
+        config.paths.db_path, library_calculations, _summary_inputs, _app_summary_payload,
+    )
+    register_app_summary_routes(app, app_summary)
+    app.state.stop_summary_streams = app_summary.stop_streams
     register_child_recovery_routes(app, recover_children_action=_recover_children_action)
     register_size_decision_routes(app, decide_size_exception_action=_decide_size_exception_action)
     register_queue_routes(
@@ -2534,6 +2587,12 @@ class WebStartupSettings:
     reload_enabled: bool
 
 
+class MediaforceServer(uvicorn.Server):
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self.config.app.state.stop_summary_streams()
+        await super().shutdown(sockets)
+
+
 def main(argv: list[str] | None = None) -> None:
     args = _parse_web_startup_args(argv)
     from mediaforce.ops.runtime_install import bundled_app_path
@@ -2572,18 +2631,11 @@ def main(argv: list[str] | None = None) -> None:
             reload=True,
             factory=True,
             log_level="info",
+            timeout_graceful_shutdown=10,
         )
         return
-    uvicorn.run(
-        create_app(
-            config.paths.config_path,
-            runtime_host=settings.host,
-            runtime_port=settings.port,
-        ),
-        host=settings.host,
-        port=settings.port,
-        log_level="info",
-    )
+    app = create_app(config.paths.config_path, runtime_host=settings.host, runtime_port=settings.port)
+    MediaforceServer(uvicorn.Config(app, host=settings.host, port=settings.port, log_level="info")).run()
 
 
 def _parse_web_startup_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -2886,6 +2938,7 @@ def _host_runtime_rows(
         *,
         collect_statuses: Any | None = None,
         now: datetime | None = None,
+        include_progress: bool = True,
 ) -> list[dict[str, Any]]:
     current_time = now or datetime.now(UTC)
     rows = host_runtime_rows(
@@ -2899,6 +2952,7 @@ def _host_runtime_rows(
         format_eta_seconds=_format_eta_seconds,
         default_host_schedule_profile=DEFAULT_HOST_SCHEDULE_PROFILE,
         now=current_time,
+        include_progress=include_progress,
     )
     return mark_host_cooldowns(rows, connection, parse_iso=_parse_iso, now=current_time)
 

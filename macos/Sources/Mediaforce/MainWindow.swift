@@ -11,6 +11,17 @@ final class MainWindowModel {
     static let stopChecks = 60
 
     private(set) var facts: MainWindowFacts?
+    private(set) var summary: MainWindowFacts?
+    private var summaryRequest = 0
+    private var wantedSummary: SummaryRevision?
+    private var appliedSummary: SummaryRevision?
+    private var summaryRead: Task<Void, Never>?
+    private var windowReaders = 0
+    private var watchingSummary = false
+    private static let summaryRetryInterval: Duration = .seconds(2)
+    private static let summarySafetyInterval: Duration = .seconds(600)
+    var onSummary: ((MainWindowFacts) -> Void)?
+
     // Each kind of content and how it is decided; nil until Mediaforce first answers.
     private(set) var kinds: KindsFacts?
     private var kindsAttempted: Date?
@@ -28,7 +39,6 @@ final class MainWindowModel {
     private(set) var preparingSamples: Set<String> = []
     // A persistent request, so the window and menu bar can each respond without consuming it.
     var placeRequest: PlaceRequest?
-    var onFacts: ((MainWindowFacts) -> Void)?
     // Whether work was asked to run or pause and the server hasn't confirmed it yet; nil when nothing is pending.
     private(set) var switching: Bool?
     // Running files the Director stopped that Activity still shows running.
@@ -66,11 +76,17 @@ final class MainWindowModel {
         guard action == .keepOriginal || action == .allowLarger, var details else { return details }
         windowRequest += 1
         let allowLarger = action == .allowLarger
+        let beforeAnswer = details
         if var window = facts {
             window.settleSizeQuestion(file, in: &details, allowLarger: allowLarger)
             facts = window
-            onFacts?(window)
-        } else {
+        }
+        if var summary {
+            var summaryDetails = beforeAnswer
+            summary.settleSizeQuestion(file, in: &summaryDetails, allowLarger: allowLarger)
+            self.summary = summary
+            details = summaryDetails
+        } else if facts == nil {
             _ = details.settleSizeQuestion(file, allowLarger: allowLarger)
         }
         return details
@@ -81,32 +97,39 @@ final class MainWindowModel {
         let request = windowRequest
         do {
             let facts = try await client.facts()
-            guard windowRequest == request else { return }
+            guard windowRequest == request, !Task.isCancelled else { return }
             self.facts = facts
-            connection = .reachable
-            lastHeard = ActivityFacts.date(facts.observedAt) ?? .now
-            problem = nil
-            onFacts?(facts)
+            if !watchingSummary { heardFromServer() }
             if kindsAttempted.map({ Date.now.timeIntervalSince($0) >= Self.kindsInterval }) ?? true { await refreshKinds(unlessLoading: true) }
         } catch {
-            guard windowRequest == request else { return }
-            switch error {
-            case is LibraryReadInProgress:
-                connection = .slow
-                problem = ServerProblem(kind: .readingLibrary, at: .now)
-            case URLError.timedOut:
-                connection = .slow
-                problem = nil
-            case is DecodingError:
-                connection = .failing
-                problem = ServerProblem(kind: .unreadableReply, at: .now)
-            case URLError.badServerResponse:
-                connection = .failing
-                problem = ServerProblem(kind: .errorReply, at: .now)
-            default:
-                connection = .unreachable
-                problem = ServerProblem(kind: .noAnswer, at: .now)
-            }
+            guard windowRequest == request, !Task.isCancelled, !watchingSummary else { return }
+            readFailed(error)
+        }
+    }
+
+    private func heardFromServer() {
+        connection = .reachable
+        lastHeard = .now
+        problem = nil
+    }
+
+    private func readFailed(_ error: Error) {
+        switch error {
+        case is LibraryReadInProgress:
+            connection = .slow
+            problem = ServerProblem(kind: .readingLibrary, at: .now)
+        case URLError.timedOut:
+            connection = .slow
+            problem = nil
+        case is DecodingError:
+            connection = .failing
+            problem = ServerProblem(kind: .unreadableReply, at: .now)
+        case URLError.badServerResponse:
+            connection = .failing
+            problem = ServerProblem(kind: .errorReply, at: .now)
+        default:
+            connection = .unreachable
+            problem = ServerProblem(kind: .noAnswer, at: .now)
         }
     }
 
@@ -124,13 +147,105 @@ final class MainWindowModel {
         if let response { kinds = response }
     }
 
-    func startWatching() {
-        Task {
+    func watchWindow() async {
+        windowReaders += 1
+        defer { windowReaders -= 1 }
+        while !Task.isCancelled {
+            await refresh()
+            do { try await Task.sleep(for: Self.refreshInterval) } catch { return }
+        }
+    }
+
+    func watchSummary() async {
+        watchingSummary = true
+        let safety = Task {
             while !Task.isCancelled {
-                await refresh()
-                try? await Task.sleep(for: Self.refreshInterval)
+                do { try await Task.sleep(for: Self.summarySafetyInterval) } catch { return }
+                await refreshSummary()
             }
         }
+        defer {
+            safety.cancel()
+            summaryRead?.cancel()
+            watchingSummary = false
+        }
+        while !Task.isCancelled {
+            var connecting = true
+            do {
+                try await client.summaryChanges { version in
+                    if let version {
+                        receiveSummaryRevision(version, reconnect: connecting)
+                        connecting = false
+                    } else if appliedSummary == wantedSummary && summary != nil {
+                        heardFromServer()
+                    }
+                }
+                throw URLError(.networkConnectionLost)
+            } catch {
+                guard !Task.isCancelled else { return }
+                summaryRead?.cancel()
+                readFailed(error)
+            }
+            do { try await Task.sleep(for: Self.summaryRetryInterval) } catch { return }
+        }
+    }
+
+    func receiveSummaryRevision(_ version: SummaryRevision, reconnect: Bool) {
+        if !reconnect, let wantedSummary, wantedSummary.instance == version.instance,
+           version.revision <= wantedSummary.revision { return }
+        wantedSummary = version
+        _ = readSummary(reconcile: reconnect, retry: true)
+    }
+
+    func refreshSummaryOnActivation() {
+        guard watchingSummary, wantedSummary != nil else { return }
+        _ = readSummary(reconcile: true, retry: true)
+    }
+
+    func refreshSummary() async {
+        await readSummary(reconcile: true, retry: watchingSummary).value
+    }
+
+    private func readSummary(reconcile: Bool, retry: Bool) -> Task<Void, Never> {
+        summaryRead?.cancel()
+        summaryRequest += 1
+        let request = summaryRequest
+        let expected = wantedSummary
+        let task = Task {
+            var reconcile = reconcile
+            while !Task.isCancelled {
+                do {
+                    let reply = try await client.summary(reconcile: reconcile)
+                    guard !Task.isCancelled, summaryRequest == request else { return }
+                    if let expected, reply.instance != expected.instance || reply.revision < expected.revision {
+                        throw LibraryReadInProgress()
+                    }
+                    if let appliedSummary, reply.instance == appliedSummary.instance,
+                       reply.revision < appliedSummary.revision { return }
+                    wantedSummary = reply.version
+                    appliedSummary = reply.version
+                    summary = reply.facts
+                    heardFromServer()
+                    onSummary?(reply.facts)
+                    return
+                } catch {
+                    guard !Task.isCancelled, summaryRequest == request else { return }
+                    readFailed(error)
+                    guard retry else { return }
+                    reconcile = false
+                    do { try await Task.sleep(for: Self.summaryRetryInterval) } catch { return }
+                }
+            }
+        }
+        summaryRead = task
+        return task
+    }
+
+    func refreshAfterAction() async {
+        if watchingSummary {
+            _ = readSummary(reconcile: true, retry: true)
+        }
+        if windowReaders > 0 || !watchingSummary { await refresh() }
     }
 
     func perform(_ action: @Sendable (MediaforceClient) async throws -> Void) async {
@@ -139,7 +254,7 @@ final class MainWindowModel {
         } catch {
             notice = .unanswered
         }
-        await refresh()
+        await refreshAfterAction()
     }
 
     /// Pauses or resumes work once at a time, so a second click can't repeat a request still on its way.
@@ -172,7 +287,7 @@ final class MainWindowModel {
             }
             try? await Task.sleep(for: stopCheckInterval)
         }
-        await refresh()
+        await refreshAfterAction()
     }
 
     /// Deletes the original backups and returns the Cleanup folder as Mediaforce reads it afterward. A deletion that
@@ -189,7 +304,7 @@ final class MainWindowModel {
         }
         let after = try? await client.cleanupFolder()
         if !answered, after?.deletion?.state != .failed { notice = .unanswered }
-        await refresh()
+        await refreshAfterAction()
         return after
     }
 }
@@ -281,14 +396,18 @@ struct MainWindow: View {
 
     var body: some View {
         Group {
-            if let facts = model.facts {
+            if let facts = model.facts ?? model.summary {
                 NavigationSplitView {
                     Sidebar(place: Binding(get: { navigation.place == .originalBackups ? .spaceSaved : navigation.place },
                                            set: { navigation.select($0) }), facts: facts, model: model)
                         .navigationSplitViewColumnWidth(214)
                 } detail: {
-                    MainPage(place: navigation.place, facts: facts, model: model, open: { navigation.open($0) },
-                             namePage: { navigation.name($0, $1) })
+                    if navigation.place == .needsYou || model.facts != nil {
+                        MainPage(place: navigation.place, facts: facts, model: model, open: { navigation.open($0) },
+                                 namePage: { navigation.name($0, $1) })
+                    } else {
+                        ProgressView()
+                    }
                 }
                 .toolbar {
                     // First beside the sidebar, so Pause never moves; a page opened from a list adds its back button after it.
@@ -307,12 +426,15 @@ struct MainWindow: View {
             } else {
                 ServerStatusView(state: model.connection, lastHeard: model.lastHeard, problem: model.problem,
                                  headlineInTitleBar: true) {
-                    Task { await model.refresh() }
+                    Task {
+                        await model.refreshAfterAction()
+                    }
                 }
                 .navigationTitle(Words.serverHeadline(ServerSituation(model.connection, serviceInstalled: BackgroundService.isInstalled)))
             }
         }
         .frame(minWidth: 1100, minHeight: 700)
+        .task { await model.watchWindow() }
         // Initial too: the menu bar may ask for a page while it opens this window.
         .onChange(of: model.placeRequest, initial: true) { _, requested in
             guard let requested else { return }
@@ -343,7 +465,7 @@ struct PausedBar: View {
         HStack(spacing: 8) {
             Image(systemName: "pause.circle.fill")
                 .foregroundStyle(Color.accentColor)
-            Text(Words.pausedBar(model.facts?.work))
+            Text(Words.pausedBar((model.summary ?? model.facts)?.work))
             Spacer(minLength: 0)
             Button(Words.resume) { Task { await model.setRunning(true) } }
                 .controlSize(.small)
@@ -443,7 +565,7 @@ struct Sidebar: View {
     private func row(_ place: Place) -> some View {
         switch place {
         case .needsYou:
-            SidebarRow(title: Words.needsYou, symbol: "hand.raised", trailing: "\(Attention.waitingOnYou(facts))")
+            SidebarRow(title: Words.needsYou, symbol: "hand.raised", trailing: "\(model.summary.map(Attention.waitingOnYou) ?? 0)")
         case .spaceSaved:
             SidebarRow(title: Words.spaceSaved, symbol: "arrow.down.right.and.arrow.up.left", trailing: Words.size(facts.spaceSaved.bytes))
         case .activity:
@@ -504,7 +626,11 @@ struct MainPage: View {
             case .activity:
                 ActivityPage(facts: facts, model: model, open: open)
             case .needsYou:
-                NeedsYouPage(facts: facts, posters: model.posters, model: model, open: open)
+                if let summary = model.summary {
+                    NeedsYouPage(facts: summary, posters: model.posters, model: model, open: open)
+                } else {
+                    ProgressView()
+                }
             case .spaceSaved, .originalBackups:
                 SpaceSavedPage(facts: facts, model: model, revealBackups: place == .originalBackups) { open(.item($0)) }
             // A new page for each prefix, so none shows the last one's name or facts while its own loads.

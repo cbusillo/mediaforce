@@ -16,6 +16,7 @@ _HOST_STATUS_CACHE_LOCK = threading.Lock()
 _HOST_STATUS_CACHE_KEY: tuple[str, int, str, int, int] | None = None
 _HOST_STATUS_CACHE_FETCHED_AT = 0.0
 _HOST_STATUS_CACHE_VALUE: list[HostStatus] = []
+_HOST_STATUS_CACHE_REVISION = 0
 _HOST_STATUS_CACHE_REFRESH_FUTURE: Future[tuple[tuple[str, int, str, int, int], list[HostStatus]]] | None = None
 _HOST_STATUS_CACHE_TTL_SECONDS = 15.0
 _HOST_STATUS_CACHE_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="host-status")
@@ -30,10 +31,20 @@ def collect_host_statuses_with_fallback(config: MediaforceConfig, hosts: list[di
         return _host_status_error(str(exc))
 
 
-def refresh_host_status_cache(config: MediaforceConfig, *, requested: bool = False) -> list[HostStatus]:
+def _replace_host_status_cache(key: tuple[str, int, str, int, int], statuses: list[HostStatus], fetched_at: float) -> None:
     global _HOST_STATUS_CACHE_KEY
-    global _HOST_STATUS_CACHE_FETCHED_AT
     global _HOST_STATUS_CACHE_VALUE
+    global _HOST_STATUS_CACHE_FETCHED_AT
+    global _HOST_STATUS_CACHE_REVISION
+
+    if key != _HOST_STATUS_CACHE_KEY or statuses != _HOST_STATUS_CACHE_VALUE:
+        _HOST_STATUS_CACHE_REVISION += 1
+    _HOST_STATUS_CACHE_KEY = key
+    _HOST_STATUS_CACHE_VALUE = list(statuses)
+    _HOST_STATUS_CACHE_FETCHED_AT = fetched_at
+
+
+def refresh_host_status_cache(config: MediaforceConfig, *, requested: bool = False) -> list[HostStatus]:
     global _HOST_STATUS_CACHE_REFRESH_FUTURE
 
     cache_key, statuses = _host_status_refresh_payload(config, requested=requested)
@@ -42,9 +53,7 @@ def refresh_host_status_cache(config: MediaforceConfig, *, requested: bool = Fal
     if _host_status_cache_key(config) != cache_key:
         return list(statuses)
     with _HOST_STATUS_CACHE_LOCK:
-        _HOST_STATUS_CACHE_KEY = cache_key
-        _HOST_STATUS_CACHE_FETCHED_AT = time.monotonic()
-        _HOST_STATUS_CACHE_VALUE = list(statuses)
+        _replace_host_status_cache(cache_key, statuses, time.monotonic())
         _HOST_STATUS_CACHE_REFRESH_FUTURE = None
     return list(statuses)
 
@@ -81,29 +90,12 @@ def safe_collect_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
 
 
 def publish_host_status(config: MediaforceConfig, status: HostStatus) -> None:
-    """Show a background check's result on the host cards without checking again.
-
-    Web reads only serve this cache (ddd0c6c1), so the background checks keep it current
-    even with no queued work (#922). One computer's result does not make the rest fresh.
-    """
-    global _HOST_STATUS_CACHE_KEY
-    global _HOST_STATUS_CACHE_FETCHED_AT
-    global _HOST_STATUS_CACHE_VALUE
-
-    if _host_status_config_is_malformed(config):
-        return
-    _complete_host_status_refresh_if_ready()
     cache_key = _host_status_cache_key(config)
     with _HOST_STATUS_CACHE_LOCK:
         if _HOST_STATUS_CACHE_KEY != cache_key or not _HOST_STATUS_CACHE_VALUE:
-            # Settings changed since the last full check: the other computers show as being checked,
-            # as a read would show them anyway, and the next full check is still due.
-            _HOST_STATUS_CACHE_KEY = cache_key
-            _HOST_STATUS_CACHE_FETCHED_AT = float("-inf")
-            _HOST_STATUS_CACHE_VALUE = _fallback_host_statuses(config)
-        _HOST_STATUS_CACHE_VALUE = [
-            status if cached.key == status.key else cached for cached in _HOST_STATUS_CACHE_VALUE
-        ]
+            _replace_host_status_cache(cache_key, _fallback_host_statuses(config), float("-inf"))
+        statuses = [status if cached.key == status.key else cached for cached in _HOST_STATUS_CACHE_VALUE]
+        _replace_host_status_cache(cache_key, statuses, _HOST_STATUS_CACHE_FETCHED_AT)
 
 
 def refresh_current_machine_host_statuses(config: MediaforceConfig) -> None:
@@ -149,6 +141,13 @@ def checked_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
 
 def is_awaiting_first_check(message: str) -> bool:
     return message == _HOST_STATUS_PENDING_MESSAGE
+
+
+def host_status_inputs(config: MediaforceConfig) -> object:
+    _complete_host_status_refresh_if_ready()
+    key = _host_status_cache_key(config)
+    with _HOST_STATUS_CACHE_LOCK:
+        return key, _HOST_STATUS_CACHE_REVISION if key == _HOST_STATUS_CACHE_KEY else None
 
 
 def cached_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
@@ -259,9 +258,6 @@ def _host_status_error(detail: str | None) -> list[HostStatus]:
 
 
 def _complete_host_status_refresh_if_ready() -> None:
-    global _HOST_STATUS_CACHE_KEY
-    global _HOST_STATUS_CACHE_FETCHED_AT
-    global _HOST_STATUS_CACHE_VALUE
     global _HOST_STATUS_CACHE_REFRESH_FUTURE
 
     with _HOST_STATUS_CACHE_LOCK:
@@ -278,9 +274,7 @@ def _complete_host_status_refresh_if_ready() -> None:
     with _HOST_STATUS_CACHE_LOCK:
         current_key = _host_status_cache_key_from_path(cache_key)
         if current_key == cache_key:
-            _HOST_STATUS_CACHE_KEY = cache_key
-            _HOST_STATUS_CACHE_FETCHED_AT = time.monotonic()
-            _HOST_STATUS_CACHE_VALUE = list(statuses)
+            _replace_host_status_cache(cache_key, statuses, time.monotonic())
 
 
 def _schedule_host_status_refresh(config: MediaforceConfig) -> None:
