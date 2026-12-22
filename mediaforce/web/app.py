@@ -1424,7 +1424,7 @@ def create_app(
     register_settings_routes(
         app,
         library_type_preview_action=_library_type_preview_action,
-        archive_cleanup_payload=lambda transcode_root: archive_cleanup_summary(config, transcode_root=transcode_root),
+        archive_cleanup_payload=lambda transcode_root: _cleanup_preview(config, transcode_root),
         clear_archive_cleanup_action=lambda transcode_root=None: _clear_archive_cleanup_action(transcode_root),
     )
     register_library_settings_routes(
@@ -2651,24 +2651,40 @@ def create_app(
                 forecast["valid_until"] = min(forecast.get("valid_until") or deadline, deadline)
             return forecast
 
+    def _cleanup_preview(snapshot: MediaforceConfig, transcode_root: str | None = None) -> dict[str, Any]:
+        totals = archive_cleanup_summary(snapshot, transcode_root=transcode_root)
+        return {key: totals[key] for key in ("file_count", "total_size_bytes", "waiting_reason") if key in totals}
+
     def _cleanup_facts() -> dict[str, Any]:
         snapshot = config
+        totals = _cleanup_preview(snapshot)
+        if totals.get("waiting_reason"):
+            totals["valid_until"] = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
         with open_readonly_db(snapshot.paths.db_path) as connection:
             folders = list_completed_folders(
                 connection, archive_root=archive_root_for_cleanup(snapshot),
                 folder_group=lambda path: _folder_group(path, library_types=snapshot.library_type_map),
             )
-        return {
-            **archive_cleanup_summary(snapshot),
-            "folders": [asdict(folder) for folder in folders if folder.archived_backup_count > 0],
-        }
+        fields = ("prefix", "title", "subtitle", "scope_label", "archived_backup_count", "archived_backup_size_bytes")
+        totals["folders"] = [
+            {field: getattr(folder, field) for field in fields} for folder in folders if folder.archived_backup_count > 0
+        ]
+        return totals
 
     def _savings_config_inputs() -> object:
         return file_inputs(config.paths.config_path), file_inputs(config.paths.runtime_settings_path)
 
-    def _cleanup_inputs(_: DBClient) -> object:
+    def _cleanup_inputs(connection: DBClient) -> object:
         deletion = backup_deletion.facts()
-        return _savings_config_inputs(), archive_root_for_cleanup(config), deletion["state"] if deletion else None
+        state = deletion["state"] if deletion else None
+        if state == "running":
+            return state
+        tables = {"library_items", "staged_artifacts", "item_events", "season_redos", "source_transitions", "source_moves"}
+        changes = library_calculations.committed_inputs(connection, exclude=())
+        return (
+            state, _savings_config_inputs(), archive_root_for_cleanup(config), _summary_storage_inputs(),
+            tuple((key, token) for key, token in changes if key in tables),
+        )
 
     app_summary = AppSummaryRead(config.paths.db_path, library_calculations, _summary_inputs, _window_facts)
     app_summary.add_topic(
@@ -2693,13 +2709,9 @@ def create_app(
     app_summary.add_topic("kinds", _kinds_payload, _kind_inputs, include=())
     app_summary.add_topic(
         "savings", _savings_facts, lambda _: _savings_config_inputs(),
-        include={"library_items", "staged_artifacts", "item_events", "motion_keep_decisions", "kept_titles", "season_redos",
-                 "source_versions", "source_admissions", "plex_item_metadata", "series_metadata"},
+        include={"library_items", "staged_artifacts", "item_events", "motion_keep_decisions", "kept_titles", "season_redos"},
     )
-    app_summary.add_topic(
-        "cleanup", _cleanup_facts, _cleanup_inputs,
-        include={"library_items", "staged_artifacts", "item_events", "season_redos", "source_transitions", "source_moves"},
-    )
+    app_summary.add_topic("cleanup", _cleanup_facts, _cleanup_inputs, include=())
     app_summary.add_topic("backup-deletion", lambda: {"deletion": backup_deletion.facts()}, lambda _: backup_deletion.facts(), include=())
     register_app_summary_routes(app, app_summary)
     app.state.summary_read = app_summary

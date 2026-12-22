@@ -106,7 +106,7 @@ final class RenderTests: XCTestCase {
         let rendered = try await RenderCommand.run(options, session: session)
         XCTAssertFalse(try XCTUnwrap(rendered["menu"]).isEmpty)
         XCTAssertTrue(CompressingRenderServer.requested.withLock { $0.contains("/api/app/posters/\(CompressingRenderServer.show)") })
-        XCTAssertFalse(CompressingRenderServer.requested.withLock { $0.contains("/api/app/main-window") })
+        XCTAssertFalse(CompressingRenderServer.requested.withLock { $0.contains("/api/app/facts/savings") })
     }
 
     func testBlockedFilesAndKeptOriginalsRenderOnNativePages() async throws {

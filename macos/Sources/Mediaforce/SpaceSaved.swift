@@ -10,6 +10,11 @@ struct SpaceSavedPage: View {
     private var listing: MediaListing { MediaListing(model: model) }
     private var cleanup: CleanupFolder? { model.cleanup.facts }
     private var shows: [SpaceSavedFacts.Show]? { cleanup?.folders.map(SpaceSavedFacts.shows) }
+    private var staleFacts: (lastHeard: Date?, failed: Bool) {
+        if model.savings.failed { return (model.savings.lastHeard, true) }
+        if model.cleanup.failed { return (model.cleanup.lastHeard, true) }
+        return (model.backupDeletion.lastHeard, model.backupDeletion.failed)
+    }
     // A delete was asked for and Mediaforce hasn't answered yet.
     @State private var asking = false
 
@@ -17,14 +22,14 @@ struct SpaceSavedPage: View {
         GeometryReader { viewport in
             ScrollViewReader { scroll in
                 PageFrame(title: Words.spaceSaved) {
-                    if model.savings.failed || model.cleanup.failed || model.backupDeletion.failed {
-                        StaleNotice(connection: .failing, lastHeard: model.savings.failed ? model.savings.lastHeard : model.cleanup.lastHeard)
+                    if staleFacts.failed {
+                        StaleNotice(connection: .failing, lastHeard: staleFacts.lastHeard)
                             .padding(.horizontal, -34)
                     }
                     LibraryFactsNotice(model: model)
                     if let library = model.library.facts {
                         SavingsSummary(facts: facts, totals: library.library, listing: listing, machines: model.computers,
-                                       posters: model.posters, backupBytes: backupFolder.totalSizeBytes)
+                                       posters: model.posters, backupBytes: backupBytes)
                     } else if !model.library.failed {
                         ProgressView()
                     }
@@ -62,7 +67,7 @@ struct SpaceSavedPage: View {
         .task { await listing.follow() }
         .task { await model.follow(model.library) }
         .task { await model.follow(model.computers) }
-        .task { await model.follow(model.cleanup) }
+        .task { await model.follow(model.cleanup, reconcile: true) }
         .task { await model.follow(model.backupDeletion) }
     }
 
@@ -70,6 +75,13 @@ struct SpaceSavedPage: View {
         var folder = cleanup ?? CleanupFolder(fileCount: facts.originalBackups.count, totalSizeBytes: facts.originalBackups.bytes)
         folder.deletion = model.backupDeletion.facts?.deletion
         return folder
+    }
+
+    private var backupBytes: Int64 {
+        if let deletion = backupFolder.deletion, deletion.state == .running, let total = deletion.totalBytes {
+            return max(0, total - deletion.freedBytes)
+        }
+        return backupFolder.totalSizeBytes
     }
 
     private var cleanupReadNotice: String? {
@@ -341,6 +353,10 @@ struct DeleteBackups: View {
     private func askFirst() async {
         do {
             let found = try await model.client.cleanupPreview()
+            if (found.fileCount, found.totalSizeBytes, found.waitingReason) !=
+               (status.cleanup.fileCount, status.cleanup.totalSizeBytes, status.cleanup.waitingReason) {
+                model.cleanup.reconcile(model.client)
+            }
             if let reason = found.waitingReason {
                 model.notice = ActionNotice(title: Words.deleteBackups, message: reason)
             } else if found.fileCount > 0 {

@@ -110,8 +110,8 @@ The stream announces the following reads under `GET /api/app/facts/{topic}`.
 
 Views subscribe to the facts they use. The engine builds once per revision.
 Time-dependent facts expire even without a database write. The app checks
-the Cleanup folder again on activation, reconnect and the bounded safety
-refresh so changes made outside Mediaforce eventually appear.
+the Cleanup folder again when Space Saved opens and, while it is open, on
+activation, reconnect and the bounded safety refresh so changes made outside Mediaforce eventually appear.
 
 The render command waits for the same facts as each page.
 

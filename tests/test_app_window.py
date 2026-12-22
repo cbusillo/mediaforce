@@ -1242,10 +1242,10 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
                 messages: list[Message] = []
                 await request_over_http(app, messages, path=path)
                 assert messages[0]["status"] == 404
-            first = json.loads((await anext(changes)).removeprefix("data: "))
-            assert {"savings", "cleanup", "backup-deletion"} <= first["revisions"].keys()
             with (patch.object(web_app, "space_saved_facts", wraps=web_app.space_saved_facts) as savings_build,
                   patch.object(web_app, "list_completed_folders", wraps=web_app.list_completed_folders) as folder_build):
+                first = json.loads((await anext(changes)).removeprefix("data: "))
+                assert {"savings", "cleanup", "backup-deletion"} <= first["revisions"].keys()
                 savings_build.assert_not_called()
                 folder_build.assert_not_called()
                 savings = await read("savings")
@@ -1278,6 +1278,36 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
                 assert advanced["revision"] > json.loads(savings.body)["revision"]
         finally:
             await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+def test_cleanup_facts_recover_after_storage_returns(window_config: MediaforceConfig) -> None:
+    from storage_outage import storage_outage
+
+    backup = window_config.archive_root / "tv/Series/Season 1/episode.mkv"
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    backup.write_bytes(b"original")
+    with open_db(window_config.paths.db_path):
+        pass
+    app = create_app(window_config.paths.config_path)
+
+    async def check() -> None:
+        observer = app.state.summary_read
+        try:
+            with storage_outage(backup):
+                unavailable = json.loads((await observer.response(name="cleanup")).body)
+            assert unavailable["facts"]["waiting_reason"]
+            assert unavailable["facts"]["file_count"] == 0
+            deadline = datetime.fromisoformat(unavailable["facts"]["valid_until"])
+            with patch.object(observer, "_now", return_value=deadline):
+                recovered = json.loads((await observer.response(name="cleanup")).body)
+            assert recovered["revision"] > unavailable["revision"]
+            assert recovered["facts"]["file_count"] == 1
+            assert recovered["facts"]["total_size_bytes"] == len(b"original")
+            assert not recovered["facts"].get("waiting_reason")
+        finally:
             await observer.finish()
 
     asyncio.run(check())

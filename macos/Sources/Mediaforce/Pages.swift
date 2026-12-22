@@ -56,13 +56,13 @@ final class TopicFacts<Facts: Decodable & Sendable> {
         if active || readers > 0 { _ = refresh(client, reconcile: reconnect, retry: true, failed: failed, applied: applied) }
     }
 
-    func follow(_ client: MediaforceClient, live: Bool) async {
+    func follow(_ client: MediaforceClient, live: Bool, reconcile: Bool = false) async {
         readers += 1
         defer {
             readers -= 1
             if readers == 0 { cancelRead() }
         }
-        if readers == 1 && !isCurrent { _ = refresh(client, reconcile: false, retry: live) }
+        if readers == 1 && (reconcile || !isCurrent) { _ = refresh(client, reconcile: reconcile, retry: live) }
         let (lifetime, _) = AsyncStream<Void>.makeStream()
         for await _ in lifetime {}
     }

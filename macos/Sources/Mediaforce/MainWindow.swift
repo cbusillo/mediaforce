@@ -217,8 +217,8 @@ final class MainWindowModel {
         onSummary?(facts)
     }
 
-    func follow<Facts>(_ store: TopicFacts<Facts>) async {
-        await store.follow(client, live: watchingSummary)
+    func follow<Facts>(_ store: TopicFacts<Facts>, reconcile: Bool = false) async {
+        await store.follow(client, live: watchingSummary, reconcile: reconcile)
     }
 
     func refreshAfterAction() async {

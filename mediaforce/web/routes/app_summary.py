@@ -61,17 +61,15 @@ class FactRead:
 
     async def finish(self) -> None:
         if self._pending is not None:
-            await self._pending
+            await asyncio.wait((self._pending,))
 
     def _read(self, revision: int) -> JSONResponse:
-        # noinspection PyBroadExceptionInspection
-        try:
-            facts = self._payload()
-            response = self._serialize(revision, facts)
-        except Exception:
-            LOGGER.exception("App facts read failed")
-            response = JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
-        return response
+        return self._serialize(revision, self._payload())
+
+    @staticmethod
+    def _log_failure(task: asyncio.Task[JSONResponse]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            LOGGER.error("App facts read failed", exc_info=error)
 
     async def response(self, *, minimum_revision: int | None = None) -> JSONResponse:
         wait_until = monotonic() + FACT_WAIT_SECONDS
@@ -83,16 +81,18 @@ class FactRead:
             if task is None:
                 self._started_generation = generation
                 self._pending = task = asyncio.create_task(run_in_threadpool(self._read, generation))
+                task.add_done_callback(self._log_failure)
             started_generation = self._started_generation
             done, _ = await asyncio.wait((task,), timeout=max(0, wait_until - monotonic()))
             if not done:
                 break
             if minimum_revision is not None and started_generation < minimum_revision:
                 continue
-            response = task.result()
-            if self._pending is task and response.status_code != 200:
+            if task.exception() is None:
+                return task.result()
+            if self._pending is task:
                 self._pending = None
-            return response
+            return JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
         return JSONResponse({"detail": "Mediaforce is still reading your library."}, status_code=503)
 
 

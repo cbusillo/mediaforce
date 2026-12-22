@@ -1887,10 +1887,8 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(
             json.loads(response.body),
             {
-                "archive_root": "/Volumes/media/transcode-alt/_replaced",
                 "file_count": 3,
                 "total_size_bytes": 42,
-                "has_cleanup": True,
             },
         )
         self.assertEqual(captured, ["/Volumes/media/transcode-alt"])

@@ -290,6 +290,23 @@ final class MainWindowModelTests: XCTestCase {
         }
     }
 
+    func testOpeningSpaceSavedReconcilesAnAlreadyLoadedCleanupFolder() async {
+        let freshRead = expectation(description: "live cleanup refresh on opening Space Saved")
+        let model = model { request in
+            let fresh = request.url?.query == "reconcile=true"
+            if fresh { freshRead.fulfill() }
+            let count = fresh ? 2 : 1
+            return (200, Data(#"{"instance":"engine","revision":\#(count),"facts":{"file_count":\#(count),"total_size_bytes":20}}"#.utf8))
+        }
+        await model.cleanup.refresh(model.client, reconcile: false, retry: false).value
+        XCTAssertEqual(model.cleanup.facts?.fileCount, 1)
+        let page = Task { await model.follow(model.cleanup, reconcile: true) }
+        defer { page.cancel() }
+        await fulfillment(of: [freshRead], timeout: 5)
+        await model.cleanup.refresh(model.client, reconcile: false, retry: false).value
+        XCTAssertEqual(model.cleanup.facts?.fileCount, 2)
+    }
+
     func testSummaryMakesTheServerReachableAndReachesTheListenerWithoutAWindowRead() async {
         var heard: MainWindowFacts?
         let model = model { request in

@@ -26,6 +26,7 @@ struct BackupDeletion: Decodable, Sendable, Equatable {
 
     let state: State
     let totalCount: Int?
+    let totalBytes: Int64?
     let deletedCount: Int
     let freedBytes: Int64
     let keptCount: Int
