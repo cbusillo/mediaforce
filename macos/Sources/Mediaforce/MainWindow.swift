@@ -258,8 +258,12 @@ final class MainWindowModel {
         await store.follow(client, live: watchingSummary, reconcile: reconcile)
     }
 
-    func refreshAfterAction() async {
-        reconcileLiveSummary()
+    func refreshAfterAction(detail prefix: String? = nil) async {
+        reconcileLiveSummary(includeDetails: false)
+        if let prefix {
+            items[prefix]?.reconcile(client)
+            samples[prefix]?.reconcile(client)
+        }
         if !watchingSummary { await refreshSummary() }
     }
 

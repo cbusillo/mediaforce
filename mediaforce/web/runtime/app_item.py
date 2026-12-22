@@ -7,7 +7,7 @@ player streams each file a few seconds at a time; see player_stream.
 
 import json
 from dataclasses import asdict
-from time import time
+from datetime import UTC, datetime
 from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -19,7 +19,7 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_readonly_db
 from mediaforce.core.db_tables import library_items, motion_keep_decisions, staged_artifacts
 from mediaforce.core.type_defs import int_value
-from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
+from mediaforce.library.candidate_selection import candidate_hold_deadline, encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
 from mediaforce.library.movie_workflow import classify_movie_path, missing_movie_state
 from mediaforce.library.picture_damage import current_picture_check
@@ -51,11 +51,13 @@ def item_payload(
         load_calibration_state: LoadCalibrationState | None = None,
         computers: Callable[[DBClient, MediaforceConfig], list[dict[str, Any]]] | None = None,
         watch_file: Callable[[Path], None] = lambda _: None,
+        now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Everything the item page shows for this prefix, or None when it names nothing in the library."""
+    now = now or datetime.now(UTC)
     with open_readonly_db(config.paths.db_path) as connection:
         scope = resolve_media_scope(connection, prefix, library_types=config.library_type_map)
-        decisions = encode_candidate_decisions(connection, config, prefixes=[scope.prefix])
+        decisions = encode_candidate_decisions(connection, config, prefixes=[scope.prefix], now=now)
         motion_holds = queue_motion_holds(connection, decisions)
         workflow = build_folder_workflow_state(
             connection,
@@ -74,7 +76,7 @@ def item_payload(
             for episode in load_season_episode_progress(connection, items, config=config)
         }
         ids = [item.item_id for item in items]
-        queue = (movie_queue_facts(connection, config, scope.prefix, ids, load_calibration_state, now=time(),
+        queue = (movie_queue_facts(connection, config, scope.prefix, ids, load_calibration_state, now=now.timestamp(),
                                   computers=computers(connection, config) if computers else ())
                  if not title_kept and scope.kind in {"movie_title", "movie_file"} and load_calibration_state is not None else None)
         sources = {row.id: row for row in connection.execute(select(
@@ -191,7 +193,9 @@ def item_payload(
             "held_copy": _held_copy_facts(config, stage, watch_file),
         })
     files.sort(key=lambda row: (row["episode"] is None, row["season"] or 0, row["episode"] or 0, row["name"]))
+    deadline = candidate_hold_deadline(decisions)
     return {
+        "valid_until": deadline.isoformat() if deadline else None,
         "season_redo": redo_facts,
         "prefix": scope.prefix,
         "domain": scope.domain,

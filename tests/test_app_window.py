@@ -1397,6 +1397,8 @@ def test_library_rebuilds_when_an_acquisition_hold_expires(window_config: Mediaf
         [decision] = project_candidates(db, config, prefixes=["tv"], now=now)
         expected = min(reason.release_at for reason in decision.hold_reasons if reason.release_at is not None)
     app = create_app(window_config.paths.config_path)
+    read_detail = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    detail_request = Request({"type": "http", "method": "GET"})
 
     class Clock(datetime):
         @classmethod
@@ -1413,7 +1415,15 @@ def test_library_rebuilds_when_an_acquisition_hold_expires(window_config: Mediaf
                 assert datetime.fromisoformat(summary.headers["X-Mediaforce-Valid-Until"]) == expected
                 assert "recent_acquisition" in json.loads(summary.body)["facts"]["kept_original"]["held"][0]["reasons"]
 
+                details = {kind: await read_detail(kind, "tv/New Show/Season 1", detail_request)
+                           for kind in ("item", "sample")}
+                assert all(datetime.fromisoformat(fact.headers["X-Mediaforce-Valid-Until"]) == expected for fact in details.values())
+
                 now = expected
+                for detail_kind, earlier in details.items():
+                    latest = await read_detail(detail_kind, "tv/New Show/Season 1", detail_request)
+                    assert latest.status_code == 200
+                    assert latest.headers["X-Mediaforce-Revision"] != earlier.headers["X-Mediaforce-Revision"]
                 after = await app.state.summary_read.response(name="library-tv")
                 assert after.status_code == 200
                 assert after.headers["X-Mediaforce-Revision"] != before.headers["X-Mediaforce-Revision"]

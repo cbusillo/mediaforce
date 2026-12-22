@@ -88,7 +88,11 @@ struct MediaforceClient: Sendable {
         var request = URLRequest(url: baseURL.appending(path: "api/app/facts/\(topic)"))
         request.httpMethod = "HEAD"
         request.timeoutInterval = Self.factsTimeout
-        _ = try? await session.data(for: request)
+        for _ in 0..<2 {
+            guard !Task.isCancelled else { return }
+            if let (_, response) = try? await session.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 204 { return }
+        }
     }
 
     @MainActor

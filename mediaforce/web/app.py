@@ -74,7 +74,7 @@ from mediaforce.library.other_profiles import OTHER_FOLDER_SCOPE_MAX_ITEMS
 from mediaforce.library.planner import build_manifest_item
 from mediaforce.library.representatives import RepresentativeSelection, load_representative_selection, \
     public_representative_item
-from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, encode_candidate_decisions, project_candidates, \
+from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, candidate_hold_deadline, encode_candidate_decisions, project_candidates, \
     scope_lifecycle_payload_from_decisions
 from mediaforce.library.motion_holds import queue_motion_holds
 from mediaforce.hosts.types import HostSetupResult
@@ -249,6 +249,7 @@ from mediaforce.web.runtime.job_runtime import JobRuntimeDeps, active_scan_from_
     CalibrationQueueRuntimeDeps, calibration_queue_worker_loop as runtime_calibration_queue_worker_loop, \
     calibration_job_belongs_to_current_process as runtime_calibration_job_belongs_to_current_process, \
     calibration_job_compatibility_key as runtime_calibration_job_compatibility_key, \
+    calibration_notice_deadline, \
     dispatch_calibration_job as runtime_dispatch_calibration_job, \
     expire_calibration_job as runtime_expire_calibration_job, \
     load_job_state as runtime_load_job_state, \
@@ -869,11 +870,12 @@ def create_app(
             "metric_status_copy": _metric_status_copy(metric_support),
         }
 
-    def _folder_status_payload(normalized_prefix: str, config: MediaforceConfig) -> dict[str, Any]:
+    def _folder_status_payload(normalized_prefix: str, snapshot: MediaforceConfig, now: datetime) -> dict[str, Any]:
         return folder_status_payload(
-            config,
+            snapshot,
             normalized_prefix,
             probe_path=probe_detail_file,
+            now=now,
             load_exact_job_state=_load_job_state,
             load_overlapping_job_state=_load_overlapping_job_state,
             load_retryable_sample_job_state=_load_retryable_sample_job_state,
@@ -881,7 +883,7 @@ def create_app(
             load_active_encode_job_for_prefix=load_active_encode_job_for_prefix,
             page_state=lambda connection, prefix, workflow, staged_integrity, lifecycle: folder_page_state(
                 connection,
-                config,
+                snapshot,
                 prefix,
                 workflow,
                 _page_state_sources(),
@@ -1451,20 +1453,20 @@ def create_app(
         retry_host_connection_action=_retry_host_connection_action,
     )
 
-    def _sample_inputs_for_folder(normalized_prefix: str, config: MediaforceConfig) -> dict[str, Any] | None:
-        with open_readonly_db(config.paths.db_path) as connection:
-            media_scope = resolve_media_scope(connection, normalized_prefix, library_types=config.library_type_map)
-            media_scope = media_scope.for_display(catalog_media_names(connection, config.library_type_map))
-            summary = inspect_prefix(connection, config, normalized_prefix)
+    def _sample_inputs_for_folder(normalized_prefix: str, snapshot: MediaforceConfig, now: datetime) -> dict[str, Any] | None:
+        with open_readonly_db(snapshot.paths.db_path) as connection:
+            media_scope = resolve_media_scope(connection, normalized_prefix, library_types=snapshot.library_type_map)
+            media_scope = media_scope.for_display(catalog_media_names(connection, snapshot.library_type_map))
+            summary = inspect_prefix(connection, snapshot, normalized_prefix)
             if not summary.get("item_count"):
                 return None
-            representative_selection = load_representative_selection(connection, config, normalized_prefix)
+            representative_selection = load_representative_selection(connection, snapshot, normalized_prefix)
             if representative_selection is None:
                 return None
             sample_item = representative_selection.primary_item()
-            advice_state = _load_advice_state(config, normalized_prefix)
-            pending_proposal_raw = _load_pending_proposal(config, normalized_prefix)
-            calibration = _load_calibration_state(config, normalized_prefix)
+            advice_state = _load_advice_state(snapshot, normalized_prefix)
+            pending_proposal_raw = _load_pending_proposal(snapshot, normalized_prefix)
+            calibration = _load_calibration_state(snapshot, normalized_prefix)
             if calibration and calibration.get("job_id"):
                 # The sample's job leaves the page payload an hour after it finishes, so the
                 # saved sample carries its own finish time for ordering against other work.
@@ -1472,15 +1474,10 @@ def create_app(
                 if calibration_sample_job is not None:
                     calibration["sample_finished_at"] = calibration_sample_job.get("finished_at")
             resolved_policy = object_dict(sample_item.get("resolved_policy"))
-            policy_source = (
-                _apply_policy_fragment(resolved_policy, object_dict(calibration.get("policy")))
-                if calibration
-                else resolved_policy
-            )
             lifecycle_decisions = (
-                project_candidates(connection, config, prefixes=[normalized_prefix])
+                project_candidates(connection, snapshot, prefixes=[normalized_prefix], now=now)
                 if media_scope.domain == "movie" or media_scope.kind == "tv_series"
-                else encode_candidate_decisions(connection, config, prefixes=[normalized_prefix])
+                else encode_candidate_decisions(connection, snapshot, prefixes=[normalized_prefix], now=now)
             )
             motion_holds = queue_motion_holds(connection, lifecycle_decisions)
             lifecycle = (
@@ -1500,7 +1497,7 @@ def create_app(
         )
         video_policy = object_dict(policy.get("video"))
         item_runtime_seconds = float_value(sample_item.get("duration_seconds")) or None
-        persisted_policy_default = {} if calibration or pending_proposal_raw else config.video
+        persisted_policy_default = {} if calibration or pending_proposal_raw else snapshot.video
         operator_intent = operator_intent_from_policy(
             video_policy,
             default_video_policy=persisted_policy_default,
@@ -1508,26 +1505,26 @@ def create_app(
             subtitle_policy=object_dict(policy.get("subtitle")),
         )
         resolved_operator_intent = operator_intent.to_payload(item_runtime_seconds=item_runtime_seconds)
-        budget_item = {
+        budget_item: dict[str, Any] = {
             **sample_item,
             "resolved_policy": policy,
-            "output_container": config.output_container,
+            "output_container": snapshot.output_container,
             "target_size_provenance": target_size_provenance(
-                source_config=config,
+                source_config=snapshot,
                 rel_path=str(sample_item.get("rel_path") or normalized_prefix),
                 effective_policy=policy,
                 duration_seconds=item_runtime_seconds,
             ),
         }
         if media_scope.match == "exact_item":
-            with open_db(config.paths.db_path) as connection:
+            with open_db(snapshot.paths.db_path) as connection:
                 target_provenance_blocker = exact_item_target_provenance_blocker(connection, budget_item)
             if target_provenance_blocker is not None:
                 budget_item["target_size_provenance"]["blocker"] = target_provenance_blocker.to_payload()
         stream_budget = resolve_stream_budget_ledger(
             budget_item,
-            default_video_policy=config.video,
-            output_container=config.output_container,
+            default_video_policy=snapshot.video,
+            output_container=snapshot.output_container,
             resolved_size_goal=operator_intent.size_goal.resolve(item_runtime_seconds),
             prefer_persisted=False,
         )
@@ -1541,7 +1538,7 @@ def create_app(
             subtitle_policy=object_dict(policy.get("subtitle")),
             normalized_track_extra_bytes=int_value(stream_budget.size_goal.get("normalized_track_extra_bytes")),
             requested_budget_bytes=int_value(object_dict(size_target_analysis).get("budget_bytes")),
-            fallback_size_policy=object_dict(resolved_policy.get("video")) or config.video,
+            fallback_size_policy=object_dict(resolved_policy.get("video")) or snapshot.video,
         )
         return {
             "prefix": normalized_prefix,
@@ -1554,10 +1551,11 @@ def create_app(
             "resolved_operator_intent": resolved_operator_intent,
             "compression_intent_options": compression_intent_options(operator_intent.compression_intent),
             "size_goal_options": size_goal_options,
-            "tallest_picture": tallest_picture(config.video),
+            "tallest_picture": tallest_picture(snapshot.video),
             "stream_budget_ledger": stream_budget.to_payload(),
             "encode_candidate_count": sum(motion_holds.queueable(decision) for decision in lifecycle_decisions),
             "lifecycle": lifecycle,
+            "hold_deadline": candidate_hold_deadline(lifecycle_decisions),
         }
 
     def _record_deleted_original_backups(removed_paths: list[Path]) -> None:
@@ -2201,10 +2199,10 @@ def create_app(
             "lifecycle": lifecycle,
         }
 
-    def _audio_preset_payload(normalized_prefix: str, config: MediaforceConfig) -> dict[str, Any] | None:
-        approval = effective_production_approval(config, normalized_prefix, _load_calibration_state)
+    def _audio_preset_payload(normalized_prefix: str, snapshot: MediaforceConfig) -> dict[str, Any] | None:
+        approval = effective_production_approval(snapshot, normalized_prefix, _load_calibration_state)
         sample_policy = object_dict(approval.calibration.get("policy")) if approval and approval.current else None
-        return show_audio_preset_payload(config, normalized_prefix, sample_policy=sample_policy)
+        return show_audio_preset_payload(snapshot, normalized_prefix, sample_policy=sample_policy)
 
     def _decide_genre_sound(enabled: bool) -> dict[str, Any]:
         nonlocal config
@@ -2264,10 +2262,11 @@ def create_app(
 
     def _season_payloads(normalized_prefix: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         snapshot = _fresh_app_config()
-        folder = _sample_inputs_for_folder(normalized_prefix, snapshot)
+        now = datetime.now(UTC)
+        folder = _sample_inputs_for_folder(normalized_prefix, snapshot, now)
         if folder is None:
             return None
-        return folder, _folder_status_payload(normalized_prefix, snapshot)
+        return folder, _folder_status_payload(normalized_prefix, snapshot, now)
 
     def _app_sample_kind(prefix: str) -> str | None:
         return sample_approval_kind(
@@ -2279,7 +2278,18 @@ def create_app(
         payloads = _season_payloads(normalized_prefix)
         if payloads is None:
             return None
-        facts = with_first_sample_question(sample_facts(*payloads, review_dir=_fresh_app_config().paths.review_dir, watch_file=watch_detail_file), sample_start_waits.values())
+        folder, status = payloads
+        deps = _job_runtime_deps()
+        expirations = (folder["hold_deadline"], *(
+            calibration_notice_deadline(object_dict(status.get(key)), deps)
+            for key in ("exact_calibration_job", "calibration_job")
+        ))
+        deadline = min((value for value in expirations if value is not None), default=None)
+        facts = with_first_sample_question(
+            sample_facts(folder, status, review_dir=_fresh_app_config().paths.review_dir, watch_file=watch_detail_file),
+            sample_start_waits.values(),
+        )
+        facts["valid_until"] = deadline.isoformat() if deadline else None
         if preparing or normalized_prefix in sample_preparations:
             return {**facts, "state": "preparing_sample", "action": None, "failure": None, "approval_kind": None}
         return {**facts, "approval_kind": _app_sample_kind(normalized_prefix) if facts["state"] == "ready_to_compare" else None}
@@ -2532,9 +2542,9 @@ def create_app(
             if is_sample:
                 return _app_sample_payload(prefix)
             snapshot = _fresh_app_config()
-            return item_payload(snapshot, prefix, sound=partial(_audio_preset_payload, config=snapshot),
+            return item_payload(snapshot, prefix, sound=partial(_audio_preset_payload, snapshot=snapshot),
                                 load_calibration_state=_load_calibration_state, computers=_cached_computers,
-                                watch_file=watch_detail_file)
+                                watch_file=watch_detail_file, now=datetime.now(UTC))
 
         app_summary.retain_detail(f"{kind}/{prefix}", payload, _detail_inputs, inputs, *(() if is_sample else (_item_detail_inputs,)))
         return True
@@ -2796,8 +2806,8 @@ def _list_library_detail_cards(
     if not tv_roots:
         return []
     decisions = project_candidates(connection, config, prefixes=sorted(tv_roots), now=now)
-    if deadlines is not None:
-        deadlines.extend(hold.release_at for decision in decisions for hold in decision.hold_reasons if hold.release_at is not None)
+    if deadlines is not None and (hold_deadline := candidate_hold_deadline(decisions)) is not None:
+        deadlines.append(hold_deadline)
     return _folder_cards_for_group(
         config,
         connection,

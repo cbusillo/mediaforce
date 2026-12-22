@@ -212,7 +212,7 @@ struct SampleWork: View {
                 model.notice = .unanswered
             }
             working = false
-            await model.refreshAfterAction()
+            await model.refreshAfterAction(detail: prefix)
             await acted()
         }
     }

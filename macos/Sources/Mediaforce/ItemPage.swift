@@ -277,7 +277,7 @@ struct ItemPage: View {
             let result = try await model.client.keepCurrentEpisode(prefix, file: file)
             if !result.ok { notice = ActionNotice(title: title, message: result.message ?? ActionNotice.unanswered.message) }
         } catch { notice = .unanswered }
-        await model.refreshAfterAction()
+        await model.refreshAfterAction(detail: prefix)
     }
 
     private func changeRedo(_ action: MediaforceClient.SeasonRedoAction) async {
@@ -288,7 +288,7 @@ struct ItemPage: View {
             if let message = result.message { notice = ActionNotice(title: title, message: message) }
             else if !result.ok { notice = .unanswered }
         } catch { notice = .unanswered }
-        await model.refreshAfterAction()
+        await model.refreshAfterAction(detail: prefix)
     }
 
     private func run(_ action: WorkAction) async {
@@ -302,7 +302,7 @@ struct ItemPage: View {
         } catch {
             notice = .unanswered
         }
-        await model.refreshAfterAction()
+        await model.refreshAfterAction(detail: prefix)
     }
 
     private func send(_ action: WorkAction) async throws -> ItemActionResult {
@@ -326,7 +326,7 @@ struct ItemPage: View {
         } catch {
             notice = .unanswered
         }
-        await model.refreshAfterAction()
+        await model.refreshAfterAction(detail: prefix)
     }
 
     private func act(_ action: ItemAction, _ file: ItemFacts.File) async {
@@ -349,7 +349,7 @@ struct ItemPage: View {
         } catch {
             notice = .unanswered
         }
-        await model.refreshAfterAction()
+        await model.refreshAfterAction(detail: prefix)
     }
 
     private func save(_ change: ShowChoice) async {
@@ -363,7 +363,7 @@ struct ItemPage: View {
         } catch {
             notice = .unanswered
         }
-        await model.refreshAfterAction()
+        await model.refreshAfterAction(detail: prefix)
     }
 }
 

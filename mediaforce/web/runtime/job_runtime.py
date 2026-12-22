@@ -394,15 +394,15 @@ def _job_state_from_payload(
         if position is not None:
             payload["queue_position"] = position[0]
             payload["queue_depth"] = position[1]
-    if status in {"failed", "completed", "stopped"}:
-        finished_at = deps.parse_iso(payload.get("finished_at") or payload.get("started_at") or payload.get("created_at"))
-        if (
-                finished_at and
-                datetime.now(tz=UTC) - finished_at > deps.calibration_job_notice_after and
-                not retryable_saved_sample_job(payload)
-        ):
-            return None
-    return payload
+    deadline = calibration_notice_deadline(payload, deps)
+    return None if deadline is not None and datetime.now(UTC) >= deadline else payload
+
+
+def calibration_notice_deadline(payload: dict[str, Any], deps: JobRuntimeDeps) -> datetime | None:
+    if payload.get("status") not in {"failed", "completed", "stopped"} or retryable_saved_sample_job(payload):
+        return None
+    finished = deps.parse_iso(payload.get("finished_at") or payload.get("started_at") or payload.get("created_at"))
+    return finished + deps.calibration_job_notice_after if isinstance(finished, datetime) else None
 
 
 def load_retryable_sample_job_state(

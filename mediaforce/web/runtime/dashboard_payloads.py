@@ -1,5 +1,6 @@
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +160,7 @@ def folder_status_payload(
             [DBClient, str, Mapping[str, Any], Mapping[str, Any], Mapping[str, Any] | None], dict[str, Any]
         ] | None = None,
         probe_path: Callable[[Path], MediaPathProbe] = probe_media_path,
+        now: datetime | None = None,
 ) -> dict[str, Any]:
     """The folder's live status; `page_state` decides what the page leads with from the same reads."""
     with open_db(config.paths.db_path) as connection:
@@ -188,9 +190,9 @@ def folder_status_payload(
         folder_scan_job = load_scan_status(connection, config, normalized_prefix)
         # The same decisions the folder page reads, so the state and the page's counts agree.
         lifecycle_decisions = (
-            project_candidates(connection, config, prefixes=[normalized_prefix])
+            project_candidates(connection, config, prefixes=[normalized_prefix], now=now)
             if media_scope.domain == "movie" or media_scope.kind == "tv_series"
-            else encode_candidate_decisions(connection, config, prefixes=[normalized_prefix])
+            else encode_candidate_decisions(connection, config, prefixes=[normalized_prefix], now=now)
         )
         motion_holds = queue_motion_holds(connection, lifecycle_decisions)
         lifecycle = (

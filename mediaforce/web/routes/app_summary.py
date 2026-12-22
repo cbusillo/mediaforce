@@ -235,7 +235,7 @@ class AppSummaryRead:
                     if source not in observations:
                         observations[source] = source(connection)
                 inputs = tuple(observations[source] for source in topic.inputs)
-            except (OSError, SQLAlchemyError):
+            except (OSError, SQLAlchemyError, ValueError):
                 if not topic.unavailable:
                     LOGGER.exception("Unable to observe app facts for %s", name)
                     topic.invalidate()

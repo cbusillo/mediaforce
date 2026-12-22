@@ -8,6 +8,7 @@ from concurrent.futures import Future
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -21,7 +22,7 @@ from mediaforce.hosts.types import HostStatus
 from mediaforce.library.background_work import set_background_work_paused
 from mediaforce.library.calculation_reuse import LibraryCalculations
 from mediaforce.library import original_registration
-from mediaforce.web.app import create_app
+from mediaforce.web.app import DETAIL_PROGRESS_INTERVAL, create_app
 from mediaforce.web.routes import app_summary
 from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs
 from mediaforce.web.runtime import app_activity, app_computers, host_status
@@ -390,17 +391,16 @@ def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
 ) -> None:
     from threading import Event
 
-    from mediaforce.web import app as web_app
+    from mediaforce.web.app import _save_calibration_state
     from mediaforce.web.runtime.app_samples import SamplePreparations
 
-    monotonic = app_summary.monotonic
     offset = 0.0
-    monkeypatch.setattr(app_summary, "monotonic", lambda: monotonic() + offset)
+    monkeypatch.setattr("mediaforce.web.routes.app_summary.monotonic", lambda: monotonic() + offset)
     monkeypatch.setattr(app_summary, "DETAIL_RETENTION", 30)
     monkeypatch.setattr(app_summary, "DETAIL_PROBE_INTERVAL", 0)
     monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
     preparations = SamplePreparations()
-    monkeypatch.setattr(web_app, "SamplePreparations", lambda: preparations)
+    monkeypatch.setattr("mediaforce.web.app.SamplePreparations", lambda: preparations)
     prefix = "tv/Show/Season 1"
     topic = f"sample/{prefix}"
     with open_db(window_config.paths.db_path) as writer:
@@ -410,7 +410,7 @@ def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
     original, sample = clips / "original.mp4", clips / "sample.mp4"
     for clip in (original, sample):
         clip.touch()
-    web_app._save_calibration_state(window_config, prefix, {
+    _save_calibration_state(window_config, prefix, {
         "mode": "sample",
         "review_pairs": [{
             "source_clip": {"path": "/review-media/saved/clips/original.mp4"},
@@ -560,11 +560,9 @@ def test_sample_rechecks_a_staged_file_when_storage_returns(
 def test_live_detail_coalesces_progress_without_rounding_away_a_percent(
     window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from mediaforce.web import app as web_app
 
-    wall_clock = web_app.monotonic
     offset = 0.0
-    monkeypatch.setattr(web_app, "monotonic", lambda: wall_clock() + offset)
+    monkeypatch.setattr("mediaforce.web.app.monotonic", lambda: monotonic() + offset)
     monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
     prefix = "tv/Show/Season 1"
     path = f"{prefix}/Show.S01E01.mkv"
@@ -586,15 +584,36 @@ def test_live_detail_coalesces_progress_without_rounding_away_a_percent(
             assert json.loads(initial.body)["facts"]["files"][0]["percent_complete"] == 25
             await anext(changes)
             summary = await observer.response()
-            with open_db(db_path) as writer:
-                writer.execute(encode_jobs.update().values(progress_json=json.dumps({"percent_complete": 26, "current_item_rel_path": path})))
+            with open_db(db_path) as progress_writer:
+                progress_writer.execute(encode_jobs.update().values(progress_json=json.dumps({"percent_complete": 26, "current_item_rel_path": path})))
             assert await read("item", prefix, request) is initial
-            offset = web_app.DETAIL_PROGRESS_INTERVAL
+            offset = DETAIL_PROGRESS_INTERVAL
             revision = await _detail_revision(changes, f"item/{prefix}")
             update = json.loads((await read("item", prefix, request)).body)
             assert update["revision"] == revision
             assert update["facts"]["files"][0]["percent_complete"] == 26
             assert await observer.response() is summary
+        finally:
+            await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+
+def test_bad_detail_config_leaves_the_other_topics_readable(database: Path) -> None:
+    def invalid_config(_: DBClient) -> object:
+        raise ValueError("Invalid configuration")
+
+    async def check() -> None:
+        observer = AppSummaryRead(database, LibraryCalculations(), lambda: (), lambda: {"queue": "paused"})
+        observer.retain_detail("item/title", lambda: {}, invalid_config)
+        changes = observer.changes()
+        try:
+            opening = json.loads((await anext(changes)).removeprefix("data: "))
+            assert "summary" in opening["revisions"]
+            assert (await observer.response(name="item/title")).status_code == 500
+            assert json.loads((await observer.response()).body)["facts"]["queue"] == "paused"
         finally:
             await changes.aclose()
             await observer.finish()

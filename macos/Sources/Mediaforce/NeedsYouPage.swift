@@ -55,12 +55,12 @@ struct NeedsYouPage: View {
         .task { await model.follow(model.kindFacts) }
         .task(id: prefixes) {
             await withTaskGroup(of: Void.self) { group in
-                for prefix in prefixes { group.addTask { await model.follow(model.item(prefix), reconcile: true) } }
+                for prefix in prefixes { group.addTask { await model.follow(model.item(prefix)) } }
             }
         }
         .task(id: samples) {
             await withTaskGroup(of: Void.self) { group in
-                for prefix in samples { group.addTask { await model.follow(model.sample(prefix), reconcile: true) } }
+                for prefix in samples { group.addTask { await model.follow(model.sample(prefix)) } }
             }
         }
     }
@@ -86,7 +86,7 @@ struct NeedsYouPage: View {
                 return result.ok ? nil : ActionNotice(title: Words.kindRefusedTitle, message: Words.kindRefusal(result.code))
             }
         case .makeSample(let prefix):
-            act(item.id) { _ in
+            act(item.id, prefix: prefix) { _ in
                 if await model.makeSample(prefix)?.ok != true { open(.sample(prefix)) }
                 return nil
             }
@@ -94,7 +94,7 @@ struct NeedsYouPage: View {
     }
 
     private func answerFile(_ action: ItemAction, _ prefix: String, _ file: ItemFacts.File, item: String) {
-        act(item) {
+        act(item, prefix: prefix) {
             let result = try await $0.answer(action, in: prefix, for: file)
             guard result.ok else { return ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message)) }
             model.afterFileAnswer(action, file, in: prefix)
@@ -102,7 +102,7 @@ struct NeedsYouPage: View {
         }
     }
 
-    private func act(_ item: String, _ action: @escaping @MainActor (MediaforceClient) async throws -> ActionNotice?) {
+    private func act(_ item: String, prefix: String? = nil, _ action: @escaping @MainActor (MediaforceClient) async throws -> ActionNotice?) {
         working.insert(item)
         Task {
             do {
@@ -110,7 +110,7 @@ struct NeedsYouPage: View {
             } catch {
                 model.notice = .unanswered
             }
-            await model.refreshAfterAction()
+            await model.refreshAfterAction(detail: prefix)
             working.remove(item)
         }
     }
