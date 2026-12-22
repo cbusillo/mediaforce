@@ -1310,7 +1310,7 @@ def create_app(
 
     @contextmanager
     def _app_kind_snapshot(connection: DBClient, snapshot: MediaforceConfig) -> Iterator[object]:
-        inputs = _kind_inputs(connection)
+        inputs = snapshot.raw, snapshot.paths, _kind_inputs(connection), app_summary.reconciled_at
         with ExitStack() as stack:
             with kinds_lock:
                 stack.enter_context(kind_snapshot(connection, snapshot, _load_calibration_state, inputs=inputs))
@@ -1367,11 +1367,13 @@ def create_app(
         observed_at = datetime.now(UTC)
         with (open_readonly_db(snapshot.paths.db_path) as connection, library_calculations.request(connection),
               file_name_snapshot(connection, snapshot.library_type_map), _app_kind_snapshot(connection, snapshot) as kind_inputs):
+            deadlines: list[datetime] = []
+            cards = _list_library_detail_cards(snapshot, connection, window_summary=True, deadlines=deadlines, now=observed_at)
             payload = app_window_payload(
                 connection,
                 production_roots=snapshot.source_root_map.keys(),
                 library_types=snapshot.library_type_map,
-                season_cards=[asdict(card) for card in _list_library_detail_cards(snapshot, connection, window_summary=True)],
+                season_cards=[asdict(card) for card in cards],
                 library_questions=partial(library_questions, connection, snapshot, file_calculations, partial(_catalog_title_rows, connection, snapshot)),
                 file_sample_cards=partial(library_file_sample_cards, connection, snapshot, _page_state_sources()),
                 sample_retries=partial(_remaking_samples, connection),
@@ -1383,34 +1385,37 @@ def create_app(
                 library=library,
             )
             if library:
-                payload["valid_until"] = _library_deadline(connection, observed_at)
+                payload["valid_until"] = _library_deadline(connection, observed_at, deadlines)
             else:
                 payload["work"]["needs_genre_sound_decision"] = snapshot.needs_genre_sound_decision
                 payload["original_previews"] = list_original_previews(snapshot, snapshot=connection)
             return payload
 
-    def _library_deadline(connection: DBClient, now: datetime) -> str | None:
+    def _library_deadline(connection: DBClient, now: datetime, deadlines: list[datetime]) -> str | None:
         progress = calibration_jobs_table.c.progress_json
         retry_at = case((func.json_valid(progress), func.json_extract(progress, "$.retry_not_before")))
         deadline = connection.scalar(select(func.min(func.unixepoch(retry_at))).where(
             calibration_jobs_table.c.status.in_(SAMPLE_WAITING_STATUSES), func.unixepoch(retry_at) > now.timestamp(),
         ))
-        return datetime.fromtimestamp(deadline, UTC).isoformat() if isinstance(deadline, int) else None
+        if isinstance(deadline, int):
+            deadlines.append(datetime.fromtimestamp(deadline, UTC))
+        return min(deadlines).isoformat() if deadlines else None
 
     def _library_titles(kind: str) -> dict[str, Any]:
         snapshot = _fresh_app_config()
         with (open_readonly_db(snapshot.paths.db_path) as connection, library_calculations.request(connection),
               _app_kind_snapshot(connection, snapshot)):
-            valid_until = _library_deadline(connection, datetime.now(UTC))
+            now = datetime.now(UTC)
+            deadlines: list[datetime] = []
             if kind == "tv":
-                cards = [asdict(card) for card in _list_library_detail_cards(snapshot, connection)]
+                cards = [asdict(card) for card in _list_library_detail_cards(snapshot, connection, deadlines=deadlines, now=now)]
                 facts = tv_title_facts(connection, library_types=snapshot.library_type_map, season_cards=cards,
                                        remaking_samples=_remaking_samples(connection, cards))
             else:
                 catalog = _movie_library(connection, window_config=snapshot) if kind == "movies" else _other_library(connection, window_config=snapshot)
                 titles = catalog["titles" if kind == "movies" else "work_units"]
                 facts = catalog_title_facts(_catalog_sample_status(connection, titles), truncated=bool(catalog.get("catalog_truncated")))
-            return {**facts, "valid_until": valid_until}
+            return {**facts, "valid_until": _library_deadline(connection, now, deadlines)}
 
     register_dashboard_routes(
         app,
@@ -2937,7 +2942,10 @@ def _reset_folder_card_cache() -> None:
         _REPRESENTATIVE_SELECTION_CACHE.clear()
 
 
-def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient, *, window_summary: bool = False) -> list[FolderCard]:
+def _list_library_detail_cards(
+        config: MediaforceConfig, connection: DBClient, *, window_summary: bool = False,
+        deadlines: list[datetime] | None = None, now: datetime | None = None,
+) -> list[FolderCard]:
     tv_roots = {
         root
         for root, library_type in config.library_type_map.items()
@@ -2945,6 +2953,9 @@ def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient, *
     }
     if not tv_roots:
         return []
+    decisions = project_candidates(connection, config, prefixes=sorted(tv_roots), now=now)
+    if deadlines is not None:
+        deadlines.extend(hold.release_at for decision in decisions for hold in decision.hold_reasons if hold.release_at is not None)
     return _folder_cards_for_group(
         config,
         connection,
@@ -2952,7 +2963,7 @@ def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient, *
         minimum_recommended_savings_bytes=None,
         media_roots=tv_roots,
         window_summary=window_summary,
-        candidate_decisions=project_candidates(connection, config, prefixes=sorted(tv_roots)),
+        candidate_decisions=decisions,
     )
 
 

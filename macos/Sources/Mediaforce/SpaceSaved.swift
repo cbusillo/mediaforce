@@ -24,8 +24,13 @@ struct SpaceSavedPage: View {
                         StaleNotice(connection: .failing, lastHeard: lastHeard)
                             .padding(.horizontal, -34)
                     }
-                    SavingsSummary(facts: facts, totals: model.library.facts?.library ?? .empty, listing: listing, machines: model.computers, posters: model.posters,
-                                   backupBytes: backupFolder.totalSizeBytes)
+                    LibraryFactsNotice(model: model)
+                    if let library = model.library.facts {
+                        SavingsSummary(facts: facts, totals: library.library, listing: listing, machines: model.computers,
+                                       posters: model.posters, backupBytes: backupFolder.totalSizeBytes)
+                    } else if !model.library.failed {
+                        ProgressView()
+                    }
                     VStack(alignment: .leading, spacing: 18) {
                         DeleteBackups(status: BackupsStatus(cleanup: backupFolder, asking: asking), model: model,
                                       readNotice: cleanupReadNotice) {

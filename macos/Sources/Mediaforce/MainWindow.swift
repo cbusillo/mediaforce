@@ -133,7 +133,7 @@ final class MainWindowModel {
     }
 
     func refreshKinds() async {
-        await kindFacts.refresh(client, reconcile: true, retry: false).value
+        await kindFacts.refresh(client, reconcile: true, retry: watchingSummary).value
     }
 
     func watchWindow() async {

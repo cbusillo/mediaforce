@@ -20,15 +20,15 @@ struct LibraryPage: View {
                 }
                 if let library = model.library.facts {
                     StorageBar(library: library.library, saved: facts.spaceSaved.bytes, kind: .everything, listing: listing, open: open)
+                    Button("Browse all", action: { open(.media) }).buttonStyle(QuietLinkStyle())
+                    FinishedShelf(items: recentlyFinished(facts), posters: model.posters, open: open)
+                    if !library.approvedNotStarted.isEmpty {
+                        SampleShelf(facts: facts, samples: library.approvedNotStarted, posters: model.posters) { open(.sample($0)) }
+                    }
+                    BiggestTable(titles: library.biggestNotStarted, samples: facts.samples.waitingOnYou, posters: model.posters, open: open)
                 }
-                Button("Browse all", action: { open(.media) }).buttonStyle(QuietLinkStyle())
-                FinishedShelf(items: recentlyFinished(facts), posters: model.posters, open: open)
-                if let library = model.library.facts, !library.approvedNotStarted.isEmpty {
-                    SampleShelf(facts: facts, samples: library.approvedNotStarted, posters: model.posters) { open(.sample($0)) }
-                }
-                BiggestTable(titles: model.library.facts?.biggestNotStarted ?? [],
-                             samples: facts.samples.waitingOnYou, posters: model.posters, open: open)
             }
+            LibraryFactsNotice(model: model)
             if listing.loading { ProgressView() }
             ForEach(listing.unavailable) { kind in
                 Text(Words.libraryReadFailure(kind, hasPrevious: listing.hasLoaded(kind)))
@@ -43,5 +43,16 @@ struct LibraryPage: View {
         }
         .task { await listing.follow() }
         .task { await model.follow(model.library) }
+    }
+}
+
+
+struct LibraryFactsNotice: View {
+    let model: MainWindowModel
+
+    var body: some View {
+        if model.library.failed {
+            StaleNotice(connection: .failing, lastHeard: model.library.lastHeard)
+        }
     }
 }

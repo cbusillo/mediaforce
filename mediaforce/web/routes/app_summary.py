@@ -76,6 +76,7 @@ class AppSummaryRead:
         self.add_topic("summary", payload, lambda _: external_inputs(), exclude={"library_item_evidence_state"})
         self._now = now
         self._checked_at = float("-inf")
+        self.reconciled_at = float("-inf")
         self._last_clock: datetime | None = None
         self._streaming = True
 
@@ -135,6 +136,8 @@ class AppSummaryRead:
                 topic.invalidate()
                 if refresh_due:
                     topic.reconciled_at = now
+                    if now - self.reconciled_at >= OBSERVATION_INTERVAL:
+                        self.reconciled_at = now
             topic.unavailable = False
         self._last_clock = clock
         if only is None:

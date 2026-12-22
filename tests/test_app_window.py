@@ -1,9 +1,9 @@
 import asyncio
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from unittest.mock import patch
 
@@ -1212,6 +1212,95 @@ def test_library_facts_share_one_build_and_ignore_encode_progress(window_config:
                 assert "samples" not in savings
         finally:
             await changes.aclose()
+            await app.state.summary_read.finish()
+
+    asyncio.run(check())
+
+
+def test_kind_facts_do_not_keep_a_config_snapshot_that_lost_a_settings_race(window_config: MediaforceConfig) -> None:
+    from mediaforce.tuning.size_goals import tallest_picture
+
+    with open_db(window_config.paths.db_path):
+        pass
+    app = create_app(window_config.paths.config_path)
+    stale = load_config(window_config.paths.config_path)
+    settings = window_config.paths.runtime_settings_path
+    settings.parent.mkdir(parents=True, exist_ok=True)
+
+    def write_during_first_build(config_path: Path) -> MediaforceConfig:
+        if settings.exists():
+            return load_config(config_path)
+        settings.write_text(json.dumps({"video": {"max_height": 720, "resolution_intent_mode": "max_height"}}))
+        return stale
+
+    async def check() -> None:
+        try:
+            with patch.object(web_app, "load_config", side_effect=write_during_first_build):
+                await app.state.summary_read.response(name="kinds")
+                fresh = json.loads((await app.state.summary_read.response(name="kinds")).body)["facts"]
+            expected = tallest_picture(load_config(window_config.paths.config_path).video)
+            assert expected != tallest_picture(stale.video)
+            assert fresh["tallest_picture"] == expected
+        finally:
+            await app.state.summary_read.finish()
+
+    asyncio.run(check())
+
+
+def test_reconciling_kinds_rechecks_nested_review_files(window_config: MediaforceConfig) -> None:
+    with open_db(window_config.paths.db_path):
+        pass
+    clip = window_config.paths.review_dir / "run" / "item-00" / "review.mkv"
+    clip.parent.mkdir(parents=True)
+    clip.touch()
+    app = create_app(window_config.paths.config_path)
+
+    def available(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"kinds": [], "sample_available": clip.exists()}
+
+    async def check() -> None:
+        try:
+            with patch.object(web_app, "kinds_payload", side_effect=available):
+                first = await app.state.summary_read.response(name="kinds")
+                clip.unlink()
+                repaired = await app.state.summary_read.response(name="kinds", reconcile=True)
+            assert json.loads(first.body)["facts"]["sample_available"]
+            assert not json.loads(repaired.body)["facts"]["sample_available"]
+        finally:
+            await app.state.summary_read.finish()
+
+    asyncio.run(check())
+
+
+def test_library_rebuilds_when_an_acquisition_hold_expires(window_config: MediaforceConfig) -> None:
+    from mediaforce.library.candidate_selection import project_candidates
+
+    _enable_library_types(window_config)
+    now = datetime.now(UTC)
+    with open_db(window_config.paths.db_path) as db:
+        _item(db, "tv/New Show/Season 1/episode.mkv")
+        db.execute(library_items.update().values(discovered_at=now.isoformat(), mtime_ns=int(now.timestamp() * 1e9)))
+        config = load_config(window_config.paths.config_path)
+        [decision] = project_candidates(db, config, prefixes=["tv"], now=now)
+        expected = min(reason.release_at for reason in decision.hold_reasons if reason.release_at is not None)
+    app = create_app(window_config.paths.config_path)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromtimestamp(now.timestamp(), tz)
+
+    async def check() -> None:
+        nonlocal now
+        try:
+            with patch.object(web_app, "datetime", Clock), patch.object(app.state.summary_read, "_now", lambda: now):
+                before = await app.state.summary_read.response(name="library-tv")
+                assert datetime.fromisoformat(before.headers["X-Mediaforce-Valid-Until"]) == expected
+                now = expected
+                after = await app.state.summary_read.response(name="library-tv")
+                assert after.status_code == 200
+                assert after.headers["X-Mediaforce-Revision"] != before.headers["X-Mediaforce-Revision"]
+        finally:
             await app.state.summary_read.finish()
 
     asyncio.run(check())

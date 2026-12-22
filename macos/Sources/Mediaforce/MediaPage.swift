@@ -42,8 +42,11 @@ struct MediaPage: View {
         PageFrame(title: scope.title,
                   subtitle: listing.hasLoaded || !rows.isEmpty ? Words.shown(visible.count, of: rows.count, "item") : "",
                   scrolls: view != .table) {
-            if case .library(let kind) = scope, kind != .everything, let library = model.library.facts?.library {
-                StorageBar(library: library, saved: model.summary?.spaceSaved.bytes ?? 0, kind: kind, listing: listing)
+            if case .library(let kind) = scope, kind != .everything {
+                if let library = model.library.facts?.library {
+                    StorageBar(library: library, saved: model.summary?.spaceSaved.bytes ?? 0, kind: kind, listing: listing)
+                }
+                LibraryFactsNotice(model: model)
             }
             if rows.contains(where: { $0.state == .cannotCompressYet }) {
                 Text(Words.cannotCompressVRYet).foregroundStyle(.secondary)
