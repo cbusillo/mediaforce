@@ -305,6 +305,8 @@ def test_remakes_and_output_analysis_preserve_historical_original_reads(connecti
         staged = tmp_path / f"output-{label}.mkv"
         staged.write_bytes(label.encode() * 20)
         connection.execute(update(staged_artifacts).values(staging_path=str(staged), promoted_at=None,
+                                                           staging_size_bytes=staged.stat().st_size,
+                                                           staging_mtime_ns=staged.stat().st_mtime_ns,
                                                            validated_at=timestamp(), validation_json='{"passed":true}'))
         assert load_source_evidence(connection, history["id"]).traits == original.traits
         promote_one_item(connection, _config(tmp_path), {"library_item_id": history["id"], "source_path": str(history["path"]),
@@ -750,6 +752,8 @@ def test_publish_missing_source_keeps_previous_success_behavior(connection: DBCl
     staging = tmp_path / "ready.mkv"
     staging.write_bytes(b"ready output")
     connection.execute(update(staged_artifacts).values(staging_path=str(staging), promoted_at=None,
+                                                       staging_size_bytes=staging.stat().st_size,
+                                                       staging_mtime_ns=staging.stat().st_mtime_ns,
                                                        validated_at=timestamp(), validation_json='{"passed":true}'))
     recorded: list[tuple[str, dict[str, Any]]] = []
     vanished = False

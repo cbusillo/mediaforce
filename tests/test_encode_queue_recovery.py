@@ -42,6 +42,7 @@ from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.ops import controller_deploy
 from mediaforce.core.db import DBClient, open_db
 from mediaforce.encoding.streams import opus_audio_filter
+from mediaforce.encoding.staging import UnverifiedStagedCopy
 from mediaforce.library.background_work import set_background_work_paused
 from mediaforce.library.candidate_selection import encode_candidate_decisions, project_candidates, \
     scope_lifecycle_payload, scope_lifecycle_payload_from_decisions
@@ -13817,8 +13818,14 @@ raise SystemExit(0)
             self.assertEqual(staging_path.read_text(), "remuxed")
             self.assertEqual(recorded_stat_row["staging_size_bytes"], repaired_stat.st_size)
             self.assertEqual(recorded_stat_row["staging_mtime_ns"], repaired_stat.st_mtime_ns)
+            os.utime(staging_path, ns=(repaired_stat.st_atime_ns, repaired_stat.st_mtime_ns + 5_000_000))
+            with patch("mediaforce.execution.probe_media", return_value=repaired_probe):
+                self.assertTrue(execution.validate_one_item(connection, self.config, item)["passed"])
+            refreshed = self._staged_artifact_value(connection, item_id, staged_artifacts.c.staging_mtime_ns)
+            assert refreshed is not None
+            self.assertEqual(refreshed["staging_mtime_ns"], staging_path.stat().st_mtime_ns)
 
-    def test_validate_one_item_reconciles_stat_left_stale_by_prior_container_repair(self) -> None:
+    def test_validate_one_item_refuses_a_drifted_legacy_repair_without_content_proof(self) -> None:
         readable_probe = ProbeSummary(
             duration_seconds=120.0,
             video_codec="av1",
@@ -13836,12 +13843,9 @@ raise SystemExit(0)
             subtitle_summary_json="[]",
         )
         self.config.raw["validation"] = {"require_size_reduction": True}
-        cases = (
-            ("explained", len("remuxed"), True),
-            ("unexplained", len("remuxed") + 1, False),
-        )
+        cases = (("matching", len("remuxed")), ("different", len("remuxed") + 1))
         with open_db(self.config.paths.db_path) as connection:
-            for label, prior_validated_size, expect_reconciled in cases:
+            for label, prior_validated_size in cases:
                 with self.subTest(label):
                     source_path = self._create_source_file(f"episode-prior-repair-{label}.mkv")
                     staging_path = self._staging_path(f"episode-prior-repair-{label}.mkv")
@@ -13870,10 +13874,10 @@ raise SystemExit(0)
                         "duration_seconds": 120.0,
                         "subtitle_summary": [],
                     }
-                    with patch("mediaforce.execution.probe_media", return_value=readable_probe):
-                        validation = execution.validate_one_item(connection, self.config, item)
-
-                    self.assertTrue(validation["passed"])
+                    with patch("mediaforce.execution.probe_media", return_value=readable_probe) as probe:
+                        with self.assertRaises(UnverifiedStagedCopy):
+                            execution.validate_one_item(connection, self.config, item)
+                    probe.assert_not_called()
                     recorded_stat_row = self._staged_artifact_value(
                         connection,
                         item_id,
@@ -13881,15 +13885,8 @@ raise SystemExit(0)
                         staged_artifacts.c.staging_mtime_ns,
                     )
                     assert recorded_stat_row is not None
-                    current_stat = staging_path.stat()
-                    if expect_reconciled:
-                        self.assertEqual(validation["container_metadata_repair"]["record_reconciled"], True)
-                        self.assertEqual(recorded_stat_row["staging_size_bytes"], current_stat.st_size)
-                        self.assertEqual(recorded_stat_row["staging_mtime_ns"], current_stat.st_mtime_ns)
-                    else:
-                        self.assertNotIn("container_metadata_repair", validation)
-                        self.assertEqual(recorded_stat_row["staging_size_bytes"], len("encoded-before-remux"))
-                        self.assertEqual(recorded_stat_row["staging_mtime_ns"], 1)
+                    self.assertEqual(recorded_stat_row["staging_size_bytes"], len("encoded-before-remux"))
+                    self.assertEqual(recorded_stat_row["staging_mtime_ns"], 1)
 
     def test_validate_one_item_keeps_original_when_remux_candidate_fails_validation(self) -> None:
         source_path = self._create_source_file("episode-remux-candidate-fails.mkv")

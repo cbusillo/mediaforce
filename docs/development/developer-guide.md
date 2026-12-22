@@ -252,8 +252,9 @@ and publishing. An in-progress file finishes safely. Resume picks up waiting
 files in the controller’s work window. Temporary holds retry with increasing
 delays, and unknown failures retry a few times before asking. If storage
 changes the compressed copy’s modification time, Mediaforce can proceed only
-when the full-file digest from that encode still matches. Otherwise the file
-appears in Needs You with the option to make it again. Changed
+when its bytes match the full-file digest from that encode or its checked
+container repair. Otherwise the file appears in Needs You with the option
+to make it again. Changed
 approvals, failed checks and file conflicts stay with that file, and sample
 outputs never publish. Files kept original after repeated failed checks or an
 oversized copy say why and stop asking. Rollback copies stay until the user

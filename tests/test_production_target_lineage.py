@@ -494,7 +494,8 @@ def test_real_promotion_transaction_owns_receipt_and_rollback(
         source.write_bytes(b"original fixture")
         output.write_bytes(b"encoded fixture")
         item.update(source_path=str(source), media_root="tv")
-        stage.update(staging_path=str(output), promoted_at=None, promoted_path=None)
+        stage.update(staging_path=str(output), staging_size_bytes=output.stat().st_size,
+                     staging_mtime_ns=output.stat().st_mtime_ns, promoted_at=None, promoted_path=None)
         connection.execute(
             update(staged_artifacts)
             .where(staged_artifacts.c.library_item_id == 1)

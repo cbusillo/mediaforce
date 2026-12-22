@@ -373,6 +373,9 @@ extension NeedsYouItem {
                 NeedsYouAnswer(title: Words.makeItAgain, action: .file(.makeAgain, prefix: season, file: file)),
             ]
         }
+        if file.needsRemake {
+            answers.append(NeedsYouAnswer(title: Words.makeItAgain, action: .file(.makeAgain, prefix: season, file: file)))
+        }
         if file.heldForUnconfirmedStop {
             line = answers.isEmpty ? Words.heldFileAsk(file) : "\(line) \(Words.heldFileAsk(file))"
             answers.append(NeedsYouAnswer(title: Words.tryHeldFileAgain, action: .file(.releaseHold, prefix: season, file: file)))

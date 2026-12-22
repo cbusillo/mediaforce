@@ -4,6 +4,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Collection
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +18,16 @@ from mediaforce.core.media_storage import probe_media_path
 from mediaforce.core.type_defs import object_dict, object_list
 from mediaforce.core.utils import file_fingerprint, timestamp
 from mediaforce.encoding.encode_queue import load_active_encode_jobs_for_prefix, load_queue_state
-from mediaforce.encoding.delivery_lock import delivery_lock
-from mediaforce.encoding.staging import PUBLISH_COPY_UNVERIFIED, UNVERIFIED_COPY_REASON, PromotionRestoreError, PromotionWaiting
+from mediaforce.encoding.delivery_lock import archive_activity, delivery_lock
+from mediaforce.encoding.staging import (
+    PUBLISH_COPY_UNVERIFIED, UNVERIFIED_COPY_REASON, PromotionRestoreError, PromotionWaiting, UnverifiedStagedCopy,
+    recover_pending_delivery,
+)
 from mediaforce.execution import promote_one_item, validate_one_item
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT, library_item_is_missing
+from mediaforce.library.source_evidence import pending_source_operation
 from mediaforce.library.staged_integrity import StagedIntegrityRecord, reconcile_staged_timestamp, staged_integrity_report
 from mediaforce.library.staged_validation import AUTOMATIC_PUBLISH_ORIGINS, NOT_REMADE_AFTER_FAILED_CHECK, REMAKING_AFTER_FAILED_CHECK, \
     publish_stop_awaits_owner, \
@@ -155,6 +160,9 @@ def _try_publish_file(
             else str(exc)
         )
         _record_wait(connection, item_id, "waiting", reason)
+    except UnverifiedStagedCopy:
+        connection.rollback()
+        _record_wait(connection, item_id, PUBLISH_COPY_UNVERIFIED, UNVERIFIED_COPY_REASON)
     except OperationalError:
         LOGGER.exception("Database unavailable during automatic publishing for item %s", item_id)
         connection.rollback()
@@ -168,9 +176,8 @@ def _try_publish_file(
         _record_wait(
             connection,
             item_id,
-            "failed",
+            "destination",
             "A different file is already at its place in the library.",
-            blockers=["destination_exists"],
         )
     except FileNotFoundError as exc:
         connection.rollback()
@@ -180,8 +187,7 @@ def _try_publish_file(
             if reachable_parent
             else "Storage or a required file is unavailable. Mediaforce will retry this file."
         )
-        _record_wait(connection, item_id, "failed" if reachable_parent else "waiting", reason,
-                     blockers=["required_file_missing"] if reachable_parent else None)
+        _record_wait(connection, item_id, "waiting", reason)
     # A read that times out is almost always storage that stalled, which a stat cannot detect; keep waiting on it.
     except (OSError, subprocess.TimeoutExpired) as exc:
         connection.rollback()
@@ -249,9 +255,8 @@ def _publish_file(
         _record_wait(
             connection,
             item_id,
-            "failed",
+            "review",
             "This file's production origin is unknown. Check and publish it manually if it is a full replacement.",
-            blockers=["production_origin_unknown"],
         )
         return
     rel_path = str(source["rel_path"])
@@ -303,6 +308,11 @@ def _publish_file(
                 "This file is still being made. It will be checked when it finishes.",
             )
             return
+    if pending_source_operation(connection, item_id):
+        with archive_activity(config.paths.db_path) as available:
+            if not available:
+                raise PromotionWaiting("Original backups are being cleaned. Mediaforce will retry this file.")
+            recover_pending_delivery(connection, item_id)
     manifest = object_dict(json.loads(Path(str(stage["manifest_path"])).read_text(encoding="utf-8")))
     item = object_dict(object_list(manifest.get("items"))[int(stage["item_index"])])
     if int(item.get("library_item_id") or 0) != item_id or str(
@@ -311,9 +321,8 @@ def _publish_file(
         _record_wait(
             connection,
             item_id,
-            "failed",
+            "review",
             "The saved work no longer matches this file. Make it again with the current settings.",
-            blockers=["saved_work_mismatch"],
         )
         return
     reasons = []
@@ -339,8 +348,7 @@ def _publish_file(
         _remake_superseded_copy(connection, source, remake_superseded)
         return
     if reasons:
-        _record_wait(connection, item_id, "failed" if original_changed else "waiting", " ".join(reasons),
-                     blockers=["original_changed"] if original_changed else None)
+        _record_wait(connection, item_id, "original_changed" if original_changed else "approval", " ".join(reasons))
         return
     destination = path.with_suffix(f".{config.output_container}")
     other_sources = connection.execute(
@@ -357,9 +365,8 @@ def _publish_file(
         _record_wait(
             connection,
             item_id,
-            "failed",
+            "destination",
             "Another file would land in the same place. Choose the replacement before publishing either file.",
-            blockers=["destination_conflict"],
         )
         return
     record = _staged_record(connection, config, rel_path, item_id)
@@ -370,7 +377,7 @@ def _publish_file(
         connection, config, source, remake_files
     ):
         return
-    if record.disposition == "size_held":
+    if record.disposition in {"size_held", "validation_failed"}:
         return
     if record.disposition not in {"unvalidated", "promotable"}:
         _record_integrity_hold(connection, item_id, record)
@@ -383,13 +390,6 @@ def _publish_file(
         if not result["passed"]:
             if _remake_or_keep_failed_copy(connection, config, source, remake_files):
                 return
-            _record_wait(
-                connection,
-                item_id,
-                "failed",
-                "This file did not pass its checks. Inspect the check results before replacing it.",
-                blockers=["validation_failed"],
-            )
             return
     # Validation may repair a container. Check the resulting evidence before installing it.
     checked = _staged_record(connection, config, rel_path, item_id)
@@ -412,9 +412,8 @@ def _publish_file(
         _record_wait(
             connection,
             item_id,
-            "failed",
+            "original_changed",
             "The original changed during checking. Check it before making a replacement.",
-            blockers=["original_changed"],
         )
         return
     promote_one_item(connection, config, item)
@@ -432,10 +431,8 @@ def _staged_record(connection: DBClient, config: MediaforceConfig, rel_path: str
 def _record_integrity_hold(connection: DBClient, item_id: int, record: StagedIntegrityRecord) -> None:
     if record.disposition == "drifted":
         _record_wait(connection, item_id, PUBLISH_COPY_UNVERIFIED, UNVERIFIED_COPY_REASON)
-    elif record.disposition == "remote_only_or_unreachable":
-        _record_wait(connection, item_id, "waiting", record.detail)
     else:
-        _record_wait(connection, item_id, "failed", record.detail, blockers=[record.code])
+        _record_wait(connection, item_id, "waiting", record.detail)
 
 
 def _remake_or_keep_failed_copy(
@@ -587,7 +584,7 @@ def _record_wait(
     ``blockers`` are codes for why a failed copy was not made again; ``error`` names an unknown failure's exception.
     """
     row = connection.execute(
-        select(staged_artifacts.c.validation_json).where(
+        select(staged_artifacts.c.validation_json, staged_artifacts.c.updated_at).where(
             staged_artifacts.c.library_item_id == item_id
         )
     ).first()
@@ -608,21 +605,24 @@ def _record_wait(
         delivery["blockers"] = blockers
     if error is not None:
         delivery["error"] = error
-    changed_reason = {
-        key: value for key, value in previous.items() if key not in {"retry_after", "retry_delay_seconds"}
-    } != delivery
-    if retry_after is None and state in {"waiting", REMAKING_AFTER_FAILED_CHECK}:
-        previous_delay = previous.get("retry_delay_seconds") if not changed_reason else None
-        delay = min(previous_delay * 2, MAX_PUBLISH_RETRY_DELAY_SECONDS) if isinstance(previous_delay, int) else PUBLISH_RETRY_DELAY_SECONDS
-        delivery["retry_delay_seconds"] = delay
-        retry_after = time.time() + delay
+    changed_reason = {key: value for key, value in previous.items() if key != "retry_after"} != delivery
+    now_epoch = time.time()
+    if retry_after is None and state in {"waiting", "approval", "destination", "original_changed", REMAKING_AFTER_FAILED_CHECK}:
+        delay = PUBLISH_RETRY_DELAY_SECONDS
+        if not changed_reason and isinstance(previous.get("retry_after"), (float, int)):
+            try:
+                last_delay = previous["retry_after"] - datetime.fromisoformat(row.updated_at).timestamp()
+                delay = min(max(delay, last_delay * 2), MAX_PUBLISH_RETRY_DELAY_SECONDS)
+            except (TypeError, ValueError):
+                LOGGER.warning("Could not read the last publishing wait time for item %s", item_id)
+        retry_after = now_epoch + delay
     if retry_after is not None:
         delivery["retry_after"] = retry_after
     if validation.get("automatic_publish") == delivery:
         connection.rollback()
         return
     validation["automatic_publish"] = delivery
-    now = timestamp()
+    now = datetime.fromtimestamp(now_epoch, UTC).isoformat()
     connection.execute(
         update(staged_artifacts)
         .where(staged_artifacts.c.library_item_id == item_id)

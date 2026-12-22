@@ -224,31 +224,25 @@ def integrity_disposition_blocks_promotion(disposition: IntegrityDisposition) ->
     return disposition in _BLOCKING_DISPOSITIONS
 
 
+def stage_stat_matches(stage: DBRow, info: os.stat_result) -> bool:
+    size = _optional_int(stage["staging_size_bytes"])
+    mtime = _optional_int(stage["staging_mtime_ns"])
+    return (size is None or info.st_size == size) and (mtime is None or info.st_mtime_ns == mtime)
+
+
 def reconcile_staged_timestamp(connection: DBClient, stage: DBRow) -> bool:
     path = Path(stage["staging_path"])
     if stage["staging_size_bytes"] is None or path.stat().st_size != stage["staging_size_bytes"]:
         return False
-    evidence = source_transitions.c.evidence_json
-    digests = list(connection.execute(
-        select(source_versions.c.sha256).distinct()
-        .join(source_transitions, source_transitions.c.after_version_id == source_versions.c.version_id)
-        .where(
-            source_transitions.c.library_item_id == stage["library_item_id"],
-            source_transitions.c.kind == "encode",
-            source_transitions.c.outcome == "committed",
-            source_transitions.c.recorded_at == stage["encode_completed_at"],
-            func.json_extract(evidence, "$.manifest_run_id") == stage["manifest_run_id"],
-            func.json_extract(evidence, "$.item_index") == stage["item_index"],
-            func.json_extract(evidence, "$.encode_job_id") == stage["encode_job_id"],
-            source_versions.c.role == "output",
-            source_versions.c.size_bytes == stage["staging_size_bytes"],
-            func.json_extract(source_versions.c.identity_json, "$.path") == str(path),
-        )
-    ).scalars())
-    if len(digests) != 1 or not digests[0]:
+    validation = _parsed_validation(stage["validation_json"])
+    repair = object_dict(validation.get("container_metadata_repair"))
+    digest = repair.get("sha256") if validation.get("passed") is True and repair.get("repaired") is True else None
+    if digest is None:
+        digest = _generated_output_digest(connection, stage, path)
+    if not digest:
         return False
     observed = observe_file(path, full_digest=True)
-    if observed["sha256"] != digests[0] or observed["size_bytes"] != stage["staging_size_bytes"]:
+    if observed["sha256"] != digest or observed["size_bytes"] != stage["staging_size_bytes"]:
         return False
     result = connection.execute(
         update(staged_artifacts)
@@ -267,6 +261,27 @@ def reconcile_staged_timestamp(connection: DBClient, stage: DBRow) -> bool:
     if result.rowcount != 1:
         raise RuntimeError("The saved copy changed during checking")
     return True
+
+
+def _generated_output_digest(connection: DBClient, stage: DBRow, path: Path) -> str | None:
+    evidence = source_transitions.c.evidence_json
+    digests = list(connection.execute(
+        select(source_versions.c.sha256).distinct()
+        .join(source_transitions, source_transitions.c.after_version_id == source_versions.c.version_id)
+        .where(
+            source_transitions.c.library_item_id == stage["library_item_id"],
+            source_transitions.c.kind == "encode",
+            source_transitions.c.outcome == "committed",
+            source_transitions.c.recorded_at == stage["encode_completed_at"],
+            func.json_extract(evidence, "$.manifest_run_id") == stage["manifest_run_id"],
+            func.json_extract(evidence, "$.item_index") == stage["item_index"],
+            func.json_extract(evidence, "$.encode_job_id") == stage["encode_job_id"],
+            source_versions.c.role == "output",
+            source_versions.c.size_bytes == stage["staging_size_bytes"],
+            func.json_extract(source_versions.c.identity_json, "$.path") == str(path),
+        )
+    ).scalars())
+    return digests[0] if len(digests) == 1 else None
 
 
 def _load_scope_rows(connection: DBClient, scope: MediaScope, *, limit: int) -> list[DBRow]:
@@ -364,12 +379,7 @@ def _classify_row(
         return _record("missing", item_id, rel_path, staging_path, "The recorded staged output is missing.")
     if not probe.is_file:
         return _record("missing", item_id, rel_path, staging_path, "The recorded staged output is not a regular file.")
-    expected_size = _optional_int(row["staging_size_bytes"])
-    expected_mtime = _optional_int(row["staging_mtime_ns"])
-    if (
-            (expected_size is not None and stat_result.st_size != expected_size)
-            or (expected_mtime is not None and stat_result.st_mtime_ns != expected_mtime)
-    ):
+    if not stage_stat_matches(row, stat_result):
         return _record(
             "drifted",
             item_id,

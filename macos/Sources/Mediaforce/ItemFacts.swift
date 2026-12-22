@@ -99,6 +99,7 @@ struct ItemFacts: Decodable, Sendable {
             ([waitReason].compactMap { $0 } + (additionalWaitReasons ?? [])).first { $0.code == "containment_unproven" }
         }
         var heldForUnconfirmedStop: Bool { unconfirmedStop != nil }
+        var needsRemake: Bool { waitReason?.code == "publish_copy_unverified" }
         var needsMotionChoice: Bool { heldReason == "motion_pattern" && keptReason == nil && canCompressAsIs == true }
         var needsYou: Bool { stage == "needs_you" || !(additionalWaitReasons ?? []).isEmpty }
     }
