@@ -111,7 +111,7 @@ from mediaforce.reviewing.helpers import ReviewMoment
 from mediaforce.web import app as web_app
 from mediaforce.web import runtime_lock as runtime_lock_module
 from mediaforce.web import settings_runtime
-from mediaforce.web.runtime import completed_runtime, dashboard_payloads, encode_runtime, \
+from mediaforce.web.runtime import dashboard_payloads, encode_runtime, \
     folder_actions as folder_actions_runtime, \
     host_runtime as host_runtime_module, job_runtime, calibration_runtime
 from mediaforce.web.runtime import folder_cards as folder_cards_runtime
@@ -15386,42 +15386,6 @@ raise SystemExit(0)
             self.assertEqual([row["event_type"] for row in event_rows[-2:]], ["encoding_started", "encoding_stopped"])
             stopped_details = json.loads(cast(str, event_rows[-1]["details_json"]))
             self.assertEqual(stopped_details["error"], "Operation was cancelled.")
-
-    def test_completed_history_distinguishes_failures_from_operator_stops(self) -> None:
-        failed = completed_runtime._history_event_copy("encoding_failed", {"error": "ffmpeg exited with status 1"})
-        stopped = completed_runtime._history_event_copy("encoding_failed", {"error": "Operation was cancelled."})
-        self.assertEqual(failed.tone, "fail")
-        self.assertEqual(stopped.tone, "idle")
-        self.assertNotEqual(failed.label, stopped.label)
-
-    def test_completed_history_lists_stopped_encode_events(self) -> None:
-        source_path = self._create_source_file("completed-history-stopped.mkv")
-        with open_db(self.config.paths.db_path) as connection:
-            item_id = self._insert_library_item(connection, source_path)
-            connection.execute(
-                item_events.insert().values(
-                    library_item_id=item_id,
-                    created_at=datetime.now(UTC).isoformat(timespec="seconds"),
-                    event_type="encoding_stopped",
-                    details_json=json.dumps({"error": "Stopped by operator."}),
-                )
-            )
-            connection.commit()
-
-            history = completed_runtime.list_completed_history_events(
-                connection,
-                folder_group=lambda _rel_path: ("series/show", "Show", "Season 1", "Season"),
-                library_types={"series": "tv"},
-            )
-
-        self.assertEqual(len(history), 1)
-        self.assertEqual(history[0].event_type, "encoding_stopped")
-        self.assertEqual(history[0].tone, "idle")
-        self.assertEqual(history[0].domain, "tv")
-        failed = completed_runtime._history_event_copy("encoding_failed", {"error": "ffmpeg exited with status 1"})
-        self.assertEqual(history[0].label, completed_runtime._history_event_copy("encoding_failed", {
-            "error": "Stopped by operator."}).label)
-        self.assertNotEqual(history[0].label, failed.label)
 
     def test_encode_one_item_records_cleanup_warning_in_failure_event(self) -> None:
         source_path = self._create_source_file("episode-cleanup-warning.mkv")

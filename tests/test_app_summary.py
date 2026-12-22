@@ -345,17 +345,22 @@ def test_a_completed_work_snapshot_can_be_read_during_continuous_changes(databas
     asyncio.run(check())
 
 
-def test_an_unreadable_forecast_input_keeps_the_other_topics_live(database: Path) -> None:
+@pytest.mark.parametrize("where", ["observation", "build"])
+def test_an_unreadable_forecast_keeps_the_other_topics_live(database: Path, where: str) -> None:
     unreadable = True
 
-    def forecast_inputs(_: DBClient) -> None:
-        if unreadable:
+    def check_read(stage: str) -> None:
+        if unreadable and where == stage:
             raise PermissionError("One manifest could not be read")
+
+    def forecast() -> dict[str, list[object]]:
+        check_read("build")
+        return {"lined_up": []}
 
     async def check() -> None:
         nonlocal unreadable
         observer = AppSummaryRead(database, LibraryCalculations(), lambda: (), lambda: {})
-        observer.add_topic("forecast", lambda: {"lined_up": []}, forecast_inputs)
+        observer.add_topic("forecast", forecast, lambda _: check_read("observation"))
         try:
             observer.observe()
             assert (await observer.response()).status_code == 200

@@ -106,7 +106,7 @@ final class RenderTests: XCTestCase {
         let rendered = try await RenderCommand.run(options, session: session)
         XCTAssertFalse(try XCTUnwrap(rendered["menu"]).isEmpty)
         XCTAssertTrue(CompressingRenderServer.requested.withLock { $0.contains("/api/app/posters/\(CompressingRenderServer.show)") })
-        XCTAssertFalse(CompressingRenderServer.requested.withLock { $0.contains("/api/app/main-window") })
+        XCTAssertFalse(CompressingRenderServer.requested.withLock { $0.contains("/api/app/facts/savings") })
     }
 
     func testBlockedFilesAndKeptOriginalsRenderOnNativePages() async throws {
@@ -234,8 +234,11 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         case "/api/app/facts/kinds", "/api/app/facts/library-tv", "/api/app/facts/library-movies", "/api/app/facts/library-other":
             return payload(String(path.split(separator: "/").last!)).map { Self.topic($0) }
         case "/api/app/summary":
-            return payload("/api/app/main-window").map { #"{"instance":"render","revision":1,"facts":\#($0)}"# }
-        case "/api/app/main-window": return Self.busierDay
+            return payload("summary").map { #"{"instance":"render","revision":1,"facts":\#($0)}"# }
+        case "summary": return Self.busierDay
+        case "/api/app/facts/savings": return Self.topic(Self.busierDay)
+        case "/api/app/facts/cleanup": return Self.topic(#"{"file_count":12,"total_size_bytes":53000000000,"folders":[]}"#)
+        case "/api/app/facts/backup-deletion": return Self.topic(#"{"deletion":null}"#)
         case "kinds": return """
             {"kinds": [{"kind": "cartoon", "one_time": true, "seasons": 1, "waiting_bytes": 1000,
                         "shows": [], "settings": [], "season_approved_shows": ["movies/Orbit (2026)"], "approval": null, "sample_season": null},
@@ -265,8 +268,6 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         case "/api/app/facts/computers": return #"{"instance":"fixture","revision":1,"facts":\#(ComputerFixTests.payload)}"#
         case "/api/app/facts/forecast": return #"{"instance":"fixture","revision":1,"facts":\#(ActivityTests.payload)}"#
         case "/api/app/facts/running": return #"{"instance":"fixture","revision":1,"facts":\#(ComputerFixTests.running)}"#
-        case "/api/completed": return "{\"folders\": []}"
-        case "/api/archive-cleanup": return "{\"file_count\": 12, \"total_size_bytes\": 53000000000}"
         case "/api/app/settings/library": return SettingsTests.serverFacts
         case "/api/app/settings/computers": return SettingsTests.computerFacts
         case "/api/app/settings/metadata": return SettingsTests.metadataFacts
@@ -367,7 +368,7 @@ private final class ActivityRenderServer: RenderFixtureServer, @unchecked Sendab
 
 private final class NothingWaitingRenderServer: RenderFixtureServer, @unchecked Sendable {
     override func payload(_ path: String) -> String? {
-        guard path == "/api/app/main-window", let original = super.payload(path),
+        guard path == "summary", let original = super.payload(path),
               var facts = try? JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String: Any],
               var work = facts["work"] as? [String: Any],
               var samples = facts["samples"] as? [String: Any],
@@ -392,7 +393,7 @@ private final class CompressingRenderServer: RenderFixtureServer, @unchecked Sen
     }
 
     override func payload(_ path: String) -> String? {
-        guard path == "/api/app/main-window", let original = super.payload(path),
+        guard path == "summary", let original = super.payload(path),
               var facts = try? JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String: Any],
               var work = facts["work"] as? [String: Any] else { return super.payload(path) }
         work["stop_reasons"] = []
@@ -406,7 +407,7 @@ private final class CompressingRenderServer: RenderFixtureServer, @unchecked Sen
 
 private final class OriginalReviewRenderServer: RenderFixtureServer, @unchecked Sendable {
     override func payload(_ path: String) -> String? {
-        guard path == "/api/app/main-window", let original = super.payload(path),
+        guard path == "summary", let original = super.payload(path),
               var facts = try? JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String: Any],
               let preview = try? originalApprovalFixture() else { return super.payload(path) }
         facts["original_previews"] = [["preview_id": preview.previewId, "manifest_hash": preview.manifestHash,

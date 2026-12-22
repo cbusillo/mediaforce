@@ -12,10 +12,6 @@ from mediaforce.hosts.config import execution_mode_for_host, host_media_access_f
 from mediaforce.library.media_scopes import scope_descendant_filter
 
 
-def redo_prefixes(connection: DBClient) -> set[str]:
-    return set(connection.execute(select(season_redos.c.prefix)).scalars())
-
-
 def redo_item_ids(connection: DBClient) -> set[int]:
     return set(
         connection.execute(

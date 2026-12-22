@@ -18,7 +18,7 @@ from mediaforce.web.settings_runtime import settings_archive_root
 
 
 def archive_cleanup_summary(config: MediaforceConfig, *, transcode_root: str | None = None) -> dict[str, Any]:
-    archive_root = _archive_root_for_cleanup(config, transcode_root=transcode_root)
+    archive_root = archive_root_for_cleanup(config, transcode_root=transcode_root)
     file_count = 0
     total_size_bytes = 0
     try:
@@ -142,7 +142,7 @@ def _clear_archive_cleanup_action(
     if config.paths.db_path.is_file():
         with open_db(config.paths.db_path) as connection:
             reconcile_archive_removals(connection)
-    archive_root = _archive_root_for_cleanup(config, transcode_root=transcode_root)
+    archive_root = archive_root_for_cleanup(config, transcode_root=transcode_root)
     try:
         files = list(_archive_files(archive_root))
     except OSError as error:
@@ -205,7 +205,7 @@ def _clear_archive_cleanup_action(
     }
 
 
-def _archive_root_for_cleanup(config: MediaforceConfig, *, transcode_root: str | None = None) -> Path | None:
+def archive_root_for_cleanup(config: MediaforceConfig, *, transcode_root: str | None = None) -> Path | None:
     if transcode_root is not None and transcode_root.strip():
         return config.local_media_path(settings_archive_root(transcode_root))
     try:
