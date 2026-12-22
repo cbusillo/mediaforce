@@ -8,19 +8,21 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
-from mediaforce.core.db_tables import library_items, staged_artifacts
+from mediaforce.core.db_tables import library_items, source_transitions, source_versions, staged_artifacts
 from mediaforce.core.media_storage import MediaPathProbe, probe_media_path
 from mediaforce.core.type_defs import object_dict
+from mediaforce.core.utils import timestamp
 from mediaforce.library.media_scopes import (
     MediaScope,
     resolve_media_scope,
     scope_rel_path_filter,
 )
 from mediaforce.library.remake_intents import remake_intent
+from mediaforce.library.source_evidence import observe_file
 from mediaforce.library.staged_validation import (
     awaits_check_after_final_size_miss,
     held_size_prediction,
@@ -220,6 +222,51 @@ def staged_integrity_report_for_scope(
 
 def integrity_disposition_blocks_promotion(disposition: IntegrityDisposition) -> bool:
     return disposition in _BLOCKING_DISPOSITIONS
+
+
+def reconcile_staged_timestamp(connection: DBClient, stage: DBRow) -> bool:
+    path = Path(stage["staging_path"])
+    if stage["staging_size_bytes"] is None or path.stat().st_size != stage["staging_size_bytes"]:
+        return False
+    evidence = source_transitions.c.evidence_json
+    digests = list(connection.execute(
+        select(source_versions.c.sha256).distinct()
+        .join(source_transitions, source_transitions.c.after_version_id == source_versions.c.version_id)
+        .where(
+            source_transitions.c.library_item_id == stage["library_item_id"],
+            source_transitions.c.kind == "encode",
+            source_transitions.c.outcome == "committed",
+            source_transitions.c.recorded_at == stage["encode_completed_at"],
+            func.json_extract(evidence, "$.manifest_run_id") == stage["manifest_run_id"],
+            func.json_extract(evidence, "$.item_index") == stage["item_index"],
+            func.json_extract(evidence, "$.encode_job_id") == stage["encode_job_id"],
+            source_versions.c.role == "output",
+            source_versions.c.size_bytes == stage["staging_size_bytes"],
+            func.json_extract(source_versions.c.identity_json, "$.path") == str(path),
+        )
+    ).scalars())
+    if len(digests) != 1 or not digests[0]:
+        return False
+    observed = observe_file(path, full_digest=True)
+    if observed["sha256"] != digests[0] or observed["size_bytes"] != stage["staging_size_bytes"]:
+        return False
+    result = connection.execute(
+        update(staged_artifacts)
+        .where(
+            staged_artifacts.c.library_item_id == stage["library_item_id"],
+            staged_artifacts.c.manifest_run_id == stage["manifest_run_id"],
+            staged_artifacts.c.encode_completed_at == stage["encode_completed_at"],
+            staged_artifacts.c.staging_path == stage["staging_path"],
+            staged_artifacts.c.staging_size_bytes == stage["staging_size_bytes"],
+            staged_artifacts.c.staging_mtime_ns == stage["staging_mtime_ns"],
+            staged_artifacts.c.validation_json == stage["validation_json"],
+            staged_artifacts.c.promoted_at.is_(None),
+        )
+        .values(staging_mtime_ns=observed["stat"][3], updated_at=timestamp())
+    )
+    if result.rowcount != 1:
+        raise RuntimeError("The saved copy changed during checking")
+    return True
 
 
 def _load_scope_rows(connection: DBClient, scope: MediaScope, *, limit: int) -> list[DBRow]:

@@ -247,8 +247,13 @@ the sample page can still show preparation. A second request for the same season
 
 Each finished production file is checked and published on its own under its
 current approval. Publishing moves the original into the Cleanup folder under
-the working folder before the new file takes its place. Temporary holds retry
-without limit; unknown failures retry with a delay before asking. Changed
+the working folder before the new file takes its place. Pause holds new checks
+and publishing. An in-progress file finishes safely. Resume picks up waiting
+files in the controller’s work window. Temporary holds retry with increasing
+delays, and unknown failures retry a few times before asking. If storage
+changes the compressed copy’s modification time, Mediaforce can proceed only
+when the full-file digest from that encode still matches. Otherwise the file
+appears in Needs You with the option to make it again. Changed
 approvals, failed checks and file conflicts stay with that file, and sample
 outputs never publish. Files kept original after repeated failed checks or an
 oversized copy say why and stop asking. Rollback copies stay until the user

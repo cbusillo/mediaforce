@@ -1432,7 +1432,8 @@ extension Words {
         case "controller_work_window": "This Mac's checks and publishing are waiting for its next work window."
         case "controller_work_disabled": "This Mac has no work window for checking and publishing. See Computers."
         case "check_failed", "failed": "The compressed copy didn't pass its check, so the original stays in the library."
-        case "publish_failed": "Mediaforce couldn't check or publish this copy after several tries. Check this file."
+        case "publish_failed": "Mediaforce couldn't safely publish this copy. Check this file."
+        case "publish_copy_unverified": "Mediaforce couldn’t confirm this is the copy it made. Make it again to replace the original."
         case "publish_unsafe": "Publishing stopped, and Mediaforce couldn't put the files back. Check and restore this file before publishing it."
         case "not_made_again": notMadeAgain(reason?.blockers ?? [])
         case "size_held": "It came out much smaller than its sample. Keep this copy, or make it again."
@@ -1466,6 +1467,7 @@ extension Words {
         switch code {
         case "check_failed", "failed": "Didn't pass its check"
         case "publish_failed": "Couldn't publish"
+        case "publish_copy_unverified": "Copy needs to be made again"
         case "publish_unsafe": "Files need restoring"
         case "not_made_again": "Couldn't be made again"
         case "size_held": "Much smaller than its sample"

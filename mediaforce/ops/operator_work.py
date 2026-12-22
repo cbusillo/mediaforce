@@ -5,6 +5,7 @@ from pathlib import Path
 
 from mediaforce.core.config import load_config
 from mediaforce.core.db import open_db
+from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import MAX_CONCURRENT_EVIDENCE_FILES, \
     recover_evidence_queue, runnable_evidence_work_count
 from mediaforce.library.evidence_worker import EvidenceQueueProgress, EvidenceWorkerDeps, default_evidence_worker_deps, discover_originals, run_evidence_queue_until_blocked
@@ -92,6 +93,9 @@ class BoundedEvidenceRunner:
 
 def start_ready_evidence_work(db_path: Path, runner: BoundedEvidenceRunner) -> bool:
     """Run evidence work that is queued and unpaused but has no runner, such as checks production waits on."""
+    with open_db(db_path) as connection:
+        if background_work_is_paused(connection):
+            return False
     if runner.wake():
         return False
     try:
@@ -99,6 +103,8 @@ def start_ready_evidence_work(db_path: Path, runner: BoundedEvidenceRunner) -> b
     except Exception:
         LOGGER.exception("Original discovery failed; queued analysis can still start")
     with open_db(db_path) as connection:
+        if background_work_is_paused(connection):
+            return False
         recover_evidence_queue(connection)
         runnable = runnable_evidence_work_count(connection)
     if runnable <= 0:

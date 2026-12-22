@@ -5,7 +5,10 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from mediaforce.core.type_defs import int_value, object_dict, object_list
-from mediaforce.encoding.staging import FAR_BELOW_PREDICTION_CHECK, FINAL_SIZE_GOAL_CHECK, encoder_final_size_miss
+from mediaforce.encoding.staging import (
+    FAR_BELOW_PREDICTION_CHECK, FINAL_SIZE_GOAL_CHECK, PUBLISH_COPY_UNVERIFIED, encoder_final_size_miss,
+    staged_copy_requires_remake,
+)
 
 AUTOMATIC_PUBLISH_ORIGINS = frozenset({"queue", "cli-production"})
 
@@ -92,7 +95,9 @@ def staged_validation_passed(raw_validation: Any) -> bool | None:
 
 def publish_stop_awaits_owner(delivery: Mapping[str, Any]) -> bool:
     state = delivery.get("state")
-    return state == "unsafe" or (state == "failed" and bool(_NAMED_PAUSE_FIELDS & delivery.keys()))
+    if state == "failed" and delivery.get("error") == "OperationalError" and "blockers" not in delivery:
+        return False
+    return state in {"unsafe", PUBLISH_COPY_UNVERIFIED} or (state == "failed" and bool(_NAMED_PAUSE_FIELDS & delivery.keys()))
 
 
 def stopped_publish_state(raw_validation: Any) -> str | None:
@@ -101,6 +106,8 @@ def stopped_publish_state(raw_validation: Any) -> str | None:
     except json.JSONDecodeError:
         return None
     delivery = object_dict(payload.get("automatic_publish"))
+    if staged_copy_requires_remake(payload):
+        return PUBLISH_COPY_UNVERIFIED
     return str(delivery["state"]) if payload.get("passed") is not False and publish_stop_awaits_owner(delivery) else None
 
 

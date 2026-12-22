@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -86,6 +86,12 @@ PRIOR_REPAIR_RECONCILE_MTIME_SLACK_SECONDS = 300
 FAR_BELOW_PREDICTION_RATIO = 0.70
 FINAL_SIZE_GOAL_CHECK = "staged file satisfies the approved final size contract"
 FAR_BELOW_PREDICTION_CHECK = "staged file is not far smaller than its sample predicted"
+PUBLISH_COPY_UNVERIFIED = "copy_unverified"
+UNVERIFIED_COPY_REASON = "Mediaforce couldn’t confirm this is the copy it made. Make it again to replace the original."
+
+
+def staged_copy_requires_remake(validation: Mapping[str, Any]) -> bool:
+    return object_dict(validation.get("automatic_publish")).get("state") == PUBLISH_COPY_UNVERIFIED
 
 
 def _retry_transient_file_busy(operation: Callable[[], Any]) -> Any:
@@ -314,6 +320,8 @@ def validate_one_item(
 
     if row.get("promoted_at") is not None:
         return json.loads(row["validation_json"] or "{}")
+    if staged_copy_requires_remake(_stored_validation(row)):
+        raise ValueError(UNVERIFIED_COPY_REASON)
     staging_path = Path(row["staging_path"])
     staged_probe = probe_media(staging_path)
     staged_size_bytes = staging_path.stat().st_size
@@ -724,6 +732,8 @@ def promote_one_item(
             raise PromotionWaiting("This episode needs a checked replacement made under the approved cartoon look.")
         item = saved
     validation = json.loads(stage_row["validation_json"] or "{}")
+    if staged_copy_requires_remake(validation):
+        raise ValueError(UNVERIFIED_COPY_REASON)
     if item.get("redo_season"):
         if not probe_media_path(Path(item["source_path"])).is_file:
             raise PromotionWaiting("The current library file is unavailable.")
