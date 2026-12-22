@@ -1229,6 +1229,10 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
     with open_db(window_config.paths.db_path) as db:
         item_id = _replaced(db, relative, saved=200, at=NOW)
         db.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == item_id).values(archived_source_path=str(backup)))
+        unpublished = _item(db, "tv/Another Series/Season 1/episode.mkv")
+        db.execute(staged_artifacts.insert().values(
+            library_item_id=unpublished, staging_path="/staging/waiting.mkv", updated_at=NOW,
+        ))
         db.commit()
     app = create_app(window_config.paths.config_path)
 
@@ -1255,11 +1259,33 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
                 assert cleanup_facts["file_count"] == 1
                 assert cleanup_facts["folders"][0]["archived_backup_size_bytes"] == len(b"original")
 
+                with open_db(window_config.paths.db_path) as writer:
+                    writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == unpublished).values(
+                        validation_json='{"automatic_publish": {"state": "waiting", "retry_after": 1}}',
+                        updated_at="2026-10-24T12:01:00+00:00",
+                    ))
+                    writer.commit()
                 observer.observe()
                 assert (await read("savings")).body == savings.body
                 assert (await read("cleanup")).body == cleanup.body
                 savings_build.assert_called_once()
                 folder_build.assert_called_once()
+
+                with open_db(window_config.paths.db_path) as writer:
+                    writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == unpublished).values(
+                        archived_source_path=str(backup),
+                    ))
+                    writer.commit()
+                protected = json.loads((await read("cleanup")).body)
+                assert protected["facts"]["file_count"] == 0
+                assert protected["revision"] > json.loads(cleanup.body)["revision"]
+                with open_db(window_config.paths.db_path) as writer:
+                    writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == unpublished).values(
+                        archived_source_path=None,
+                    ))
+                    writer.commit()
+                cleanup = await read("cleanup")
+                assert json.loads(cleanup.body)["facts"]["file_count"] == 1
 
                 backup.unlink()
                 assert (await read("cleanup")).body == cleanup.body

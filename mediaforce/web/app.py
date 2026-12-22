@@ -2671,18 +2671,26 @@ def create_app(
         ]
         return totals
 
-    def _savings_config_inputs() -> object:
-        return file_inputs(config.paths.config_path), file_inputs(config.paths.runtime_settings_path)
+    backup_source_fields = select(
+        staged_artifacts.c.library_item_id, staged_artifacts.c.promoted_at, staged_artifacts.c.archived_source_path,
+        staged_artifacts.c.bytes_saved, staged_artifacts.c.source_size_bytes,
+    ).order_by(staged_artifacts.c.library_item_id)
+
+    def _savings_inputs(connection: DBClient) -> object:
+        return (
+            file_inputs(config.paths.config_path), file_inputs(config.paths.runtime_settings_path),
+            library_calculations.saved_inputs(connection, [backup_source_fields]),
+        )
 
     def _cleanup_inputs(connection: DBClient) -> object:
         deletion = backup_deletion.facts()
         state = deletion["state"] if deletion else None
         if state == "running":
             return state
-        tables = {"library_items", "staged_artifacts", "item_events", "season_redos", "source_transitions", "source_moves"}
+        tables = {"library_items", "item_events", "season_redos", "source_transitions", "source_moves"}
         changes = library_calculations.committed_inputs(connection, exclude=())
         return (
-            state, _savings_config_inputs(), archive_root_for_cleanup(config), _summary_storage_inputs(),
+            state, _savings_inputs(connection), archive_root_for_cleanup(config), _summary_storage_inputs(),
             tuple((key, token) for key, token in changes if key in tables),
         )
 
@@ -2708,8 +2716,8 @@ def create_app(
     )
     app_summary.add_topic("kinds", _kinds_payload, _kind_inputs, include=())
     app_summary.add_topic(
-        "savings", _savings_facts, lambda _: _savings_config_inputs(),
-        include={"library_items", "staged_artifacts", "item_events", "motion_keep_decisions", "kept_titles", "season_redos"},
+        "savings", _savings_facts, _savings_inputs,
+        include={"library_items", "item_events", "motion_keep_decisions", "kept_titles", "season_redos"},
     )
     app_summary.add_topic("cleanup", _cleanup_facts, _cleanup_inputs, include=())
     app_summary.add_topic("backup-deletion", lambda: {"deletion": backup_deletion.facts()}, lambda _: backup_deletion.facts(), include=())
