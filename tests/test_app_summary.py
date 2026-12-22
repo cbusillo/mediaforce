@@ -555,3 +555,48 @@ def test_sample_rechecks_a_staged_file_when_storage_returns(
             await observer.finish()
 
     asyncio.run(check())
+
+
+def test_live_detail_coalesces_progress_without_rounding_away_a_percent(
+    window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mediaforce.web import app as web_app
+
+    wall_clock = web_app.monotonic
+    offset = 0.0
+    monkeypatch.setattr(web_app, "monotonic", lambda: wall_clock() + offset)
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    prefix = "tv/Show/Season 1"
+    path = f"{prefix}/Show.S01E01.mkv"
+    db_path = window_config.paths.db_path
+    with open_db(db_path) as writer:
+        _item(writer, path)
+        _encode_job(writer, path, status="running", host_key="studio")
+        writer.execute(encode_jobs.update().values(progress_json=json.dumps({"percent_complete": 25, "current_item_rel_path": path})))
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+
+    async def check() -> None:
+        nonlocal offset
+        changes = observer.changes()
+        try:
+            initial = await read("item", prefix, request)
+            assert json.loads(initial.body)["facts"]["files"][0]["percent_complete"] == 25
+            await anext(changes)
+            summary = await observer.response()
+            with open_db(db_path) as writer:
+                writer.execute(encode_jobs.update().values(progress_json=json.dumps({"percent_complete": 26, "current_item_rel_path": path})))
+            assert await read("item", prefix, request) is initial
+            offset = web_app.DETAIL_PROGRESS_INTERVAL
+            revision = await _detail_revision(changes, f"item/{prefix}")
+            update = json.loads((await read("item", prefix, request)).body)
+            assert update["revision"] == revision
+            assert update["facts"]["files"][0]["percent_complete"] == 26
+            assert await observer.response() is summary
+        finally:
+            await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())

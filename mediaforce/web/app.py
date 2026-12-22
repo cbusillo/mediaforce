@@ -23,7 +23,7 @@ from uvicorn.main import STARTUP_FAILURE
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import Integer, case, cast, func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy import literal_column
 from sqlalchemy import select
 
@@ -334,6 +334,7 @@ ENCODE_JOB_RETRY_MAX_DELAY_SECONDS = 15 * 60
 ENCODE_JOB_MAX_ATTEMPTS = 3
 HOST_LIFECYCLE_COMMAND_TIMEOUT_SECONDS = 30
 HOST_LIFECYCLE_POLL_SECONDS = 2.0
+DETAIL_PROGRESS_INTERVAL = 5.0
 ENCODE_HOST_COOLDOWN_SECONDS = 10 * 60
 CALIBRATION_STAGED_ARTIFACT_COLUMNS = (
     "library_item_id",
@@ -2505,15 +2506,24 @@ def create_app(
         body = jobs.c.progress_json
         progress_fields = [body] if is_sample else [
             case((func.json_valid(body), func.json_extract(body, "$.progress_state"))),
-            case((func.json_valid(body), cast(func.json_extract(body, "$.percent_complete"), Integer) // 5)),
+            case((func.json_valid(body), func.json_extract(body, "$.current_item_rel_path"))),
+            case((func.json_valid(body), func.round(func.json_extract(body, "$.percent_complete")))),
         ]
         progress = select(jobs.c.job_id, *progress_fields).where(scope, jobs.c.status.in_(
             ("starting", "running") if is_sample else ("running",),
         )).order_by(jobs.c.job_id)
 
+        progress_checked = float("-inf")
+        progress_rows: tuple[object, ...] = ()
+
         def inputs(connection: DBClient) -> object:
+            nonlocal progress_checked, progress_rows
+            now = monotonic()
+            if now - progress_checked >= DETAIL_PROGRESS_INTERVAL:
+                progress_rows = tuple(connection.execute(progress))
+                progress_checked = now
             return (
-                tuple(connection.execute(progress)),
+                progress_rows,
                 file_inputs(_scan_job_file(config, prefix)) if is_sample else None,
                 (prefix in sample_preparations, tuple(wait for wait in sample_start_waits.values() if wait.prefix == prefix)) if is_sample else None,
             )
