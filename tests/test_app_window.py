@@ -1295,11 +1295,18 @@ def test_library_rebuilds_when_an_acquisition_hold_expires(window_config: Mediaf
         try:
             with patch.object(web_app, "datetime", Clock), patch.object(app.state.summary_read, "_now", lambda: now):
                 before = await app.state.summary_read.response(name="library-tv")
+                summary = await app.state.summary_read.response()
                 assert datetime.fromisoformat(before.headers["X-Mediaforce-Valid-Until"]) == expected
+                assert datetime.fromisoformat(summary.headers["X-Mediaforce-Valid-Until"]) == expected
+                assert "recent_acquisition" in json.loads(summary.body)["facts"]["kept_original"]["held"][0]["reasons"]
+
                 now = expected
                 after = await app.state.summary_read.response(name="library-tv")
                 assert after.status_code == 200
                 assert after.headers["X-Mediaforce-Revision"] != before.headers["X-Mediaforce-Revision"]
+                after_summary = await app.state.summary_read.response()
+                held = json.loads(after_summary.body)["facts"]["kept_original"]["held"]
+                assert all("recent_acquisition" not in season["reasons"] for season in held)
         finally:
             await app.state.summary_read.finish()
 

@@ -1384,9 +1384,10 @@ def create_app(
                 kinds=_kind_facts(connection, snapshot, kind_inputs)["kinds"],
                 library=library,
             )
-            if library:
-                payload["valid_until"] = _library_deadline(connection, observed_at, deadlines)
-            else:
+            if previous_deadline := payload.get("valid_until"):
+                deadlines.append(datetime.fromisoformat(previous_deadline))
+            payload["valid_until"] = _library_deadline(connection, observed_at, deadlines)
+            if not library:
                 payload["work"]["needs_genre_sound_decision"] = snapshot.needs_genre_sound_decision
                 payload["original_previews"] = list_original_previews(snapshot, snapshot=connection)
             return payload

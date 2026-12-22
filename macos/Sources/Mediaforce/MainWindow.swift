@@ -132,8 +132,9 @@ final class MainWindowModel {
         }
     }
 
-    func refreshKinds() async {
-        await kindFacts.refresh(client, reconcile: true, retry: watchingSummary).value
+    @discardableResult
+    func refreshKinds() -> Task<Void, Never> {
+        kindFacts.refresh(client, reconcile: true, retry: watchingSummary)
     }
 
     func watchWindow() async {

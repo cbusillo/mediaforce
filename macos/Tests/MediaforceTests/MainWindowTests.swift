@@ -364,12 +364,12 @@ final class MainWindowModelTests: XCTestCase {
     func testKindsRetainVisibleFactsUntilAnActionRefreshSucceeds() async {
         let fixture = #"{"kinds":[],"left_out":[{"season":"tv/Old/Season 1","kind":"unmeasured","waiting_bytes":1}]}"#
         let model = model { _ in (200, Data(RenderFixtureServer.topic(fixture).utf8)) }
-        await model.refreshKinds()
+        await model.refreshKinds().value
         XCTAssertEqual(model.kinds?.leftOut.count, 1)
         StubServer.respond = { request in
             HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
         }
-        await model.refreshKinds()
+        await model.refreshKinds().value
         XCTAssertTrue(model.kindFacts.failed)
         XCTAssertEqual(model.kinds?.leftOut.count, 1)
 
@@ -378,7 +378,7 @@ final class MainWindowModelTests: XCTestCase {
             StubServer.body = Data(newer.utf8)
             return HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         }
-        await model.refreshKinds()
+        await model.refreshKinds().value
         XCTAssertFalse(model.kindFacts.failed)
         XCTAssertEqual(model.kinds?.leftOut.count, 0)
     }
