@@ -29,9 +29,9 @@ from mediaforce.tuning.quality_acceptance import format_quality_acceptance_repor
 from mediaforce.tuning.content_intent_backfill import backfill_content_intent_approvals
 from mediaforce.tuning.target_defaults import load_target_default_report
 from mediaforce.tuning.production_outcomes import load_target_production_report
-from mediaforce.web.runtime.folder_state import state_slug
-from mediaforce.web.runtime.production_approval import effective_production_approval
-from mediaforce.web.runtime_lock import (
+from mediaforce.tuning.folder_state import state_slug
+from mediaforce.tuning.production_approval import effective_production_approval
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
     reserve_mediaforce_database_identity,
@@ -324,8 +324,8 @@ def _run_locked_command(
 
 
 def _schedule_aware_evidence_host_rows(config: MediaforceConfig) -> list[dict[str, Any]]:
-    from mediaforce.web.app import evidence_host_rows
-    from mediaforce.web.runtime.host_status import current_host_statuses
+    from mediaforce.ops.engine_runtime import evidence_host_rows
+    from mediaforce.hosts.host_status import current_host_statuses
 
     return evidence_host_rows(config, collect_statuses=current_host_statuses)
 

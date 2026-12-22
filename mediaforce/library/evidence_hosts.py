@@ -97,8 +97,8 @@ def remote_evidence_hosts(config: MediaforceConfig) -> list[dict[str, Any]]:
 
 def collect_evidence_host_rows(config: MediaforceConfig) -> list[dict[str, Any]]:
     # The application owns schedule normalization; defaults and injected callers use the same projection.
-    from mediaforce.web.app import evidence_host_rows
-    from mediaforce.web.runtime.host_status import current_host_statuses
+    from mediaforce.ops.engine_runtime import evidence_host_rows
+    from mediaforce.hosts.host_status import current_host_statuses
 
     return evidence_host_rows(config, collect_statuses=current_host_statuses)
 

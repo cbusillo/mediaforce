@@ -136,8 +136,8 @@ def _purge_due_transient_artifacts(config: MediaforceConfig) -> bool:
 
 
 def _retained_kind_review_paths(config: MediaforceConfig) -> tuple[Path, ...]:
-    from mediaforce.web.runtime.kind_approvals import APPROVABLE_KINDS, kind_approval_file
-    from mediaforce.web.runtime.app_samples import sample_moments
+    from mediaforce.tuning.kind_approvals import APPROVABLE_KINDS, kind_approval_file
+    from mediaforce.tuning.samples import sample_moments
 
     moments = []
     for kind in APPROVABLE_KINDS:

@@ -50,7 +50,7 @@ def fixture_runtime(*, hour: int = 12) -> Iterator[Any]:
             return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
 
     with patch.object(baseline.encode_scheduler, "datetime", FixedDatetime), patch.object(
-        baseline.web_app, "runtime_encode_job_manifest_totals", return_value={}
+        baseline.engine_runtime, "runtime_encode_job_manifest_totals", return_value={}
     ) as telemetry, patch("subprocess.Popen", side_effect=AssertionError("Unexpected child process")), patch(
         "subprocess.run", side_effect=AssertionError("Unexpected child process")
     ):
@@ -157,7 +157,7 @@ def compare(pending_count: int, *, notes: str, iterations: int = 5,
                             samples.append(sample)
                         hydration_peak = allocation_peak(lambda: reader(connection, limit=pending_count))
                         raw = encode_queue.summarize_encode_queue(connection, library_types=config.library_type_map)
-                        decoration_peak = allocation_peak(lambda: baseline.web_app._decorate_encode_queue_for_scheduler(config, raw))
+                        decoration_peak = allocation_peak(lambda: baseline.engine_runtime._decorate_encode_queue_for_scheduler(config, raw))
                         del raw
                         refresh_peak = allocation_peak(lambda: baseline._refresh(config))
                         queries = []
@@ -209,7 +209,7 @@ def main() -> int:
         "source_file_sha256": {
             str(path): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (Path("mediaforce/encoding/encode_queue.py"),
-                         Path("mediaforce/web/runtime/encode_scheduler.py"))
+                         Path("mediaforce/encoding/encode_scheduler.py"))
         },
         "generated_at": datetime.now(UTC).isoformat(), "platform": platform.platform(),
         "python_version": platform.python_version(),

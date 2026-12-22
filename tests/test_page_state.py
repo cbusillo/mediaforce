@@ -18,12 +18,12 @@ from mediaforce.core.db_tables import encode_jobs, library_items, staged_artifac
 from mediaforce.encoding.encode_queue import load_latest_encode_job
 from mediaforce.library.workflow_state import EncodeEligibility, build_folder_workflow_state
 from mediaforce.tuning.calibration_jobs import list_queue_summary, save_job
-from mediaforce.web import app as web_app
-from mediaforce.web.runtime import dashboard_payloads
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
-from mediaforce.web.runtime.page_state import PageStateFacts, PageStateSources, card_page_states, \
+from mediaforce.ops import engine_runtime
+from mediaforce.library import folder_status
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
+from mediaforce.library.page_state import PageStateFacts, PageStateSources, card_page_states, \
     decide_page_state, folder_page_state, title_workflow
-from mediaforce.web.runtime.production_approval import EffectiveApproval, production_approval_contract
+from mediaforce.tuning.production_approval import EffectiveApproval, production_approval_contract
 
 SHOW = "tv/show"
 SEASON = f"{SHOW}/Season 1"
@@ -554,7 +554,7 @@ def test_case_1_an_episodes_fresh_sample_outranks_its_older_stopped_encode(confi
                            error="Final output size missed the approved target band.")
         _insert_sample_job(connection, "sample-new", prefix=EPISODE, status="completed")
         connection.commit()
-        notice = web_app._load_job_state(connection, config, EPISODE)
+        notice = engine_runtime.load_job_state(connection, config, EPISODE)
         state = _page_state(connection, config, EPISODE, {EPISODE: _review_ready()})
 
     # On main the page read the sample's order from this notice, which is gone an hour after it finished.
@@ -625,12 +625,12 @@ def test_case_4_a_seasons_sample_state_ignores_an_episodes_sample(config: Mediaf
         _insert_item(connection, EPISODE)
         _insert_sample_job(connection, "episode-sample", prefix=EPISODE, status="running", finished_at=None)
         connection.commit()
-    status = dashboard_payloads.folder_status_payload(
+    status = folder_status.folder_status_payload(
         config,
         SEASON,
-        load_exact_job_state=web_app._load_job_state,
-        load_overlapping_job_state=web_app._load_overlapping_job_state,
-        load_retryable_sample_job_state=web_app._load_retryable_sample_job_state,
+        load_exact_job_state=engine_runtime.load_job_state,
+        load_overlapping_job_state=engine_runtime.load_overlapping_job_state,
+        load_retryable_sample_job_state=engine_runtime.read_retryable_sample_job,
         load_scan_status=lambda *_args, **_kwargs: None,
         load_active_encode_job_for_prefix=lambda *_args: None,
         page_state=lambda connection, prefix, workflow, integrity, lifecycle: folder_page_state(
@@ -693,11 +693,11 @@ def test_status_payload_and_card_agree(config: MediaforceConfig) -> None:
 
 
 def test_library_cards_carry_the_page_state(config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(web_app, "_load_calibration_state", lambda _config, prefix: {SHOW: _approved()}.get(prefix))
+    monkeypatch.setattr(engine_runtime, "read_calibration_state", lambda _config, prefix: {SHOW: _approved()}.get(prefix))
     with open_db(config.paths.db_path) as connection:
         _insert_item(connection, f"{SEASON}/episode.mkv")
         connection.commit()
-        cards = web_app._list_library_detail_cards(config, connection)
+        cards = engine_runtime.list_library_detail_cards(config, connection)
 
     assert [(card.prefix, (card.page_state or {}).get("key")) for card in cards] == [(SEASON, "ready_to_make")]
 
@@ -873,7 +873,7 @@ def test_approved_new_sample_settles_old_run_attention() -> None:
 
 @pytest.mark.parametrize("child_status", ["needs_attention", "queued"])
 def test_running_show_only_flags_seasons_with_their_own_decisions(config: MediaforceConfig, child_status: str) -> None:
-    from mediaforce.web.runtime import encode_runtime
+    from mediaforce.encoding import encode_runtime
     season_2 = f"{SHOW}/Season 2"
     problem_files = [f"{SEASON}/episode-{index}.mkv" for index in range(7)] + [f"{season_2}/problem.mkv"]
     quiet_season = f"{SHOW}/Season 3"

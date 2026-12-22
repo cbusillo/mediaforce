@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from mediaforce.ops import engine_runtime
 from mediaforce.core.config import load_config
 from mediaforce.ops.login_item import LoginItemError, LoginItemPaths, install_login_item, run_login_item_command, verify_bundled_startup
 from mediaforce.web.app import _load_project_env_file
@@ -237,7 +238,6 @@ def test_replaced_bundle_refuses_startup_before_database_access(bundle_paths: Lo
 
 def test_service_reopens_its_update_app_after_it_exits(bundle_paths: LoginItemPaths, monkeypatch: pytest.MonkeyPatch) -> None:
     from mediaforce.ops import controller_deploy as deploy
-    from mediaforce.web import app as web_app
 
     info = bundle_paths.project_root / "Contents/Info.plist"
     info.write_bytes(plistlib.dumps({**plistlib.loads(info.read_bytes()), "SUFeedURL": "https://example.invalid/feed"}))
@@ -254,16 +254,16 @@ def test_service_reopens_its_update_app_after_it_exits(bundle_paths: LoginItemPa
 
     with (
         patch.object(threading.Thread, "start"),
-        patch.object(web_app, "_acquire_background_worker_leadership"),
-        patch.object(web_app, "_start_supervised_worker") as worker_start,
+        patch.object(engine_runtime, "_acquire_background_worker_leadership"),
+        patch.object(engine_runtime, "_start_supervised_worker") as worker_start,
         patch.object(deploy, "_run_update_app_command", run),
     ):
         config = load_config(bundle_paths.config_path)
         monkeypatch.delenv("XPC_SERVICE_NAME", raising=False)
-        web_app._start_background_workers(config)
+        engine_runtime.start_background_workers(config)
         worker_start.assert_not_called()
         monkeypatch.setenv("XPC_SERVICE_NAME", bundle_paths.label)
-        web_app._start_background_workers(config)
+        engine_runtime.start_background_workers(config)
         worker_start.assert_called_once()
         check = worker_start.call_args.kwargs["process_once_fn"]
         check()

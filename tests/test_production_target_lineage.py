@@ -50,7 +50,7 @@ from mediaforce.tuning.production_outcomes import (
     load_target_production_report,
     prepare_target_production_outcome,
 )
-from mediaforce.web.runtime.production_approval import production_approval_contract
+from mediaforce.tuning.production_approval import production_approval_contract
 
 
 def _admission(
@@ -663,7 +663,7 @@ def test_persisted_manifest_encode_validate_promote_retains_eligible_lineage(
         content_intent_stream_plan_id,
     )
     from mediaforce.tuning.size_goals import SizeGoalIntent
-    from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
+    from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
     from test_content_intent_observations import ContentIntentObservationTests
     from test_target_size_production import TargetSizeProductionTests
 

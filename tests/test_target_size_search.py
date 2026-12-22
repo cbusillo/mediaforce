@@ -12,7 +12,7 @@ from mediaforce.tuning.compression_intent import (
     authorize_compression_change,
 )
 from mediaforce.tuning.size_goals import SizeGoalIntent
-from mediaforce.web.runtime import encode_runtime
+from mediaforce.encoding import encode_runtime
 from mediaforce.tuning.stream_budget import StreamBudgetLedger, resolve_stream_budget_ledger
 from mediaforce.tuning import target_size_search
 from mediaforce.tuning.target_size_search import (

@@ -16,9 +16,9 @@ from storage_outage import storage_outage
 from test_controller_work_window import configure_controller_night, controller_clock
 from sqlalchemy import select
 
-from mediaforce.web.runtime.archive_cleanup import clear_archive_cleanup_action
-from mediaforce.web.runtime.app_item import item_payload
-from mediaforce.web.runtime.completed_runtime import list_completed_folders
+from mediaforce.encoding.archive_cleanup import clear_archive_cleanup_action
+from mediaforce.library.item_facts import item_payload
+from mediaforce.encoding.completed_runtime import list_completed_folders
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
 from mediaforce.core.db_tables import encode_jobs, item_events, library_items, motion_keep_decisions, staged_artifacts
@@ -30,13 +30,14 @@ from mediaforce.library.motion_keep_state import library_item_ids_kept_original
 from mediaforce.library.staged_validation import not_remade_blockers
 from mediaforce.library.staged_integrity import staged_integrity_report
 from mediaforce.library.workflow_state import build_folder_workflow_state
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime import automatic_publish as delivery
-from mediaforce.web.runtime import size_held
-from mediaforce.web.runtime.size_held import _load_remake_row
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
-from mediaforce.web.runtime import folder_actions
-from mediaforce.web.runtime.production_approval import EffectiveApproval, production_approval_contract
+from mediaforce.encoding import automatic_publish as delivery
+from mediaforce.encoding import size_held
+from mediaforce.encoding.size_held import _load_remake_row
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
+from mediaforce.encoding import folder_actions
+from mediaforce.tuning.production_approval import EffectiveApproval, production_approval_contract
 
 
 @pytest.fixture
@@ -62,7 +63,7 @@ def config(tmp_path: Path) -> Iterator[MediaforceConfig]:
             runtime_reservation_dir=tmp_path / "reservations",
         ),
     )
-    with patch("mediaforce.web.runtime.automatic_publish.load_config", return_value=result):
+    with patch("mediaforce.encoding.automatic_publish.load_config", return_value=result):
         yield result
     reset_engine_cache()
 
@@ -451,15 +452,15 @@ def test_approval_revoked_during_validation_prevents_publishing(config: Mediafor
 def test_app_supervises_automatic_delivery_with_its_leadership(config: MediaforceConfig) -> None:
     sweep = Mock()
     with (
-        patch.object(web_app, "_acquire_background_worker_leadership", return_value=Mock()),
-        patch.object(web_app, "_start_calibration_queue_worker"),
-        patch.object(web_app, "_start_encode_queue_worker"),
-        patch.object(web_app, "_start_controller_storage_worker"),
-        patch.object(web_app, "_start_host_recovery_worker"),
-        patch.object(web_app, "_start_catalog_refresh_worker"),
-        patch.object(web_app, "_start_supervised_worker") as start,
+        patch.object(engine_runtime, "_acquire_background_worker_leadership", return_value=Mock()),
+        patch.object(engine_runtime, "_start_calibration_queue_worker"),
+        patch.object(engine_runtime, "_start_encode_queue_worker"),
+        patch.object(engine_runtime, "_start_controller_storage_worker"),
+        patch.object(engine_runtime, "_start_host_recovery_worker"),
+        patch.object(engine_runtime, "_start_catalog_refresh_worker"),
+        patch.object(engine_runtime, "_start_supervised_worker") as start,
     ):
-        runtime = web_app._start_background_workers(config, automatic_publish_sweep=sweep)
+        runtime = engine_runtime.start_background_workers(config, automatic_publish_sweep=sweep)
     assert runtime is not None
     start.call_args.kwargs["process_once_fn"]()
     assert sweep.call_args.args == (start.call_args.kwargs["stop_event"],)
@@ -662,7 +663,7 @@ def test_retained_rollback_is_counted_and_owner_cleanup_reaches_it(
         folders = list_completed_folders(
             connection,
             archive_root=config.archive_root,
-            folder_group=web_app._folder_group,
+            folder_group=engine_runtime.folder_group,
         )
     assert folders[0].archived_backup_count == 2
     assert folders[0].archived_backup_size_bytes == len(b"earlier rollback") + len(
@@ -778,7 +779,7 @@ def test_retained_rollback_count_survives_best_effort_history_failure(config: Me
     with patch.object(execution, "_record_event", side_effect=fail_history):
         _run(config)
     with open_db(config.paths.db_path) as connection:
-        folders = list_completed_folders(connection, archive_root=config.archive_root, folder_group=web_app._folder_group)
+        folders = list_completed_folders(connection, archive_root=config.archive_root, folder_group=engine_runtime.folder_group)
     assert folders[0].archived_backup_count == 2
     assert Path(item["source_path"]).read_bytes() == b"av1"
 
@@ -819,7 +820,7 @@ def test_loose_file_rollback_counts_and_cleanup_follow_owner(config: MediaforceC
     archive.write_bytes(b"earlier rollback")
     _run(config)
     with open_db(config.paths.db_path) as connection:
-        folders = list_completed_folders(connection, archive_root=config.archive_root, folder_group=web_app._folder_group)
+        folders = list_completed_folders(connection, archive_root=config.archive_root, folder_group=engine_runtime.folder_group)
     assert folders[0].archived_backup_count == 2
     result = clear_archive_cleanup_action(config)
     assert result["removed_count"] == 2
@@ -1272,7 +1273,7 @@ def test_a_remake_that_fails_before_removal_reaches_the_owner_with_its_reason(co
         )
 
     with (patch("mediaforce.execution.probe_media", return_value=replace(_probe(), video_codec="h264")),
-          patch("mediaforce.web.runtime.size_held.save_remake_intent", side_effect=RuntimeError("disk full"))):
+          patch("mediaforce.encoding.size_held.save_remake_intent", side_effect=RuntimeError("disk full"))):
         for attempt in range(delivery.UNKNOWN_FAILURE_RETRY_LIMIT + 1):
             later = attempt * delivery.PUBLISH_RETRY_DELAY_SECONDS * (delivery.UNKNOWN_FAILURE_RETRY_LIMIT + 1)
             with patch.object(delivery.time, "time", return_value=later):
@@ -1340,7 +1341,7 @@ def test_only_a_copy_still_in_use_keeps_waiting_without_the_owner(
         )
 
     with (patch("mediaforce.execution.probe_media", return_value=replace(_probe(), video_codec="h264")),
-          patch("mediaforce.web.runtime.size_held.staged_output_cleanup_refusal", return_value=(refusal, "Not yet."))):
+          patch("mediaforce.encoding.size_held.staged_output_cleanup_refusal", return_value=(refusal, "Not yet."))):
         for attempt in range(delivery.UNKNOWN_FAILURE_RETRY_LIMIT + 1):
             later = attempt * delivery.PUBLISH_RETRY_DELAY_SECONDS * (delivery.UNKNOWN_FAILURE_RETRY_LIMIT + 1)
             with patch.object(delivery.time, "time", return_value=later):
@@ -1367,7 +1368,7 @@ def test_window_close_leaves_the_next_finished_file_for_the_next_pass(config: Me
         published.append(item_id)
         opened = False
 
-    with patch("mediaforce.web.runtime.automatic_publish.controller_work_allowed", side_effect=lambda _config: opened), patch.object(
+    with patch("mediaforce.encoding.automatic_publish.controller_work_allowed", side_effect=lambda _config: opened), patch.object(
         delivery, "_try_publish_file", side_effect=finish_current
     ):
         delivery.publish_checked_files_once(config, load_calibration_state=lambda *_args: None, remake_files=lambda *_args: {})
@@ -1406,7 +1407,7 @@ def test_publication_window_wait_also_lists_a_controller_storage_hold(config: Me
     configure_controller_night(config)
     hold = "Controller storage: Storage at /Volumes/media is unavailable. Reconnect storage in Finder."
     with controller_clock(datetime(2026, 10, 29, 9, tzinfo=UTC)), patch(
-        "mediaforce.web.runtime.episode_progress.controller_storage_admission_issue", return_value=hold,
+        "mediaforce.encoding.episode_progress.controller_storage_admission_issue", return_value=hold,
     ):
         [file] = item_payload(config, "tv/Show/Season 1", sound=lambda *_args: None)["files"]  # type: ignore[index]
     assert file["wait_reason"] == {"code": CONTROLLER_WORK_WINDOW_WAIT}
@@ -1438,7 +1439,7 @@ def test_local_window_does_not_promise_to_publish_samples_or_files_needing_a_dec
 
 
 def test_no_future_local_window_is_reported_without_promising_an_automatic_restart(config: MediaforceConfig) -> None:
-    from mediaforce.web.runtime.episode_progress import CONTROLLER_WORK_WINDOW_DISABLED
+    from mediaforce.encoding.episode_progress import CONTROLLER_WORK_WINDOW_DISABLED
 
     _stage(config, "tv/Show/Season 1/e1.mkv")
     config.raw["remote_hosts"] = [{"host": "localhost", "mode": "local", "schedule_profile": "never"}]
@@ -1458,7 +1459,7 @@ def test_changed_work_hours_stop_the_next_file(config: MediaforceConfig) -> None
     configure_controller_night(closed)
     published: list[int] = []
     with controller_clock(datetime(2026, 10, 29, 9, tzinfo=UTC)), patch(
-        "mediaforce.web.runtime.automatic_publish.load_config", side_effect=[config, closed]
+        "mediaforce.encoding.automatic_publish.load_config", side_effect=[config, closed]
     ), patch.object(delivery, "_try_publish_file", side_effect=lambda _db, _config, item_id, *_args: published.append(item_id)):
         delivery.publish_checked_files_once(config, load_calibration_state=lambda *_args: None, remake_files=lambda *_args: {})
     assert published == [first]
@@ -1565,7 +1566,7 @@ def _hold_for_install(config: MediaforceConfig) -> Path:
 
 def test_an_install_hold_keeps_every_library_change_waiting(config: MediaforceConfig) -> None:
     from mediaforce import execution
-    from mediaforce.web.runtime.put_back import put_original_back_action
+    from mediaforce.encoding.put_back_actions import put_original_back_action
 
     published_id, published, _ = _stage(config, "tv/Show/Season 1/published.mkv", checked=True)
     _run(config)
@@ -1591,7 +1592,7 @@ def test_an_install_hold_keeps_every_library_change_waiting(config: MediaforceCo
 def test_cancel_redo_releases_only_a_pending_seasons_backups(config: MediaforceConfig, state: str) -> None:
     from test_web_route_security import _route_endpoint
     from mediaforce.core.db_tables import season_redos
-    from mediaforce.web.runtime.archive_cleanup import archive_cleanup_summary
+    from mediaforce.encoding.archive_cleanup import archive_cleanup_summary
 
     season = "tv/Show/Season 1"
     other = season + "0"
@@ -1616,7 +1617,7 @@ def test_cancel_redo_releases_only_a_pending_seasons_backups(config: MediaforceC
 
 def test_cleanup_keeps_marked_season_backups_including_later_publications(config: MediaforceConfig) -> None:
     from mediaforce.core.db_tables import season_redos
-    from mediaforce.web.runtime.archive_cleanup import archive_cleanup_summary
+    from mediaforce.encoding.archive_cleanup import archive_cleanup_summary
 
     season = "tv/Futurama/Season 6"
     with open_db(config.paths.db_path) as connection:
@@ -1674,8 +1675,8 @@ def test_redo_only_replaces_the_current_copy_after_validation(config: Mediaforce
     assert original.read_bytes() == b"original media file"
     if passes:
         assert previous in [path.read_bytes() for path in original.parent.iterdir() if path != original]
-        from mediaforce.web.runtime.put_back import put_original_back_action
-        with patch("mediaforce.web.runtime.put_back.probe_media", return_value=_probe()):
+        from mediaforce.encoding.put_back_actions import put_original_back_action
+        with patch("mediaforce.encoding.put_back_actions.probe_media", return_value=_probe()):
             assert put_original_back_action(config, prefix, item_id)["ok"]
         assert current.read_bytes() == b"original media file"
     with open_db(config.paths.db_path) as connection:
@@ -1684,8 +1685,8 @@ def test_redo_only_replaces_the_current_copy_after_validation(config: Mediaforce
 
 def test_redo_check_failure_restores_published_backup_and_finishes_beside_a_sibling(config: MediaforceConfig) -> None:
     from mediaforce.core.db_tables import season_redos
-    from mediaforce.web.runtime.put_back import put_original_back_action
-    from mediaforce.web.runtime.season_redo import remaining_redo_files
+    from mediaforce.encoding.put_back_actions import put_original_back_action
+    from mediaforce.encoding.redo_actions import remaining_redo_files
 
     prefix = "tv/Futurama/Season 6"
     item_id, item, stage = _stage(config, f"{prefix}/episode.mkv")
@@ -1708,7 +1709,7 @@ def test_redo_check_failure_restores_published_backup_and_finishes_beside_a_sibl
         rolled_back = connection.execute(select(staged_artifacts).where(staged_artifacts.c.library_item_id == item_id)).mappings().one()
         assert rolled_back["promoted_at"] and rolled_back["archived_source_path"] == str(original)
         assert set(json.loads(connection.execute(select(season_redos.c.remaining_json)).scalar_one())) == {str(sibling)}
-    with patch("mediaforce.web.runtime.put_back.probe_media", return_value=_probe()):
+    with patch("mediaforce.encoding.put_back_actions.probe_media", return_value=_probe()):
         assert put_original_back_action(config, prefix, item_id)["ok"]
     assert current.read_bytes() == b"original media file"
 
@@ -1717,7 +1718,7 @@ def test_upgrade_protects_the_requested_season_after_its_queue_history_is_gone(c
     from alembic import command
     from mediaforce.core.db import reset_engine_cache
     from mediaforce.core.db_migrations import _alembic_config, _alembic_script_location
-    from mediaforce.web.runtime.archive_cleanup import archive_cleanup_summary
+    from mediaforce.encoding.archive_cleanup import archive_cleanup_summary
 
     selected = "tv/Futurama (1999)/Season 06/episode.mkv"
     _stage(config, selected)

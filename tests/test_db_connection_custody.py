@@ -19,11 +19,11 @@ from mediaforce.core.db import open_db
 from mediaforce.core.db_custody import DatabaseFileCustody
 from mediaforce.core.db_migrations import database_identity_connection_factory
 from mediaforce.core.file_integrity import rename_exchange
-from mediaforce.web import runtime_lock as runtime_lock_module
-from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
-from mediaforce.web.runtime_lock import MediaforceRuntimeLease
-from mediaforce.web.runtime_lock import exclusive_mediaforce_runtime_lock
-from mediaforce.web.runtime_lock import reserve_mediaforce_database_identity
+from mediaforce.core import runtime_lock as runtime_lock_module
+from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
+from mediaforce.core.runtime_lock import MediaforceRuntimeLease
+from mediaforce.core.runtime_lock import exclusive_mediaforce_runtime_lock
+from mediaforce.core.runtime_lock import reserve_mediaforce_database_identity
 
 
 _CHILD_WAL_WRITE = """

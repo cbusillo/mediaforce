@@ -12,8 +12,8 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.tuning.compression_intent import compression_intent_options, compression_intent_from_payload
 from mediaforce.tuning.size_goals import DECIMAL_MEGABYTE_BYTES, measured_followup_request, operator_intent_from_policy, sample_goal_request
 from mediaforce.web.routes.app_window import register_app_window_routes
-from mediaforce.web.runtime import folder_actions
-from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, approve_sample, make_sample, sample_facts, \
+from mediaforce.encoding import folder_actions
+from mediaforce.tuning.samples import SAMPLE_REMAKE_LIMIT, approve_sample, make_sample, sample_facts, \
     kind_sample_candidates, prepare_waiting_samples, samples_to_remake, start_compressing, with_first_sample_question, SampleStartWait, SamplePreparations
 
 PREFIX = "tv/Lucifer/Season 2"

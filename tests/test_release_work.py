@@ -12,11 +12,11 @@ from starlette.types import Message, Scope
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import DBClient, open_db
 from mediaforce.core.db_tables import calibration_jobs, encode_jobs, library_item_evidence_state, library_items, scan_runs
-from mediaforce.web.runtime.release_work import ReleaseWorkCounts, ReleaseWorkSnapshot, release_work_payload, \
+from mediaforce.ops.release_work import ReleaseWorkCounts, ReleaseWorkSnapshot, release_work_payload, \
     release_work_snapshot
 from mediaforce.web.routes.releases import register_release_routes
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime import release_work
+from mediaforce.ops import release_work
 
 
 def add_encode(connection: DBClient, job_id: str, status: str, *, kind: str = "single", parent: str | None = None) -> None:

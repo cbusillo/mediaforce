@@ -21,7 +21,7 @@ def test_synthetic_refresh_preserves_mixed_file_counts() -> None:
 
 @pytest.mark.parametrize("defect", ("waiting_count", "pending_count", "inventory_leak"))
 def test_benchmark_rejects_corrupted_queue_payloads(defect: str) -> None:
-    original = benchmark.web_app._decorate_encode_queue_for_scheduler
+    original = benchmark.engine_runtime._decorate_encode_queue_for_scheduler
 
     def corrupt_payload(config: MediaforceConfig, raw_queue: dict[str, Any]) -> dict[str, Any]:
         queue = original(config, raw_queue)
@@ -32,7 +32,7 @@ def test_benchmark_rejects_corrupted_queue_payloads(defect: str) -> None:
             queue[count_key] += 1
         return queue
 
-    with patch.object(benchmark.web_app, "_decorate_encode_queue_for_scheduler", side_effect=corrupt_payload):
+    with patch.object(benchmark.engine_runtime, "_decorate_encode_queue_for_scheduler", side_effect=corrupt_payload):
         with pytest.raises(AssertionError):
             benchmark.run_benchmark(36, iterations=1)
 

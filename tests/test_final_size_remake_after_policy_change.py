@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 from mediaforce.core.audio_presets import SPEECH_STEREO
-from mediaforce.web.runtime import folder_actions
-from mediaforce.web.runtime.production_approval import production_approval_contract
+from mediaforce.encoding import folder_actions
+from mediaforce.tuning.production_approval import production_approval_contract
 
 REQUEST = {
     "schema_version": 2,

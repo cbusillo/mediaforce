@@ -24,7 +24,7 @@ from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND, MED
     analyze_media_fingerprint, media_fingerprint_manifest_payload, media_fingerprint_staleness
 from mediaforce.encoding.remote_media import RemoteMediaCommands
 from mediaforce.cli import _schedule_aware_evidence_host_rows
-from mediaforce.web.app import evidence_host_rows
+from mediaforce.ops.engine_runtime import evidence_host_rows
 from mediaforce.hosts.types import FFMPEG_MISSING_ISSUE, HostStatus
 from mediaforce.library.evidence_hosts import EVIDENCE_HOST_WAIT_REASON, collect_evidence_host_rows, controller_digest_window, select_evidence_host
 from mediaforce.library.evidence_queue import cancel_evidence_queue, claim_next_evidence_work, \
@@ -544,7 +544,7 @@ class RemoteEvidenceWorkerTests(unittest.TestCase):
             for host in (self.mbp, self.mini)
         ]
 
-        with patch("mediaforce.web.runtime.host_status.collect_host_statuses", return_value=statuses) as probe:
+        with patch("mediaforce.hosts.host_status.collect_host_statuses", return_value=statuses) as probe:
             first = _schedule_aware_evidence_host_rows(config)
             self.assertEqual(select_evidence_host(config, first, media_root="tv"), self.mini)
             self.mini["schedule_profile"] = "never"
@@ -571,7 +571,7 @@ class RemoteEvidenceWorkerTests(unittest.TestCase):
             ("2026-10-28T18:59:59+00:00", mini),
             ("2026-10-28T19:00:00+00:00", None),
         ]:
-            with self.subTest(stamp=stamp), patch("mediaforce.web.app.datetime", wraps=datetime) as clock:
+            with self.subTest(stamp=stamp), patch("mediaforce.ops.engine_runtime.datetime", wraps=datetime) as clock:
                 clock.now.return_value = datetime.fromisoformat(stamp)
                 rows = evidence_host_rows(config, collect_statuses=lambda _config: statuses)
                 self.assertEqual(select_evidence_host(config, rows, media_root="tv"), expected)
@@ -589,9 +589,9 @@ class RemoteEvidenceWorkerTests(unittest.TestCase):
             schedule_timezone="America/New_York",
         ) for host in (studio, self.mini)]
         for stamp, opened in [("2026-10-28T08:59:59+00:00", True), ("2026-10-28T09:00:00+00:00", False)]:
-            with self.subTest(stamp=stamp), patch("mediaforce.web.app.datetime", wraps=datetime) as clock, patch(
+            with self.subTest(stamp=stamp), patch("mediaforce.ops.engine_runtime.datetime", wraps=datetime) as clock, patch(
                 "mediaforce.library.evidence_hosts.datetime", wraps=datetime
-            ) as digest_clock, patch("mediaforce.web.runtime.host_status.current_host_statuses", return_value=statuses):
+            ) as digest_clock, patch("mediaforce.hosts.host_status.current_host_statuses", return_value=statuses):
                 clock.now.return_value = digest_clock.now.return_value = datetime.fromisoformat(stamp)
                 window = controller_digest_window(config, collect_evidence_host_rows)
                 self.assertEqual(window.is_open, opened)
@@ -603,8 +603,8 @@ class RemoteEvidenceWorkerTests(unittest.TestCase):
                             capabilities=["encode_queue"], available=True, message="Ready", missing_paths=[])
         fallback = HostStatus(key=status.key, label=status.label, mode="ssh", priority=status.priority,
                               capabilities=status.capabilities, available=False, message="Checking", missing_paths=[])
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=[fallback]), patch(
-            "mediaforce.web.runtime.host_status.current_host_statuses", return_value=[status]
+        with patch("mediaforce.ops.engine_runtime.collect_host_statuses_safely", return_value=[fallback]), patch(
+            "mediaforce.hosts.host_status.current_host_statuses", return_value=[status]
         ):
             rows = collect_evidence_host_rows(config)
         assert select_evidence_host(config, rows, media_root="tv") == self.mini

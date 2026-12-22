@@ -12,16 +12,16 @@ from mediaforce.core.process_control import ScheduleWindowClosedError
 from mediaforce.hosts.work_window import controller_work_allowed, controller_work_schedule
 from mediaforce.library.scanner import scan_library
 from mediaforce.state_cleanup import purge_transient_artifacts
-from mediaforce.web.runtime.automatic_publish import publish_checked_files_once
+from mediaforce.encoding.automatic_publish import publish_checked_files_once
 
 
 @contextmanager
 def controller_clock(instant: datetime) -> Iterator[MagicMock]:
     clock = MagicMock(wraps=datetime)
     clock.now.return_value = instant
-    with patch("mediaforce.web.runtime.encode_scheduler.datetime", clock), patch(
+    with patch("mediaforce.encoding.encode_scheduler.datetime", clock), patch(
         "mediaforce.library.evidence_hosts.datetime", clock
-    ), patch("mediaforce.web.runtime.encode_scheduler.system_timezone", return_value=ZoneInfo("America/New_York")):
+    ), patch("mediaforce.encoding.encode_scheduler.system_timezone", return_value=ZoneInfo("America/New_York")):
         yield clock
 
 
@@ -95,7 +95,7 @@ def test_real_local_work_entrypoints_wait_before_touching_files_or_database(work
     config = _config()
     connection = Mock()
     with controller_clock(datetime(2026, 10, 29, 9, tzinfo=UTC)) as clock, patch(
-        "mediaforce.web.runtime.automatic_publish.open_db", side_effect=AssertionError
+        "mediaforce.encoding.automatic_publish.open_db", side_effect=AssertionError
     ), patch("mediaforce.state_cleanup.runtime_activity", side_effect=AssertionError):
         clock.now.return_value = datetime(2026, 10, 29, 9, tzinfo=UTC)
         assert not controller_work_allowed(config)
@@ -124,6 +124,6 @@ def test_cli_reports_a_window_refusal_without_a_traceback(argv: list[str], capsy
 
 def test_controller_window_uses_the_configured_host_timezone() -> None:
     with controller_clock(datetime(2026, 10, 29, 8, tzinfo=UTC)), patch(
-        "mediaforce.web.runtime.encode_scheduler.system_timezone", return_value=ZoneInfo("UTC")
+        "mediaforce.encoding.encode_scheduler.system_timezone", return_value=ZoneInfo("UTC")
     ):
         assert controller_work_schedule(_config()).is_open

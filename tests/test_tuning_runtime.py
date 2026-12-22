@@ -17,6 +17,8 @@ from storage_outage import storage_outage
 
 from sqlalchemy import select
 
+from mediaforce.ops import engine_runtime
+from mediaforce.advising.folder_tuning_runtime import planned_audio_review_context
 from mediaforce.advisor import (
     RUN_VERDICT_PROMPT_VERSION,
     REVIEW_ARTIFACT_CRITIQUE_PROMPT_VERSION,
@@ -66,14 +68,15 @@ from mediaforce.tuning.calibration_jobs import list_queue_summary, load_job, \
     load_latest_failed_target_size_sample_job, sample_failures_in_a_row, save_job, update_job_telemetry
 from mediaforce.tuning.compression_intent import CompressionIntentV1
 from mediaforce.tuning.target_size_search import TargetSizeSearchError
-from mediaforce.web.app import _build_multimodal_review_pack, _maybe_seed_baseline_policy, _build_tuning_runtime_toolbelt, _folder_display_policy, _request_triggers_periodic_cleanup, _run_periodic_cleanup, _multimodal_review_pack_public_view, _operator_requested_experiment, _planned_audio_review_context, _review_pack_dir, _upsert_override
-from mediaforce.web.runtime.archive_cleanup import BackupDeletion, archive_cleanup_summary, clear_archive_cleanup_action
-from mediaforce.web.runtime.calibration_runtime import CalibrationRunDeps, calibration_completion_status, \
+from mediaforce.web.app import _request_triggers_periodic_cleanup
+from mediaforce.ops.engine_runtime import folder_display_policy as _folder_display_policy
+from mediaforce.ops.engine_runtime import make_multimodal_review_pack as _build_multimodal_review_pack, maybe_seed_baseline_policy as _maybe_seed_baseline_policy, make_tuning_runtime_toolbelt as _build_tuning_runtime_toolbelt, run_periodic_cleanup as _run_periodic_cleanup, review_pack_facts as _multimodal_review_pack_public_view, _operator_requested_experiment, review_pack_directory as _review_pack_dir, upsert_override as _upsert_override
+from mediaforce.encoding.archive_cleanup import BackupDeletion, archive_cleanup_summary, clear_archive_cleanup_action
+from mediaforce.tuning.calibration_runtime import CalibrationRunDeps, calibration_completion_status, \
     run_calibration_job
-from mediaforce.web.runtime.completed_runtime import list_completed_folders, record_deleted_original_backups
-from mediaforce.web.runtime.dashboard_payloads import dashboard_summary_payload, reconcile_pending_review_samples
-from mediaforce.library.media_scopes import MediaScopeConflict
-from mediaforce.web.runtime.folder_ai_tuning import (
+from mediaforce.encoding.completed_runtime import list_completed_folders, record_deleted_original_backups
+from mediaforce.tuning.calibration_runtime import reconcile_pending_review_samples
+from mediaforce.advising.folder_ai_tuning import (
     FolderAiTuneDeps,
     _blocking_sample_evidence_issue,
     _can_keep_first_size_budget_sample,
@@ -87,13 +90,13 @@ from mediaforce.web.runtime.folder_ai_tuning import (
     folder_ai_tune_confirm_action,
     folder_ai_tune_preview_action,
 )
-from mediaforce.web.runtime.folder_tuning_advice import (
+from mediaforce.tuning.folder_tuning_advice import (
     build_seed_policy_payload,
     audio_tradeoff_hint,
     operator_request_from_intent,
     operator_request_signature,
 )
-from mediaforce.web.runtime.folder_tuning_helpers import (
+from mediaforce.tuning.folder_tuning_helpers import (
     allows_measured_size_quality_tradeoff,
     compression_intent_snapshot,
     measured_size_budget_policy_fragment,
@@ -102,8 +105,8 @@ from mediaforce.web.runtime.folder_tuning_helpers import (
     recent_tuning_sessions,
     size_budget_sample_issue,
 )
-from mediaforce.web.runtime.folder_state import FolderStateDeps, _merge_review_pairs, pending_proposal_public_view
-from mediaforce.web.runtime.proposal_recovery import proposal_recovery
+from mediaforce.tuning.folder_state import FolderStateDeps, _merge_review_pairs, pending_proposal_public_view
+from mediaforce.tuning.proposal_recovery import proposal_recovery
 
 
 def _runtime_settings_writer(path_text: str, ready_path_text: str, mode: str) -> None:
@@ -376,7 +379,7 @@ class TuningRuntimeTests(unittest.TestCase):
             ),
         )
         self.note_parse_patcher = patch(
-            "mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse",
+            "mediaforce.tuning.folder_tuning_advice.request_operator_note_parse",
             side_effect=_fake_operator_note_parse,
         )
         self.note_parse_patcher.start()
@@ -999,20 +1002,6 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(summary["file_count"], 2)
         self.assertEqual(summary["total_size_bytes"], 8)
 
-    def test_dashboard_summary_payload_does_not_scan_archive_cleanup(self) -> None:
-        payload = dashboard_summary_payload(
-            self.config,
-            folder_card_cache_key=lambda _config: ("empty", 0, 0),
-            preview_folder_cards=lambda _config, _connection: [],
-            load_scan_status=lambda _connection, _config, prefix=None: None,
-            load_calibration_state=lambda _config, _prefix: None,
-            review_gate=lambda _calibration: {"status": "missing_sample"},
-            decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-            library_color_map_for_config=lambda _config: {},
-        )
-
-        self.assertNotIn("archive_cleanup", payload)
-
     def test_calibration_completion_status_opens_only_reviewable_samples(self) -> None:
         self.assertEqual(
             calibration_completion_status({"mode": "sample", "review_media_ready": True}),
@@ -1026,357 +1015,6 @@ class TuningRuntimeTests(unittest.TestCase):
             calibration_completion_status({"mode": "full", "review_media_ready": True}),
             "completed",
         )
-
-    def test_dashboard_summary_payload_preview_limit_zero_skips_folder_cards(self) -> None:
-        self._insert_library_item(rel_path="tv/show/episode-1.mkv")
-
-        def fail_preview_cards(_config: MediaforceConfig, _connection: Any) -> list[Any]:
-            raise AssertionError("folder cards should not be built for preview_limit=0")
-
-        payload = dashboard_summary_payload(
-            self.config,
-            folder_card_cache_key=lambda _config: ("one-item", 0, 0),
-            preview_folder_cards=fail_preview_cards,
-            load_scan_status=lambda _connection, _config, prefix=None: None,
-            load_calibration_state=lambda _config, _prefix: None,
-            review_gate=lambda _calibration: {"status": "missing_sample"},
-            decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-            library_color_map_for_config=lambda _config: {},
-            preview_limit=0,
-        )
-
-        self.assertEqual(payload["folders_preview"], [])
-        self.assertFalse(payload["catalog_empty"])
-
-    def test_dashboard_summary_payload_surfaces_completed_sample_pending_approval(self) -> None:
-        media_prefix = "tv/Bluey (2018)/Season 3/Bluey.S03E49.mkv"
-        self._insert_library_item(rel_path=media_prefix)
-        with open_db(self.config.paths.db_path) as connection:
-            save_job(
-                connection,
-                {
-                    "job_id": "review-ready-sample",
-                    "prefix": media_prefix,
-                    "status": "pending_review",
-                    "lane": "sample",
-                    "action": "ai_tune",
-                    "host": {},
-                    "policy": {},
-                    "sample_item": {"rel_path": media_prefix},
-                    "created_at": "2026-08-21T13:54:52+00:00",
-                    "finished_at": "2026-08-21T13:58:21+00:00",
-                    "updated_at": "2026-08-21T13:58:21+00:00",
-                },
-            )
-
-        calibration = {"job_id": "review-ready-sample", "review_media_ready": True}
-        payload = dashboard_summary_payload(
-            self.config,
-            folder_card_cache_key=lambda _config: ("review-ready", 0, 0),
-            preview_folder_cards=lambda _config, _connection: [],
-            load_scan_status=lambda _connection, _config, prefix=None: None,
-            load_calibration_state=lambda _config, candidate_prefix: (
-                calibration if candidate_prefix == media_prefix else None
-            ),
-            review_gate=lambda _calibration: {"status": "needs_approval"},
-            decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-            library_color_map_for_config=lambda _config: {},
-            preview_limit=0,
-        )
-
-        self.assertEqual(payload["calibration_queue"]["review_ready_count"], 1)
-        review_ready = payload["calibration_queue"]["review_ready"][0]
-        self.assertEqual(review_ready["job_id"], "review-ready-sample")
-        self.assertEqual(review_ready["prefix"], media_prefix)
-        self.assertEqual(review_ready["media_scope"]["match"], "exact_item")
-
-    def test_dashboard_summary_payload_preserves_durable_pending_review_rows(self) -> None:
-        first_prefix = "tv/Bluey (2018)/Season 3/Bluey.S03E49.mkv"
-        second_prefix = "tv/Bluey (2018)/Season 3/Bluey.S03E50.mkv"
-        self._insert_library_item(rel_path=first_prefix)
-        self._insert_library_item(rel_path=second_prefix)
-        with open_db(self.config.paths.db_path) as connection:
-            save_job(
-                connection,
-                {
-                    "job_id": "durable-review-ready",
-                    "prefix": first_prefix,
-                    "status": "pending_review",
-                    "lane": "sample",
-                    "action": "ai_tune",
-                    "host": {},
-                    "policy": {},
-                    "sample_item": {"rel_path": first_prefix},
-                    "created_at": "2026-08-21T13:54:52+00:00",
-                    "finished_at": "2026-08-21T13:58:21+00:00",
-                    "updated_at": "2026-08-21T13:58:21+00:00",
-                },
-            )
-            save_job(
-                connection,
-                {
-                    "job_id": "durable-review-unreadable",
-                    "prefix": second_prefix,
-                    "status": "pending_review",
-                    "lane": "sample",
-                    "action": "ai_tune",
-                    "host": {},
-                    "policy": {},
-                    "sample_item": {"rel_path": second_prefix},
-                    "created_at": "2026-08-21T14:54:52+00:00",
-                    "finished_at": "2026-08-21T14:58:21+00:00",
-                    "updated_at": "2026-08-21T14:58:21+00:00",
-                },
-            )
-
-        def load_calibration_state(_config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
-            if prefix == first_prefix:
-                return {"job_id": "durable-review-ready"}
-            if prefix == second_prefix:
-                raise OSError("review state is temporarily unavailable")
-            return None
-
-        def review_gate(calibration: Any) -> dict[str, str]:
-            if calibration and calibration.get("job_id") == "durable-review-ready":
-                return {"status": "needs_approval"}
-            return {"status": "accepted"}
-
-        payload = dashboard_summary_payload(
-            self.config,
-            folder_card_cache_key=lambda _config: ("durable-review", 0, 0),
-            preview_folder_cards=lambda _config, _connection: [],
-            load_scan_status=lambda _connection, _config, prefix=None: None,
-            load_calibration_state=load_calibration_state,
-            review_gate=review_gate,
-            decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-            library_color_map_for_config=lambda _config: {},
-            preview_limit=0,
-        )
-
-        sample_queue = payload["calibration_queue"]["sample"]
-        self.assertEqual(sample_queue["pending_review_count"], 2)
-        self.assertEqual(
-            {row["job_id"] for row in sample_queue["pending_review"]},
-            {"durable-review-ready", "durable-review-unreadable"},
-        )
-        self.assertEqual(payload["calibration_queue"]["review_ready_count"], 1)
-        self.assertEqual(
-            [row["job_id"] for row in payload["calibration_queue"]["review_ready"]],
-            ["durable-review-ready"],
-        )
-        self.assertEqual(
-            set(payload["calibration_queue"]["review_ready"][0]),
-            {"job_id", "prefix", "finished_at", "media_scope"},
-        )
-
-    def test_dashboard_summary_payload_omits_approved_sample(self) -> None:
-        media_prefix = "tv/Bluey (2018)/Season 3/Bluey.S03E49.mkv"
-        self._insert_library_item(rel_path=media_prefix)
-        with open_db(self.config.paths.db_path) as connection:
-            save_job(
-                connection,
-                {
-                    "job_id": "approved-sample",
-                    "prefix": media_prefix,
-                    "status": "pending_review",
-                    "lane": "sample",
-                    "action": "ai_tune",
-                    "host": {},
-                    "policy": {},
-                    "sample_item": {"rel_path": media_prefix},
-                    "created_at": "2026-08-21T13:54:52+00:00",
-                    "finished_at": "2026-08-21T13:58:21+00:00",
-                    "updated_at": "2026-08-21T13:58:21+00:00",
-                },
-            )
-
-        payload = dashboard_summary_payload(
-            self.config,
-            folder_card_cache_key=lambda _config: ("approved", 0, 0),
-            preview_folder_cards=lambda _config, _connection: [],
-            load_scan_status=lambda _connection, _config, prefix=None: None,
-            load_calibration_state=lambda _config, _prefix: {"job_id": "approved-sample"},
-            review_gate=lambda _calibration: {"status": "accepted"},
-            decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-            library_color_map_for_config=lambda _config: {},
-            preview_limit=0,
-        )
-
-        self.assertEqual(payload["calibration_queue"]["review_ready_count"], 0)
-        self.assertEqual(payload["calibration_queue"]["review_ready"], [])
-
-    def test_dashboard_summary_payload_uses_newest_successful_review(self) -> None:
-        media_prefix = "tv/Bluey (2018)/Season 3/Bluey.S03E49.mkv"
-        self._insert_library_item(rel_path=media_prefix)
-        with open_db(self.config.paths.db_path) as connection:
-            save_job(
-                connection,
-                {
-                    "job_id": "older-review-sample",
-                    "prefix": media_prefix,
-                    "status": "pending_review",
-                    "lane": "sample",
-                    "action": "ai_tune",
-                    "host": {},
-                    "policy": {},
-                    "sample_item": {"rel_path": media_prefix},
-                    "created_at": "2026-08-21T13:54:52+00:00",
-                    "finished_at": "2026-08-21T13:58:21+00:00",
-                    "updated_at": "2026-08-21T13:58:21+00:00",
-                },
-            )
-            save_job(
-                connection,
-                {
-                    "job_id": "newer-review-sample",
-                    "prefix": media_prefix,
-                    "status": "pending_review",
-                    "lane": "sample",
-                    "action": "ai_tune",
-                    "host": {},
-                    "policy": {},
-                    "sample_item": {"rel_path": media_prefix},
-                    "created_at": "2026-08-21T14:54:52+00:00",
-                    "finished_at": "2026-08-21T14:58:21+00:00",
-                    "updated_at": "2026-08-21T14:58:21+00:00",
-                },
-            )
-
-        payload = dashboard_summary_payload(
-            self.config,
-            folder_card_cache_key=lambda _config: ("superseded", 0, 0),
-            preview_folder_cards=lambda _config, _connection: [],
-            load_scan_status=lambda _connection, _config, prefix=None: None,
-            load_calibration_state=lambda _config, _prefix: {"job_id": "newer-review-sample"},
-            review_gate=lambda _calibration: {"status": "needs_approval"},
-            decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-            library_color_map_for_config=lambda _config: {},
-            preview_limit=0,
-        )
-
-        self.assertEqual(payload["calibration_queue"]["review_ready_count"], 1)
-        self.assertEqual(
-            payload["calibration_queue"]["review_ready"][0]["job_id"],
-            "newer-review-sample",
-        )
-        with open_db(self.config.paths.db_path) as connection:
-            older_job = load_job(connection, "older-review-sample")
-        self.assertIsNotNone(older_job)
-        self.assertEqual(older_job["status"], "superseded")
-
-    def test_dashboard_summary_payload_ignores_unreadable_review_state(self) -> None:
-        media_prefix = "tv/Bluey (2018)/Season 3/Bluey.S03E49.mkv"
-        self._insert_library_item(rel_path=media_prefix)
-        with open_db(self.config.paths.db_path) as connection:
-            save_job(
-                connection,
-                {
-                    "job_id": "unreadable-review-state",
-                    "prefix": media_prefix,
-                    "status": "pending_review",
-                    "lane": "sample",
-                    "action": "ai_tune",
-                    "host": {},
-                    "policy": {},
-                    "sample_item": {"rel_path": media_prefix},
-                    "created_at": "2026-08-21T13:54:52+00:00",
-                    "finished_at": "2026-08-21T13:58:21+00:00",
-                    "updated_at": "2026-08-21T13:58:21+00:00",
-                },
-            )
-
-        def fail_calibration_load(_config: MediaforceConfig, _prefix: str) -> None:
-            raise ValueError("invalid calibration state")
-
-        payload = dashboard_summary_payload(
-            self.config,
-            folder_card_cache_key=lambda _config: ("unreadable", 0, 0),
-            preview_folder_cards=lambda _config, _connection: [],
-            load_scan_status=lambda _connection, _config, prefix=None: None,
-            load_calibration_state=fail_calibration_load,
-            review_gate=lambda _calibration: {"status": "needs_approval"},
-            decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-            library_color_map_for_config=lambda _config: {},
-            preview_limit=0,
-        )
-
-        self.assertEqual(payload["calibration_queue"]["review_ready_count"], 0)
-        self.assertEqual(payload["calibration_queue"]["review_ready"], [])
-
-    def test_dashboard_summary_payload_does_not_scan_completed_sample_history(self) -> None:
-        with open_db(self.config.paths.db_path) as connection:
-            for index in range(25):
-                save_job(
-                    connection,
-                    {
-                        "job_id": f"completed-history-{index}",
-                        "prefix": f"tv/show/season-{index}",
-                        "status": "completed",
-                        "lane": "sample",
-                        "action": "ai_tune",
-                        "host": {},
-                        "policy": {},
-                        "sample_item": {},
-                        "created_at": f"2026-08-01T00:{index:02d}:00+00:00",
-                        "finished_at": f"2026-08-01T00:{index:02d}:30+00:00",
-                        "updated_at": f"2026-08-01T00:{index:02d}:30+00:00",
-                    },
-                )
-
-        payload = dashboard_summary_payload(
-            self.config,
-            folder_card_cache_key=lambda _config: ("history", 0, 0),
-            preview_folder_cards=lambda _config, _connection: [],
-            load_scan_status=lambda _connection, _config, prefix=None: None,
-            load_calibration_state=lambda *_args: (_ for _ in ()).throw(
-                AssertionError("completed history should not be loaded")
-            ),
-            review_gate=lambda _calibration: {"status": "needs_approval"},
-            decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-            library_color_map_for_config=lambda _config: {},
-            preview_limit=0,
-        )
-
-        self.assertEqual(payload["calibration_queue"]["review_ready"], [])
-
-    def test_dashboard_summary_payload_skips_ambiguous_review_scope(self) -> None:
-        media_prefix = "tv/show/ambiguous"
-        with open_db(self.config.paths.db_path) as connection:
-            save_job(
-                connection,
-                {
-                    "job_id": "ambiguous-review",
-                    "prefix": media_prefix,
-                    "status": "pending_review",
-                    "lane": "sample",
-                    "action": "ai_tune",
-                    "host": {},
-                    "policy": {},
-                    "sample_item": {},
-                    "created_at": "2026-08-22T00:00:00+00:00",
-                    "finished_at": "2026-08-22T00:01:00+00:00",
-                    "updated_at": "2026-08-22T00:01:00+00:00",
-                },
-            )
-
-        with patch(
-            "mediaforce.web.runtime.dashboard_payloads.resolve_media_scope",
-            side_effect=MediaScopeConflict(media_prefix),
-        ):
-            payload = dashboard_summary_payload(
-                self.config,
-                folder_card_cache_key=lambda _config: ("ambiguous", 0, 0),
-                preview_folder_cards=lambda _config, _connection: [],
-                load_scan_status=lambda _connection, _config, prefix=None: None,
-                load_calibration_state=lambda _config, _prefix: {"job_id": "ambiguous-review"},
-                review_gate=lambda _calibration: {"status": "needs_approval"},
-                decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-                library_color_map_for_config=lambda _config: {},
-                preview_limit=0,
-            )
-
-        self.assertEqual(payload["calibration_queue"]["review_ready_count"], 0)
-        self.assertEqual(payload["calibration_queue"]["review_ready"], [])
 
     def test_reconcile_pending_review_samples_resolves_accepted_rows(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
@@ -1486,20 +1124,6 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertIsNotNone(previous)
         self.assertEqual(previous["status"], "pending_review")
 
-    def test_dashboard_summary_payload_rejects_negative_preview_limit(self) -> None:
-        with self.assertRaises(ValueError):
-            dashboard_summary_payload(
-                self.config,
-                folder_card_cache_key=lambda _config: ("empty", 0, 0),
-                preview_folder_cards=lambda _config, _connection: [],
-                load_scan_status=lambda _connection, _config, prefix=None: None,
-                load_calibration_state=lambda _config, _prefix: None,
-                review_gate=lambda _calibration: {"status": "missing_sample"},
-                decorate_encode_queue_for_scheduler=lambda _config, summary: summary,
-                library_color_map_for_config=lambda _config: {},
-                preview_limit=-1,
-            )
-
     def test_clear_archive_cleanup_action_removes_files_and_prunes_directories(self) -> None:
         archive_root = self.config.archive_root
         archived = archive_root / "tv/show/episode-1.mkv"
@@ -1533,7 +1157,7 @@ class TuningRuntimeTests(unittest.TestCase):
             seen_while_deleting.append(facts)
             safe_unlink(path)
 
-        with patch("mediaforce.web.runtime.archive_cleanup.safe_unlink", side_effect=watched_unlink):
+        with patch("mediaforce.encoding.archive_cleanup.safe_unlink", side_effect=watched_unlink):
             clear_archive_cleanup_action(self.config, progress=progress)
 
         self.assertEqual(
@@ -1561,7 +1185,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 raise OSError(reason)
             safe_unlink(path)
 
-        with patch("mediaforce.web.runtime.archive_cleanup.safe_unlink", side_effect=refuse_alternating):
+        with patch("mediaforce.encoding.archive_cleanup.safe_unlink", side_effect=refuse_alternating):
             result = clear_archive_cleanup_action(self.config, progress=progress, on_removed=removed.append)
 
         self.assertCountEqual(attempted, backups)
@@ -1601,7 +1225,6 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertFalse(result["archive_cleanup"]["has_cleanup"])
 
     def test_deleting_backups_records_removal_so_the_folder_is_cleaned(self) -> None:
-        from mediaforce.web import app as web_app
 
         for episode in ("Episode 01.mkv", "Episode 02.mkv"):
             self._insert_promoted_artifact(
@@ -1618,12 +1241,12 @@ class TuningRuntimeTests(unittest.TestCase):
         )
         with open_db(self.config.paths.db_path) as connection:
             recorded = record_deleted_original_backups(
-                connection, removed_paths, folder_group=web_app._folder_group,
+                connection, removed_paths, folder_group=engine_runtime.folder_group,
             )
             repeated = record_deleted_original_backups(
-                connection, removed_paths, folder_group=web_app._folder_group,
+                connection, removed_paths, folder_group=engine_runtime.folder_group,
             )
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime.folder_group)
 
         self.assertEqual(result["removed_count"], 2)
         self.assertEqual((recorded, repeated), (2, 0))
@@ -1646,7 +1269,6 @@ class TuningRuntimeTests(unittest.TestCase):
             self.assertEqual(sample_failures_in_a_row(connection, "tv/Show", limit=1), 1)
 
     def test_completed_folders_groups_promoted_folders_and_active_backups(self) -> None:
-        from mediaforce.web import app as web_app
 
         self._insert_promoted_artifact(
             rel_path="tv/Example Show/Season 1/Episode 01.mkv",
@@ -1669,7 +1291,7 @@ class TuningRuntimeTests(unittest.TestCase):
         )
 
         with open_db(self.config.paths.db_path) as connection:
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime.folder_group)
 
         first, second = folders
         self.assertEqual(first.prefix, "tv/Example Show/Season 1")
@@ -1680,7 +1302,6 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(second.archived_backup_count, 0)
 
     def test_completed_folders_ignores_archived_paths_outside_active_archive_root(self) -> None:
-        from mediaforce.web import app as web_app
 
         self._insert_promoted_artifact(
             rel_path="tv/Example Show/Season 1/Episode 01.mkv",
@@ -1699,7 +1320,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 .where(staged_artifacts.c.library_item_id == 1)
             )
             connection.commit()
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime.folder_group)
 
         self.assertEqual(folders[0].archived_backup_count, 0)
         self.assertTrue(outside_archive.is_file())
@@ -1817,9 +1438,9 @@ class TuningRuntimeTests(unittest.TestCase):
 
         with patch("mediaforce.web.app.load_config", return_value=self.config), patch(
                 "mediaforce.web.app.purge_transient_artifacts"
-        ), patch("mediaforce.web.app._start_calibration_queue_worker"), patch(
-            "mediaforce.web.app._start_encode_queue_worker"
-        ), patch("mediaforce.web.app._refresh_host_status_cache", return_value=[]), patch(
+        ), patch("mediaforce.ops.engine_runtime._start_calibration_queue_worker"), patch(
+            "mediaforce.ops.engine_runtime._start_encode_queue_worker"
+        ), patch("mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]), patch(
             "mediaforce.web.app.clear_archive_cleanup_action",
             side_effect=fake_clear_archive_cleanup_action,
         ):
@@ -1867,9 +1488,9 @@ class TuningRuntimeTests(unittest.TestCase):
 
         with patch("mediaforce.web.app.load_config", return_value=self.config), patch(
                 "mediaforce.web.app.purge_transient_artifacts"
-        ), patch("mediaforce.web.app._start_calibration_queue_worker"), patch(
-            "mediaforce.web.app._start_encode_queue_worker"
-        ), patch("mediaforce.web.app._refresh_host_status_cache", return_value=[]), patch(
+        ), patch("mediaforce.ops.engine_runtime._start_calibration_queue_worker"), patch(
+            "mediaforce.ops.engine_runtime._start_encode_queue_worker"
+        ), patch("mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]), patch(
             "mediaforce.web.app.archive_cleanup_summary",
             side_effect=fake_archive_cleanup_summary,
         ):
@@ -1919,9 +1540,9 @@ class TuningRuntimeTests(unittest.TestCase):
 
         with patch("mediaforce.web.app.load_config", return_value=self.config), patch(
                 "mediaforce.web.app.purge_transient_artifacts"
-        ), patch("mediaforce.web.app._start_calibration_queue_worker"), patch(
-            "mediaforce.web.app._start_encode_queue_worker"
-        ), patch("mediaforce.web.app._refresh_host_status_cache", return_value=[]), patch(
+        ), patch("mediaforce.ops.engine_runtime._start_calibration_queue_worker"), patch(
+            "mediaforce.ops.engine_runtime._start_encode_queue_worker"
+        ), patch("mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]), patch(
             "mediaforce.web.app.clear_archive_cleanup_action",
             side_effect=slow_clear_archive_cleanup_action,
         ):
@@ -1980,7 +1601,7 @@ class TuningRuntimeTests(unittest.TestCase):
             started.set()
             self.assertTrue(release.wait(timeout=1.0))
 
-        with patch("mediaforce.web.app.purge_transient_artifacts", side_effect=fake_purge):
+        with patch("mediaforce.ops.engine_runtime.purge_transient_artifacts", side_effect=fake_purge):
             started_at = time.monotonic()
             _run_periodic_cleanup(self.config, cleanup_lock)
             elapsed = time.monotonic() - started_at
@@ -4007,7 +3628,7 @@ class TuningRuntimeTests(unittest.TestCase):
             "reasoning_note": "The amount was written as words.",
         }
         with patch(
-            "mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse",
+            "mediaforce.tuning.folder_tuning_advice.request_operator_note_parse",
             return_value=parsed_note,
         ) as note_parser:
             request = _operator_requested_experiment(
@@ -4030,7 +3651,7 @@ class TuningRuntimeTests(unittest.TestCase):
             "that goal. Keep the current resolution and make the next representative test materially smaller toward "
             "the goal while preserving as much picture and sound quality as possible."
         )
-        with patch("mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse", return_value=None):
+        with patch("mediaforce.tuning.folder_tuning_advice.request_operator_note_parse", return_value=None):
             request = _operator_requested_experiment(
                 note,
                 {
@@ -4061,7 +3682,7 @@ class TuningRuntimeTests(unittest.TestCase):
             "goal. Keep the current resolution and make the next representative test spend more of the available "
             "size on picture and sound quality."
         )
-        with patch("mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse", return_value=None):
+        with patch("mediaforce.tuning.folder_tuning_advice.request_operator_note_parse", return_value=None):
             request = _operator_requested_experiment(note)
 
         assert request is not None
@@ -4073,7 +3694,7 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(request["applied_policy"]["video"]["max_height"], 0)
 
     def test_operator_requested_experiment_ignores_negative_size_budget(self) -> None:
-        with patch("mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse", return_value=None):
+        with patch("mediaforce.tuning.folder_tuning_advice.request_operator_note_parse", return_value=None):
             request = _operator_requested_experiment("Target -10MB per episode.")
 
         self.assertIsNone(request)
@@ -4135,7 +3756,7 @@ class TuningRuntimeTests(unittest.TestCase):
 
     def test_operator_requested_experiment_mixed_review_is_not_positive_authority(self) -> None:
         with patch(
-                "mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse",
+                "mediaforce.tuning.folder_tuning_advice.request_operator_note_parse",
                 return_value={
                     "summary": "Approved-looking structured parse.",
                     "intent_type": "direct_request",
@@ -4263,7 +3884,7 @@ class TuningRuntimeTests(unittest.TestCase):
         }
 
         with patch(
-            "mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse",
+            "mediaforce.tuning.folder_tuning_advice.request_operator_note_parse",
             return_value=structured_parse,
         ) as note_parser:
             request = _operator_requested_experiment(
@@ -4500,10 +4121,10 @@ class TuningRuntimeTests(unittest.TestCase):
         )
 
         with patch(
-            "mediaforce.web.runtime.folder_ai_tuning.inspect_prefix",
+            "mediaforce.advising.folder_ai_tuning.inspect_prefix",
             return_value={"item_count": 1},
         ), patch(
-            "mediaforce.web.runtime.folder_ai_tuning._tuned_preview_action",
+            "mediaforce.advising.folder_ai_tuning._tuned_preview_action",
             return_value={"ok": True},
         ) as tuned_preview:
             result = folder_ai_tune_preview_action(
@@ -4520,10 +4141,10 @@ class TuningRuntimeTests(unittest.TestCase):
 
         deps.load_calibration_state = lambda *_args, **_kwargs: None
         with patch(
-            "mediaforce.web.runtime.folder_ai_tuning.inspect_prefix",
+            "mediaforce.advising.folder_ai_tuning.inspect_prefix",
             return_value={"item_count": 1},
         ), patch(
-            "mediaforce.web.runtime.folder_ai_tuning._seed_preview_action",
+            "mediaforce.advising.folder_ai_tuning._seed_preview_action",
             return_value={"ok": True},
         ) as seed_preview:
             result = folder_ai_tune_preview_action(
@@ -4645,7 +4266,7 @@ class TuningRuntimeTests(unittest.TestCase):
             record_tuning_session=lambda *_args, **_kwargs: "session-1",
         )
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}):
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}):
             result = folder_ai_tune_preview_action(
                 self.config,
                 deps,
@@ -4867,11 +4488,11 @@ class TuningRuntimeTests(unittest.TestCase):
             record_tuning_session=lambda *_args, **_kwargs: "session-1",
         )
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
-                "mediaforce.web.runtime.folder_ai_tuning.retrieve_learning_context",
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
+                "mediaforce.advising.folder_ai_tuning.retrieve_learning_context",
                 return_value=[],
         ), patch(
-            "mediaforce.web.runtime.folder_ai_tuning.request_note_tuning",
+            "mediaforce.advising.folder_ai_tuning.request_note_tuning",
             side_effect=unclear_tuning,
         ):
             result = folder_ai_tune_preview_action(
@@ -4896,7 +4517,7 @@ class TuningRuntimeTests(unittest.TestCase):
         )
 
         deps.load_pending_proposal = lambda *_args, **_kwargs: proposal
-        with patch("mediaforce.web.runtime.folder_ai_tuning.promote_learning_artifact", return_value=None):
+        with patch("mediaforce.advising.folder_ai_tuning.promote_learning_artifact", return_value=None):
             confirm_result = folder_ai_tune_confirm_action(
                 self.config,
                 deps,
@@ -5017,7 +4638,7 @@ class TuningRuntimeTests(unittest.TestCase):
             record_tuning_session=record_session,
         )
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 18}):
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 18}):
             result = folder_ai_tune_preview_action(
                 self.config,
                 deps,
@@ -5044,7 +4665,7 @@ class TuningRuntimeTests(unittest.TestCase):
         saved_proposals.clear()
         record_session.reset_mock()
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 18}):
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 18}):
             result = folder_ai_tune_preview_action(
                 self.config,
                 deps,
@@ -5167,7 +4788,7 @@ class TuningRuntimeTests(unittest.TestCase):
             record_tuning_session=lambda *_args, **_kwargs: "session-1",
         )
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 18}):
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 18}):
             result = folder_ai_tune_preview_action(
                 self.config,
                 deps,
@@ -5370,8 +4991,8 @@ class TuningRuntimeTests(unittest.TestCase):
             record_tuning_session=lambda *_args, **_kwargs: "session-1",
         )
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
-                "mediaforce.web.runtime.folder_ai_tuning.request_note_tuning",
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
+                "mediaforce.advising.folder_ai_tuning.request_note_tuning",
                 side_effect=fake_request_note_tuning,
         ):
             result = folder_ai_tune_preview_action(
@@ -5495,8 +5116,8 @@ class TuningRuntimeTests(unittest.TestCase):
             record_tuning_session=lambda *_args, **_kwargs: "session-1",
         )
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
-                "mediaforce.web.runtime.folder_ai_tuning.request_note_tuning",
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
+                "mediaforce.advising.folder_ai_tuning.request_note_tuning",
                 return_value=TuningPolicyResponse(
                     ok=True,
                     summary="Lower quality slightly for the next measured sample.",
@@ -5649,8 +5270,8 @@ class TuningRuntimeTests(unittest.TestCase):
             record_tuning_session=lambda *_args, **_kwargs: "session-1",
         )
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
-                "mediaforce.web.runtime.folder_ai_tuning.request_note_tuning",
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
+                "mediaforce.advising.folder_ai_tuning.request_note_tuning",
                 side_effect=fake_request_note_tuning,
         ):
             result = folder_ai_tune_preview_action(
@@ -5790,8 +5411,8 @@ class TuningRuntimeTests(unittest.TestCase):
             load_latest_failed_sample_job_state=lambda *_args, **_kwargs: dict(failed_job),
         )
 
-        with patch("mediaforce.web.runtime.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
-            "mediaforce.web.runtime.folder_ai_tuning.request_note_tuning",
+        with patch("mediaforce.advising.folder_ai_tuning.inspect_prefix", return_value={"item_count": 1}), patch(
+            "mediaforce.advising.folder_ai_tuning.request_note_tuning",
             side_effect=fake_request_note_tuning,
         ):
             result = folder_ai_tune_preview_action(
@@ -5989,7 +5610,7 @@ class TuningRuntimeTests(unittest.TestCase):
 
     def test_operator_requested_experiment_uses_deterministic_budget_when_model_unavailable(self) -> None:
         with patch(
-            "mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse",
+            "mediaforce.tuning.folder_tuning_advice.request_operator_note_parse",
             return_value=None,
         ) as note_parser:
             request = _operator_requested_experiment(
@@ -6009,7 +5630,7 @@ class TuningRuntimeTests(unittest.TestCase):
 
     def test_operator_requested_experiment_uses_deterministic_combined_request_without_model(self) -> None:
         with patch(
-                "mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse",
+                "mediaforce.tuning.folder_tuning_advice.request_operator_note_parse",
                 return_value={
                     "summary": "Direct request to target around 300MB while dropping to 1080P",
                     "intent_type": "direct_request",
@@ -6191,7 +5812,7 @@ class TuningRuntimeTests(unittest.TestCase):
         )
         assert current_request is not None
 
-        with patch("mediaforce.web.runtime.folder_tuning_advice.request_operator_note_parse", return_value=None):
+        with patch("mediaforce.tuning.folder_tuning_advice.request_operator_note_parse", return_value=None):
             payload = build_seed_policy_payload(
                 library_type="tv",
                 prefix="tv/House/Season 5",
@@ -6257,7 +5878,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
 
             with patch(
-                    "mediaforce.web.runtime.folder_tuning_advice.inspect_prefix",
+                    "mediaforce.tuning.folder_tuning_advice.inspect_prefix",
                     return_value={
                         "item_count": 24,
                         "total_size_bytes": 76_892_875_827,
@@ -6267,7 +5888,7 @@ class TuningRuntimeTests(unittest.TestCase):
                         "seasons": ["Season 5"],
                     },
             ), patch(
-                "mediaforce.web.runtime.folder_tuning_advice.request_seed_policy",
+                "mediaforce.tuning.folder_tuning_advice.request_seed_policy",
                 return_value=mocked_response,
             ):
                 metadata = _maybe_seed_baseline_policy(
@@ -6338,7 +5959,7 @@ class TuningRuntimeTests(unittest.TestCase):
             )
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.runtime.folder_tuning_advice.inspect_prefix",
+                "mediaforce.tuning.folder_tuning_advice.inspect_prefix",
                 return_value={
                     "item_count": 13,
                     "total_size_bytes": 39_000_000_000,
@@ -6348,7 +5969,7 @@ class TuningRuntimeTests(unittest.TestCase):
                     "seasons": ["Season 1"],
                 },
         ), patch(
-            "mediaforce.web.runtime.folder_tuning_advice.request_seed_policy",
+            "mediaforce.tuning.folder_tuning_advice.request_seed_policy",
             side_effect=fake_request_seed_policy,
         ):
             metadata = _maybe_seed_baseline_policy(
@@ -6495,10 +6116,10 @@ class TuningRuntimeTests(unittest.TestCase):
             else:
                 Path(output_path).write_text("artifact", encoding="utf-8")
 
-        with patch("mediaforce.web.runtime.folder_tuning_runtime.render_review_timeline_strip", side_effect=create_artifact), patch(
-            "mediaforce.web.runtime.folder_tuning_runtime.render_review_contact_sheet", side_effect=create_artifact
+        with patch("mediaforce.advising.folder_tuning_runtime.render_review_timeline_strip", side_effect=create_artifact), patch(
+            "mediaforce.advising.folder_tuning_runtime.render_review_contact_sheet", side_effect=create_artifact
         ), patch(
-            "mediaforce.web.runtime.folder_tuning_runtime.render_audio_spectrogram_compare",
+            "mediaforce.advising.folder_tuning_runtime.render_audio_spectrogram_compare",
             return_value={"action": "libopus", "bitrate": "224k", "channels": 6, "codec_name": "eac3"},
         ) as audio_compare_mock:
             pack = _build_multimodal_review_pack(
@@ -8009,8 +7630,8 @@ class TuningRuntimeTests(unittest.TestCase):
             staged_artifact_columns=("library_item_id",),
         )
 
-        with patch("mediaforce.web.runtime.calibration_runtime.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.calibration_runtime.purge_transient_artifacts"
+        with patch("mediaforce.tuning.calibration_runtime.load_config", return_value=self.config), patch(
+                "mediaforce.tuning.calibration_runtime.purge_transient_artifacts"
         ):
             run_calibration_job(
                 config_path=self.config.paths.config_path,
@@ -8076,8 +7697,8 @@ class TuningRuntimeTests(unittest.TestCase):
         episode_path = self.root / "episode.mkv"
         episode_path.write_text("episode")
 
-        with patch("mediaforce.web.runtime.calibration_runtime.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.calibration_runtime.purge_transient_artifacts"
+        with patch("mediaforce.tuning.calibration_runtime.load_config", return_value=self.config), patch(
+                "mediaforce.tuning.calibration_runtime.purge_transient_artifacts"
         ):
             run_calibration_job(
                 config_path=self.config.paths.config_path,
@@ -8198,8 +7819,8 @@ class TuningRuntimeTests(unittest.TestCase):
         )
 
         (self.root / "target-search-episode.mkv").write_text("episode")
-        with patch("mediaforce.web.runtime.calibration_runtime.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.calibration_runtime.purge_transient_artifacts"
+        with patch("mediaforce.tuning.calibration_runtime.load_config", return_value=self.config), patch(
+                "mediaforce.tuning.calibration_runtime.purge_transient_artifacts"
         ):
             run_calibration_job(
                 config_path=self.config.paths.config_path,
@@ -8290,8 +7911,8 @@ class TuningRuntimeTests(unittest.TestCase):
         saved_episode_path = self.root / "saved-episode.mkv"
         saved_episode_path.write_text("episode")
 
-        with patch("mediaforce.web.runtime.calibration_runtime.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.calibration_runtime.purge_transient_artifacts"
+        with patch("mediaforce.tuning.calibration_runtime.load_config", return_value=self.config), patch(
+                "mediaforce.tuning.calibration_runtime.purge_transient_artifacts"
         ):
             run_calibration_job(
                 config_path=self.config.paths.config_path,
@@ -8419,8 +8040,8 @@ class TuningRuntimeTests(unittest.TestCase):
             staged_artifact_columns=("library_item_id",),
         )
 
-        with patch("mediaforce.web.runtime.calibration_runtime.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.calibration_runtime.purge_transient_artifacts"
+        with patch("mediaforce.tuning.calibration_runtime.load_config", return_value=self.config), patch(
+                "mediaforce.tuning.calibration_runtime.purge_transient_artifacts"
         ):
             run_calibration_job(
                 config_path=self.config.paths.config_path,
@@ -8785,7 +8406,7 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(decision_defaults["max_height"], 1080)
 
     def test_planned_audio_review_context_uses_planner_primary_audio_track(self) -> None:
-        context = _planned_audio_review_context(
+        context = planned_audio_review_context(
             sample_item={
                 "audio_summary": [
                     {"codec_name": "commentary", "channels": 2, "language": "spa", "default": 1, "index": 1},
@@ -8808,7 +8429,7 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(context["target_bitrate"], "224k")
 
     def test_planned_audio_review_context_marks_copy_vs_transcode(self) -> None:
-        transcode_context = _planned_audio_review_context(
+        transcode_context = planned_audio_review_context(
             sample_item={"audio_summary": [{"codec_name": "eac3", "channels": 6, "language": "eng"}]},
             current_policy={
                 "audio": {
@@ -8818,7 +8439,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 }
             },
         )
-        copy_context = _planned_audio_review_context(
+        copy_context = planned_audio_review_context(
             sample_item={"audio_summary": [{"codec_name": "aac", "channels": 2, "language": "eng"}]},
             current_policy={
                 "audio": {
@@ -8986,20 +8607,20 @@ class TuningRuntimeTests(unittest.TestCase):
     def test_shutdown_cleanup_cancels_managed_processes(self) -> None:
         from mediaforce.web import app as web_app
 
-        calibration_controller = web_app.ManagedProcessController()
-        encode_controller = web_app.ManagedProcessController()
+        calibration_controller = engine_runtime.ManagedProcessController()
+        encode_controller = engine_runtime.ManagedProcessController()
 
-        original_map = dict(web_app.CALIBRATION_QUEUE_PROCESSES)
-        original_encode = web_app.ENCODE_QUEUE_PROCESS
+        original_map = dict(engine_runtime.CALIBRATION_QUEUE_PROCESSES)
+        original_encode = engine_runtime.ENCODE_QUEUE_PROCESS
         try:
-            web_app.CALIBRATION_QUEUE_PROCESSES.clear()
-            web_app.CALIBRATION_QUEUE_PROCESSES["job-1"] = calibration_controller
-            web_app.ENCODE_QUEUE_PROCESS = encode_controller
+            engine_runtime.CALIBRATION_QUEUE_PROCESSES.clear()
+            engine_runtime.CALIBRATION_QUEUE_PROCESSES["job-1"] = calibration_controller
+            engine_runtime.ENCODE_QUEUE_PROCESS = encode_controller
 
             with patch("mediaforce.web.app.load_config", return_value=self.config), patch(
-                    "mediaforce.web.app._start_calibration_queue_worker"
-            ), patch("mediaforce.web.app._start_encode_queue_worker"), patch(
-                "mediaforce.web.app._refresh_host_status_cache", return_value=[]
+                    "mediaforce.ops.engine_runtime._start_calibration_queue_worker"
+            ), patch("mediaforce.ops.engine_runtime._start_encode_queue_worker"), patch(
+                "mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]
             ):
                 app = web_app.create_app(self.root / "config.toml")
             import asyncio
@@ -9013,9 +8634,9 @@ class TuningRuntimeTests(unittest.TestCase):
             self.assertTrue(calibration_controller.cancelled)
             self.assertTrue(encode_controller.cancelled)
         finally:
-            web_app.CALIBRATION_QUEUE_PROCESSES.clear()
-            web_app.CALIBRATION_QUEUE_PROCESSES.update(original_map)
-            web_app.ENCODE_QUEUE_PROCESS = original_encode
+            engine_runtime.CALIBRATION_QUEUE_PROCESSES.clear()
+            engine_runtime.CALIBRATION_QUEUE_PROCESSES.update(original_map)
+            engine_runtime.ENCODE_QUEUE_PROCESS = original_encode
 
     def test_upsert_override_replaces_existing_runtime_override(self) -> None:
         override_file = self.root / "runtime-settings.json"

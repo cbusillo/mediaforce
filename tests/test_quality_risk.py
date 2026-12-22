@@ -11,7 +11,7 @@ from mediaforce.tuning.quality_risk import (
     with_quality_risk_intent,
 )
 from mediaforce.tuning.target_size_search import build_target_size_transform_plan
-from mediaforce.web.runtime.folder_ai_tuning import _persist_quality_risk_feedback
+from mediaforce.advising.folder_ai_tuning import _persist_quality_risk_feedback
 
 
 class QualityRiskContractTests(unittest.TestCase):

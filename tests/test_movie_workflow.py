@@ -26,15 +26,15 @@ from mediaforce.library.planner import build_manifest_item
 from mediaforce.library.representatives import load_representative_selection
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.tuning.calibration_jobs import save_job
-from mediaforce.web.runtime.app_item import item_payload
-from mediaforce.web.runtime.folder_actions import _promotion_conflict_response, _promotion_refresh_prefix
-from mediaforce.web.runtime.folder_actions import _reset_stale_prefix_encoding_items_for_requeue
-from mediaforce.web.runtime.folder_actions import promote_folder_outputs_action, queue_folder_encode_action, \
+from mediaforce.library.item_facts import item_payload
+from mediaforce.encoding.folder_actions import _promotion_conflict_response, _promotion_refresh_prefix
+from mediaforce.encoding.folder_actions import _reset_stale_prefix_encoding_items_for_requeue
+from mediaforce.encoding.folder_actions import promote_folder_outputs_action, queue_folder_encode_action, \
     validate_folder_outputs_action
-from mediaforce.web.runtime.folder_cards import list_folder_cards
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
-from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
-from mediaforce.web.runtime.decision_evidence import CadenceQueuePartition, cadence_safety_partition
+from mediaforce.library.folder_cards import list_folder_cards
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
+from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
+from mediaforce.library.decision_evidence import CadenceQueuePartition, cadence_safety_partition
 
 
 def _approval_at(prefix: str, calibration: dict[str, object]) -> Callable[[object, str], dict[str, object] | None]:
@@ -390,8 +390,8 @@ class MovieWorkflowTests(unittest.TestCase):
             decisions = project_candidates(connection, config, prefixes=[])
             estimate_savings = Mock(return_value=160)
 
-            with patch("mediaforce.web.runtime.folder_cards._apply_lifecycle") as lifecycle_mock, patch(
-                    "mediaforce.web.runtime.folder_cards._apply_folder_workflow_states"
+            with patch("mediaforce.library.folder_cards._apply_lifecycle") as lifecycle_mock, patch(
+                    "mediaforce.library.folder_cards._apply_folder_workflow_states"
             ) as workflow_mock:
                 cards = list_folder_cards(
                     connection,
@@ -1173,7 +1173,7 @@ class MovieWorkflowTests(unittest.TestCase):
         persisted: list[str] = []
         queued: list[dict[str, object]] = []
 
-        with patch("mediaforce.web.runtime.folder_actions.create_folder_manifest") as create_manifest:
+        with patch("mediaforce.encoding.folder_actions.create_folder_manifest") as create_manifest:
             result = queue_folder_encode_action(
                 config,
                 prefix,
@@ -1214,8 +1214,8 @@ class MovieWorkflowTests(unittest.TestCase):
             )
         queued: list[dict[str, object]] = []
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=config), patch(
-            "mediaforce.web.runtime.folder_actions.cadence_queue_partition",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=config), patch(
+            "mediaforce.encoding.folder_actions.cadence_queue_partition",
             side_effect=_cadence_clears_every_item,
         ):
             result = queue_folder_encode_action(
@@ -1264,11 +1264,11 @@ class MovieWorkflowTests(unittest.TestCase):
         manifest = {"items": [{"library_item_id": item_id, "rel_path": rel_path}]}
         manifest_path = self.root / "runs" / "feasible.json"
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=approved_config), patch(
-            "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=approved_config), patch(
+            "mediaforce.encoding.folder_actions.create_folder_manifest",
             return_value=(manifest, manifest_path),
         ), patch(
-            "mediaforce.web.runtime.folder_actions.cadence_queue_partition",
+            "mediaforce.encoding.folder_actions.cadence_queue_partition",
             side_effect=_cadence_clears_every_item,
         ):
             result = queue_folder_encode_action(
@@ -1310,7 +1310,7 @@ class MovieWorkflowTests(unittest.TestCase):
         persisted: list[str] = []
         queued: list[dict[str, object]] = []
 
-        with patch("mediaforce.web.runtime.folder_actions.create_folder_manifest") as create_manifest:
+        with patch("mediaforce.encoding.folder_actions.create_folder_manifest") as create_manifest:
             result = queue_folder_encode_action(
                 config,
                 prefix,
@@ -1426,7 +1426,7 @@ class MovieWorkflowTests(unittest.TestCase):
             "job_kind": "folder",
             "status": "running",
         }
-        with patch("mediaforce.web.runtime.folder_actions._recover_active_folder_encode_job") as recover:
+        with patch("mediaforce.encoding.folder_actions._recover_active_folder_encode_job") as recover:
             result = queue_folder_encode_action(
                 self.config,
                 "films/Example",
@@ -1469,10 +1469,10 @@ class MovieWorkflowTests(unittest.TestCase):
         queued: list[dict[str, object]] = []
 
         with patch(
-            "mediaforce.web.runtime.folder_actions.load_latest_terminal_encode_job_for_prefix",
+            "mediaforce.encoding.folder_actions.load_latest_terminal_encode_job_for_prefix",
             return_value=terminal_job,
-        ), patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-            "mediaforce.web.runtime.folder_actions.cadence_queue_partition",
+        ), patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+            "mediaforce.encoding.folder_actions.cadence_queue_partition",
             side_effect=_cadence_clears_every_item,
         ):
             result = queue_folder_encode_action(

@@ -19,7 +19,7 @@ def controller_work_schedule(config: MediaforceConfig, *, now: datetime | None =
 
 
 def _controller_schedule_rows(config: MediaforceConfig, *, now: datetime | None) -> list[dict[str, Any]]:
-    from mediaforce.web.runtime.encode_scheduler import (
+    from mediaforce.encoding.encode_scheduler import (
         encode_queue_schedule_profiles, evaluate_encode_schedule_transition,
         schedule_policy_deps, schedule_profile_policy_for_host,
     )

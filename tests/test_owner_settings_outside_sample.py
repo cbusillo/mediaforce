@@ -17,12 +17,13 @@ from mediaforce.core.config import (
 from mediaforce.core.db import open_db, reset_engine_cache
 from mediaforce.core.db_tables import library_items
 from mediaforce.encoding.free_space import ReservePreflight
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime.audio_preset_runtime import show_audio_preset_payload
-from mediaforce.web.runtime.decision_evidence import CadenceQueuePartition
-from mediaforce.web.runtime.folder_actions import queue_folder_encode_action
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
-from mediaforce.web.runtime.production_approval import (
+from mediaforce.library.audio_preset_runtime import show_audio_preset_payload
+from mediaforce.library.decision_evidence import CadenceQueuePartition
+from mediaforce.encoding.folder_actions import queue_folder_encode_action
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
+from mediaforce.tuning.production_approval import (
     effective_production_approval,
     production_approval_contract,
     policy_with_owner_settings,
@@ -104,7 +105,7 @@ def _approve_sample(config: MediaforceConfig, prefix: str, *, before_the_fix: bo
     }
     calibration["accepted_policy_hash"] = calibration_policy_hash(calibration)
     saved = policy if before_the_fix else policy_with_owner_settings(policy, config, prefix)
-    web_app._upsert_override(config.paths.runtime_settings_path, prefix, saved)
+    engine_runtime.upsert_override(config.paths.runtime_settings_path, prefix, saved)
     return calibration
 
 
@@ -151,9 +152,9 @@ def _queue(
         manifests.append(manifest)
         return manifest, config.paths.run_manifest_dir / "run.json"
 
-    with patch("mediaforce.web.runtime.folder_actions.create_folder_manifest", side_effect=create_manifest), patch(
-        "mediaforce.web.runtime.folder_actions.cadence_queue_partition", side_effect=_cadence_clears_every_item,
-    ), patch("mediaforce.web.runtime.folder_actions.load_config", side_effect=lambda _path: _config(config.paths.project_root, library_sound=library_sound)):
+    with patch("mediaforce.encoding.folder_actions.create_folder_manifest", side_effect=create_manifest), patch(
+        "mediaforce.encoding.folder_actions.cadence_queue_partition", side_effect=_cadence_clears_every_item,
+    ), patch("mediaforce.encoding.folder_actions.load_config", side_effect=lambda _path: _config(config.paths.project_root, library_sound=library_sound)):
         result = queue_folder_encode_action(
             config,
             prefix,
@@ -163,7 +164,7 @@ def _queue(
             load_job_state=lambda *_args: None,
             load_calibration_state=lambda _config, requested: calibration if requested == prefix else None,
             review_gate=lambda _calibration: {"can_confirm_full": True, "message": "Ready"},
-            upsert_override=web_app._upsert_override,
+            upsert_override=engine_runtime.upsert_override,
             load_active_encode_job_for_prefix_fn=lambda *_args: None,
             clear_terminal_encode_jobs_for_prefix_fn=lambda *_args: None,
             prepare_terminal_encode_job_for_requeue_fn=lambda *_args: None,

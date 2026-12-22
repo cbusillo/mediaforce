@@ -372,7 +372,7 @@ def test_window_waits_do_not_unpair_eligible_remote_measurements(tmp_path: Path)
 
 
 def test_autostart_waits_without_a_runner_and_wakes_when_the_controller_window_opens(tmp_path: Path) -> None:
-    from mediaforce.web.runtime.operator_work import BoundedEvidenceRunner, start_ready_evidence_work
+    from mediaforce.ops.operator_work import BoundedEvidenceRunner, start_ready_evidence_work
 
     config = _config(tmp_path)
     item_id, _path = _source(config)
@@ -1886,7 +1886,7 @@ def test_unresolved_attachment_does_not_load_the_output_catalog(tmp_path: Path) 
 
 def test_pausing_the_queue_stops_original_intake_until_resume(tmp_path: Path) -> None:
     from mediaforce.core.utils import timestamp
-    from mediaforce.web.runtime.queue_actions import pause_encode_queue_action, resume_encode_queue_action
+    from mediaforce.encoding.queue_actions import pause_encode_queue_action, resume_encode_queue_action
 
     config = _config(tmp_path)
     _source(config)

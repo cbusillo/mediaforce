@@ -277,7 +277,7 @@ def test_failed_attempts_cannot_age_out_the_active_rollback(config: MediaforceCo
 
 
 def test_kind_evidence_outlives_transient_review_cleanup_until_the_kind_is_stopped(config: MediaforceConfig) -> None:
-    from mediaforce.web.runtime.kind_approvals import APPROVABLE_KINDS, kind_approval_file, stop_kind_approval
+    from mediaforce.tuning.kind_approvals import APPROVABLE_KINDS, kind_approval_file, stop_kind_approval
 
     watched = _work_folder(config.paths.review_dir, "watched-sample", age_days=30)
     unused = _work_folder(config.paths.review_dir, "unused-sample", age_days=30)
@@ -300,7 +300,7 @@ def test_kind_evidence_outlives_transient_review_cleanup_until_the_kind_is_stopp
 
 @pytest.mark.parametrize("contents", ['{broken', '[]'])
 def test_unreadable_kind_evidence_preserves_review_files(config: MediaforceConfig, contents: str) -> None:
-    from mediaforce.web.runtime.kind_approvals import APPROVABLE_KINDS, kind_approval_file
+    from mediaforce.tuning.kind_approvals import APPROVABLE_KINDS, kind_approval_file
 
     watched = _work_folder(config.paths.review_dir, "watched-sample", age_days=30)
     approval_file = kind_approval_file(config, APPROVABLE_KINDS[0])

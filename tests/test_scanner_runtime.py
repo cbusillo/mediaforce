@@ -35,7 +35,7 @@ from mediaforce.library.scanner import (
 )
 from mediaforce.core.utils import content_version_fingerprint, file_fingerprint
 from mediaforce.encoding.source_publication import apply_source_moves, prepare_source_publish, reconcile_source_publish
-from mediaforce.web.runtime.job_runtime import _stats_payload
+from mediaforce.ops.job_runtime import _stats_payload
 
 
 class _FakeCursor:

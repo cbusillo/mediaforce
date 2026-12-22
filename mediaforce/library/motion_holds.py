@@ -1,6 +1,6 @@
 """How the queue's motion-pattern gate splits files, read the same way by queueing and by the pages.
 
-`cadence_safety_partition` is the gate itself; `queue_motion_holds` reads it without changing
+`cadence_safety_partition` is the gate itself; `read_motion_holds` reads it without changing
 anything, for pages, library cards and the movie library to count and offer only what queueing takes.
 
 A file the owner chose to keep original (`motion_keep_decisions`) is kept apart from every other
@@ -125,7 +125,7 @@ def cadence_safety_partition(
     )
 
 
-def queue_motion_holds(connection: DBClient, decisions: Sequence[CandidateDecision]) -> MotionHolds:
+def read_motion_holds(connection: DBClient, decisions: Sequence[CandidateDecision]) -> MotionHolds:
     return reuse_library_calculation(
         connection, "motion_holds",
         (select(library_items.c.id, library_items.c.status, library_items.c.missing_since, library_items.c.fingerprint,
@@ -133,11 +133,11 @@ def queue_motion_holds(connection: DBClient, decisions: Sequence[CandidateDecisi
          select(library_item_evidence_state).where(library_item_evidence_state.c.evidence_kind == CADENCE_EVIDENCE_KIND),
          select(motion_keep_decisions), kept_titles),
         (tuple(decision.item_id for decision in decisions if decision.workflow_lane == "encode"), cadence_policy_snapshot()),
-        lambda: _queue_motion_holds(connection, decisions),
+        lambda: _read_motion_holds(connection, decisions),
     )
 
 
-def _queue_motion_holds(connection: DBClient, decisions: Sequence[CandidateDecision]) -> MotionHolds:
+def _read_motion_holds(connection: DBClient, decisions: Sequence[CandidateDecision]) -> MotionHolds:
     partition = cadence_safety_partition(
         connection,
         library_item_ids=[decision.item_id for decision in decisions if decision.workflow_lane == "encode"],

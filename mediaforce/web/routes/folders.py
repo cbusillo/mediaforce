@@ -9,9 +9,9 @@ from starlette.concurrency import run_in_threadpool
 
 from mediaforce.core.process_control import ManagedProcessController
 from mediaforce.library import service_keys
-from mediaforce.web.runtime.replace_original import replace_original
+from mediaforce.library.replace_original import replace_original
 from mediaforce.web.routes.local_requests import refusal_unless_this_mac
-from mediaforce.web.runtime.season_redo import cancel_pending_redo
+from mediaforce.encoding.redo_actions import cancel_pending_redo
 
 
 def _request_flag(body: object, key: str) -> bool:

@@ -352,7 +352,7 @@ def test_deploy_refuses_unpaused_or_running_work(paused: bool, encodes: int, sam
 @pytest.mark.parametrize("outcome", ["healthy", "storage-stalled", "storage-unchecked"])
 def test_storage_admission_needs_a_second_fresh_pass_by_the_new_server(tmp_path: Path, outcome: str) -> None:
     from mediaforce.hosts.controller_mount import ControllerMountProbe
-    from mediaforce.web.runtime import controller_storage_recovery as recovery
+    from mediaforce.hosts import controller_storage_recovery as recovery
 
     clock = [0.0]
     config = MediaforceConfig(

@@ -20,8 +20,8 @@ from mediaforce.library.calculation_reuse import reuse_library_calculation
 from mediaforce.library.scanner import VIDEO_EXTENSIONS
 from mediaforce.ops.runtime_install import read_update_intent
 from mediaforce.hosts.config import host_targets_current_machine
-from mediaforce.web.runtime.app_window import season_identity
-from mediaforce.web.runtime.encode_scheduler import (
+from mediaforce.library.media_identity import season_identity
+from mediaforce.encoding.encode_scheduler import (
     encode_queue_schedule_profiles, evaluate_encode_schedule_transition, schedule_policy_deps, schedule_profile_policy_for_host,
 )
 

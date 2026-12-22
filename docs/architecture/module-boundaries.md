@@ -28,6 +28,11 @@ after the package consolidation pass. Avoid growing them with new helper logic.
 
 ### `mediaforce/core/`
 
+- `runtime_lock.py` owns the cross-process runtime lease and stable
+  parent-directory guard for the server and bounded CLI work.
+- `media_storage.py` shares file probes and file observations with facts
+  readers. `tool_capabilities.py` owns cached FFmpeg capabilities.
+
 - `config.py`
   - config loading, runtime settings, path resolution
 - `db.py`
@@ -121,186 +126,44 @@ Guidance:
 
 ### `mediaforce/web/`
 
-The server returns scheduling state and numeric progress for the native Mac
-app.
+- `app.py` starts the local HTTP server, wires the engine into requests and
+  its startup and shutdown hooks, and serves review media.
+- `routes/` defines the Mac app's facts, change stream, actions, posters and
+  settings, alongside the local deployment and operator routes.
+- `runtime/` assembles summary, library, work and computer facts, shapes the
+  read-only deployment response, and serves player segments.
 
-- `app.py`
-  - app factory
-  - middleware/static mounting
-  - startup, background workers, and compatibility wrappers for test-facing
-    helpers
-- `runtime_lock.py`
-  - shared process exclusivity for web and bounded command-line runtimes
-  - stable parent-directory guard against lock-file unlink/recreate splits
-- `routes/`
-  - `dashboard.py`
-  - `folders.py`
-  - `settings.py`
-  - `hosts.py`
-  - `queues.py`
-- `runtime/`
-  - `folder_cards.py`
-  - `host_status.py`
-  - `host_runtime.py`
-  - `encode_scheduler.py`
-  - `queue_actions.py`
-  - `job_runtime.py`
-    - new scan sidecars persist an explicit `scan_id` identical to the
-      `scan_runs` primary key; startup reconciliation resolves that exact ID
-      before any fallback, while legacy sidecars without an ID may use
-      scope/time only to inherit a conservative non-success result,
-    - workers revalidate sidecar ownership under the process-wide state lock
-      before startup and every terminal save, so an older worker cannot overwrite
-      a newer scan's sidecar; dead database rows are committed terminal before
-      sidecar repair, so they remain terminalized even when sidecar persistence
-      fails or the sidecar belongs to another scan,
-      restores a completed database result over a stale active sidecar, and lets
-      a matching or later database failure override contradictory legacy
-      sidecar state
-  - `calibration_runtime.py`
-  - `encode_runtime.py`
-  - `folder_state.py`
-  - `folder_actions.py`
-  - `kind_approvals.py`
-    - one approval per kind of content (live action or cartoons), copied from a
-      current folder approval with a size per 45 minutes, its 4K choice (`POST /api/app/kinds/{kind}/picture`), and the
-      calibration loader that lets the approval resolver find it; a darker or
-      bright live action approval saved before #1385 is carried over to live
-      action once at startup, darker first
-    - the background choice of the next waiting season or movie title a
-      current folder, show, or kind approval covers, from libraries set to
-      compress, largest first. An empty queue can start a run. While files are
-      in progress, the planner adds work for computers with open slots after
-      accounting for queued files from libraries they can compress. It rechecks
-      capacity, pause, update holds and overlapping runs in the queueing transaction. Each
-      file follows its newest runnable-job outcome across scopes, using saved
-      manifest IDs and indexes, with paths for legacy manifests. A question or
-      Stop holds that file while its siblings continue. A newer completion
-      settles only that file's older question; retained writer custody still
-      waits for its own bound reconciliation. Cleanup keeps the saved file
-      membership while a referenced job remains unfinished. Unknown membership holds
-      the overlapping scope. Only eligible IDs join a new run, leaving prior
-      question and custody records intact; admission rechecks those IDs inside
-      its transaction. Finished staged files follow their existing workflow
-      lane instead of being remade. Selection does not repeat a season already
-      tried under the same approval with the same waiting files; attempts are
-      kept beside the kind approvals, and a refused season is retried after
-      six hours
-    - the Mac app's kind facts (`GET /api/app/facts/kinds`): what each kind covers,
-      by show with the show's biggest season where its sample would be made,
-      its approval, the shows already approved on a season of the kind with
-      an episode to compare, the season whose sample is being made or waits
-      to be watched or needs making again, and the seasons no kind covers;
-      the look pages check for one verified measured original per season, while
-      the diagnostic report counts every measured original. The Mac shows the
-      selected look while its titles are loading.
-      Approving extends a folder's own current
-      approval (`POST /api/app/kinds/{kind}/approve`), and stopping removes it
-  - `app_samples.py`
-    - the Mac app's sample facts (`/api/app/facts/sample/...`) and actions
-      (`/api/app/samples/...`): a
-      sample is made at the season's chosen size, else its first offered
-      size, with its chosen balance of size and detail, else the balanced one;
-      every size keeps the season's picture height, a season whose sample
-      episode is taller than the library's tallest picture offers keeping 4K
-      or bringing it down, and a saved request that can no longer run is
-      asked for anew
-    - the background choice of samples that need making again: a sample
-      whose comparison clips are gone or that failed is made again by itself
-      at the season's size goal, until three samples in a row have failed,
-      each season read again just before its sample is made; a
-      sample the owner stopped, or whose size goal can't be reached, waits on
-      the owner
-    - settings that hold no size offer sizes around the per-episode size the
-      owner asked for (`tuning/size_goals.py`), so a sample is never left
-      without one
-  - `production_approval.py`
-    - resolves folder approvals and [replacement files](../development/developer-guide.md#looks-and-samples) for every production caller. A
-      current look covers an unapproved season or movie sample that finished
-      before approval or before the title was sorted into the look. A newer
-      sample and a saved sample at another scope keep their review.
-      Under a kind's approval, 4K comes down to the library's tallest picture
-      unless the Director chose to keep it, which changes the approval's
-      contract
-    - a production action runs under the nearest saved sample at or above its
-      scope, approved or not, as the folder page shows it: a season following
-      its show queues under the show's approval, and a sample still awaiting
-      review keeps blocking; a run records that approval's contract and the
-      folder it was saved at; queueing leaves out each file a nearer approval
-      with a different contract governs, and refuses an approval too old to
-      record a contract
-    - automatic publishing, manual publishing and the folder page accept a file
-      only while its governing approval is current and has the contract its
-      run recorded
-    - the owner's sound choice and planning (series lifecycle) stay outside
-      what a sample approves: approving and queueing apply the owner's
-      current ones over the sample's snapshot and keep the folder's planning
-  - `motion_keep.py`
-    - the owner's `Keep original` choice for files held for their motion
-      pattern and its undo, per file and bound to the source fingerprint;
-      `library/motion_holds` reads it, so queueing, checks, the held-files
-      sweep and the pages all treat a kept file as settled
-    - the shared reads live in `library/motion_keep_state`, which the scanner,
-      evidence queue, encode dispatch and publishing also use; keeping is
-      refused while the file has encode work or an unpublished copy
-  - `page_state.py`
-    - the one `page_state` a folder page and its library card lead with: a
-      state key, tone, recovery kind, primary action, failure kind and the job
-      or saved sample that decided it, in the native sample/item facts and
-      each TV folder card
-    - decided from database rows and saved samples, never from the hour-long
-      sample notice: the workflow state's wider-run rules for encode work, the
-      page's own newest sample job and saved sample (never an overlapping
-      episode's or show's), and `production_approval` for whether an approval
-      governs
-    - under a current approval, a scope where neither queueing, an override of
-      its lifecycle hold, nor a show's older-seasons action would take a file or
-      start a motion-pattern check, and some file is held for its motion
-      pattern, is `motion_held`, never `ready_to_make`: quiet when no one can
-      change the outcome, attention with `decide_motion` when the show's
-      encode-as-is decision could accept a held file
-    - pages, library cards, episode lists, the movie and Other libraries and
-      the lifecycle counts read the queue's motion-pattern split from
-      `library/motion_holds.queue_motion_holds`, the read-only form of the gate
-      `cadence_queue_partition` applies when queueing; it covers every media
-      domain and protected files too, since an override lifts a lifecycle hold
-      but never the motion-pattern gate
-    - a queue action that queues no file but starts motion-pattern checks
-      succeeds (`motion_checks_started`): each checked file is held to join
-      production once its check passes; files production refuses under the
-      approval anyway (a missed final size, a nearer approval) get no check
-      and no hold, and are listed with their own reasons
-    - the read-only projection reads each item's whole stored evidence row,
-      so a source or policy changed since measuring needs a check on the page
-      exactly as it does in the synchronized queue
-  - `file_encode_outcomes.py`
-    - automatic admission and episode pages share each file's newest outcome,
-      using saved item IDs with legacy path fallback and strict file selection
-    - retained writer holds remain separate from current work, so an older
-      attempt cannot hide a running file or its newer size question; every
-      unresolved reason appears in the existing file waiting box
-    - unknown held membership covers its whole saved scope on the page as well
-      as in admission; progress is a display hint only for work with no hold
-    - unknown completed membership cannot clear a question, and historical
-      progress and computer data is decoded only after membership can match
-    - a checked copy or settled keep choice supersedes its own run's ordinary
-      explanation; independent writer custody remains an additional reason
-  - `folder_tuning_helpers.py`
-  - `folder_tuning_advice.py`
-  - `folder_tuning_runtime.py`
-  - `folder_ai_tuning.py`
-  - `dashboard_payloads.py`
-  - `tool_capabilities.py`
-    - explicit-lifecycle ffmpeg capability snapshots used by read-only payloads
-
-Guidance:
-
-- `web/app.py` still owns the application wiring. Add new route-specific behavior in `web/routes/` or `web/runtime/` rather
-  than growing `web/app.py`.
-- Only trim more from `web/app.py` when a clearly mechanical helper cluster or
-  removable compatibility wrapper appears.
+The Mac reads versioned facts and follows the change stream. The release
+controller reads `/api/dashboard` for the pause state, running encode count,
+sample drain estimates and scan status, and `/api/release/work` for independent
+work and server identity. The development smoke check still reads the
+dashboard and host status. The operator child-recovery preview and apply both
+retain their controller checks.
 
 ### `mediaforce/ops/`
+
+- `engine_actions.py` owns queue admission, background sample preparation,
+  automatic publication and the recovery actions both workers and routes use.
+- `engine_runtime.py` assembles the queue workers, host coordinators and
+  scan services, including process registration, startup and shutdown.
+- `settings_runtime.py` validates and persists the controller's settings.
+- `release_work.py` reads independent release work evidence.
+- `operator_work.py`, `worker_leadership.py` and `worker_supervision.py`
+  run and supervise bounded workers.
+
+- `job_runtime.py`
+  - new scan sidecars persist an explicit `scan_id` identical to the
+    `scan_runs` primary key; startup reconciliation resolves that exact ID
+    before any fallback, while legacy sidecars without an ID may use
+    scope/time only to inherit a conservative non-success result,
+  - workers revalidate sidecar ownership under the process-wide state lock
+    before startup and every terminal save, so an older worker cannot overwrite
+    a newer scan's sidecar; dead database rows are committed terminal before
+    sidecar repair, so they remain terminalized even when sidecar persistence
+    fails or the sidecar belongs to another scan,
+    restores a completed database result over a stale active sidecar, and lets
+    a matching or later database failure override contradictory legacy
+    sidecar state
 
 - `login_item.py`
   - generated macOS `mediaforce-web` LaunchAgent plist
@@ -308,6 +171,11 @@ Guidance:
   - durable local service logs without media-mount ownership
 
 ### `mediaforce/hosts/`
+
+- `host_runtime.py` and `host_status.py` coordinate readiness, lifecycle and
+  the controller's host status cache.
+- `host_recovery.py`, `controller_storage_recovery.py` and `recovery_alerts.py`
+  reconcile host and storage failures and record their current reasons.
 
 - `work_window.py`
   - controller-side heavy-work admission using the same schedule evaluator as
@@ -382,6 +250,30 @@ test patch targets.
 
 ### `mediaforce/encoding/`
 
+- `encode_runtime.py`, `encode_scheduler.py` and `queue_actions.py`
+  own queue transitions, dispatch, scheduling and stop requests.
+- `folder_actions.py` prepares production runs and coordinates checks and
+  publication. `automatic_publish.py` applies the same file safety checks to
+  background publication.
+- `child_recovery.py`, `put_back_actions.py`, `redo_actions.py`,
+  `size_exception.py`, `size_held.py` and `size_search_retry.py` own
+  file-specific recovery actions.
+- `archive_cleanup.py` and `completed_runtime.py` own rollback cleanup and
+  durable completion facts.
+
+- `file_encode_outcomes.py`
+  - automatic admission and episode pages share each file's newest outcome,
+    using saved item IDs with legacy path fallback and strict file selection
+  - retained writer holds remain separate from current work, so an older
+    attempt cannot hide a running file or its newer size question; every
+    unresolved reason appears in the existing file waiting box
+  - unknown held membership covers its whole saved scope on the page as well
+    as in admission; progress is a display hint only for work with no hold
+  - unknown completed membership cannot clear a question, and historical
+    progress and computer data is decoded only after membership can match
+  - a checked copy or settled keep choice supersedes its own run's ordinary
+    explanation; independent writer custody remains an additional reason
+
 - `encode_queue.py`
   - encode queue state, job persistence, and summaries
 - `plain_failure.py`
@@ -432,6 +324,51 @@ Guidance:
 `mediaforce.execution` remains the stable compatibility wrapper surface.
 
 ### `mediaforce/library/`
+
+- `folder_cards.py`, `item_facts.py` and `media_identity.py` provide
+  shared title, season and file facts.
+- `decision_evidence.py`, `ambiguous_motion.py` and `replace_original.py`
+  govern the actions for motion checks and damaged originals.
+
+- `motion_keep.py`
+  - the owner's `Keep original` choice for files held for their motion
+    pattern and its undo, per file and bound to the source fingerprint;
+    `library/motion_holds` reads it, so queueing, checks, the held-files
+    sweep and the pages all treat a kept file as settled
+  - the shared reads live in `library/motion_keep_state`, which the scanner,
+    evidence queue, encode dispatch and publishing also use; keeping is
+    refused while the file has encode work or an unpublished copy
+
+- `page_state.py`
+  - the one `page_state` a folder page and its library card lead with: a
+    state key, tone, recovery kind, primary action, failure kind and the job
+    or saved sample that decided it, in the native sample/item facts and
+    each TV folder card
+  - decided from database rows and saved samples, never from the hour-long
+    sample notice: the workflow state's wider-run rules for encode work, the
+    page's own newest sample job and saved sample (never an overlapping
+    episode's or show's), and `production_approval` for whether an approval
+    governs
+  - under a current approval, a scope where neither queueing, an override of
+    its lifecycle hold, nor a show's older-seasons action would take a file or
+    start a motion-pattern check, and some file is held for its motion
+    pattern, is `motion_held`, never `ready_to_make`: quiet when no one can
+    change the outcome, attention with `decide_motion` when the show's
+    encode-as-is decision could accept a held file
+  - pages, library cards, episode lists, the movie and Other libraries and
+    the lifecycle counts read the queue's motion-pattern split from
+    `library/motion_holds.read_motion_holds`, the read-only form of the gate
+    `cadence_queue_partition` applies when queueing; it covers every media
+    domain and protected files too, since an override lifts a lifecycle hold
+    but never the motion-pattern gate
+  - a queue action that queues no file but starts motion-pattern checks
+    succeeds (`motion_checks_started`): each checked file is held to join
+    production once its check passes; files production refuses under the
+    approval anyway (a missed final size, a nearer approval) get no check
+    and no hold, and are listed with their own reasons
+  - the read-only projection reads each item's whole stored evidence row,
+    so a source or policy changed since measuring needs a check on the page
+    exactly as it does in the synchronized queue
 
 - `planner.py`
   - item recommendation and manifest-item shaping
@@ -507,6 +444,88 @@ Guidance:
   widening to the season.
 
 ### `mediaforce/tuning/`
+
+- `calibration_runtime.py` runs calibration, including pending-review
+  reconciliation. `folder_state.py` owns saved sample, review and proposal
+  state. `folder_tuning_helpers.py` and `folder_tuning_advice.py` supply the
+  deterministic decisions that use it.
+
+- `kind_approvals.py`
+  - one approval per kind of content (live action or cartoons), copied from a
+    current folder approval with a size per 45 minutes, its 4K choice (`POST /api/app/kinds/{kind}/picture`), and the
+    calibration loader that lets the approval resolver find it; a darker or
+    bright live action approval saved before #1385 is carried over to live
+    action once at startup, darker first
+  - the background choice of the next waiting season or movie title a
+    current folder, show, or kind approval covers, from libraries set to
+    compress, largest first. An empty queue can start a run. While files are
+    in progress, the planner adds work for computers with open slots after
+    accounting for queued files from libraries they can compress. It rechecks
+    capacity, pause, update holds and overlapping runs in the queueing transaction. Each
+    file follows its newest runnable-job outcome across scopes, using saved
+    manifest IDs and indexes, with paths for legacy manifests. A question or
+    Stop holds that file while its siblings continue. A newer completion
+    settles only that file's older question; retained writer custody still
+    waits for its own bound reconciliation. Cleanup keeps the saved file
+    membership while a referenced job remains unfinished. Unknown membership holds
+    the overlapping scope. Only eligible IDs join a new run, leaving prior
+    question and custody records intact; admission rechecks those IDs inside
+    its transaction. Finished staged files follow their existing workflow
+    lane instead of being remade. Selection does not repeat a season already
+    tried under the same approval with the same waiting files; attempts are
+    kept beside the kind approvals, and a refused season is retried after
+    six hours
+  - the Mac app's kind facts (`GET /api/app/facts/kinds`): what each kind covers,
+    by show with the show's biggest season where its sample would be made,
+    its approval, the shows already approved on a season of the kind with
+    an episode to compare, the season whose sample is being made or waits
+    to be watched or needs making again, and the seasons no kind covers;
+    the look pages check for one verified measured original per season, while
+    the diagnostic report counts every measured original. The Mac shows the
+    selected look while its titles are loading.
+    Approving extends a folder's own current
+    approval (`POST /api/app/kinds/{kind}/approve`), and stopping removes it
+
+- `samples.py`
+  - the Mac app's sample facts (`/api/app/facts/sample/...`) and actions
+    (`/api/app/samples/...`): a
+    sample is made at the season's chosen size, else its first offered
+    size, with its chosen balance of size and detail, else the balanced one;
+    every size keeps the season's picture height, a season whose sample
+    episode is taller than the library's tallest picture offers keeping 4K
+    or bringing it down, and a saved request that can no longer run is
+    asked for anew
+  - the background choice of samples that need making again: a sample
+    whose comparison clips are gone or that failed is made again by itself
+    at the season's size goal, until three samples in a row have failed,
+    each season read again just before its sample is made; a
+    sample the owner stopped, or whose size goal can't be reached, waits on
+    the owner
+  - settings that hold no size offer sizes around the per-episode size the
+    owner asked for (`tuning/size_goals.py`), so a sample is never left
+    without one
+
+- `production_approval.py`
+  - resolves folder approvals and [replacement files](../development/developer-guide.md#looks-and-samples) for every production caller. A
+    current look covers an unapproved season or movie sample that finished
+    before approval or before the title was sorted into the look. A newer
+    sample and a saved sample at another scope keep their review.
+    Under a kind's approval, 4K comes down to the library's tallest picture
+    unless the Director chose to keep it, which changes the approval's
+    contract
+  - a production action runs under the nearest saved sample at or above its
+    scope, approved or not, as the folder page shows it: a season following
+    its show queues under the show's approval, and a sample still awaiting
+    review keeps blocking; a run records that approval's contract and the
+    folder it was saved at; queueing leaves out each file a nearer approval
+    with a different contract governs, and refuses an approval too old to
+    record a contract
+  - automatic publishing, manual publishing and the folder page accept a file
+    only while its governing approval is current and has the contract its
+    run recorded
+  - the owner's sound choice and planning (series lifecycle) stay outside
+    what a sample approves: approving and queueing apply the owner's
+    current ones over the sample's snapshot and keep the folder's planning
 
 - `calibration_jobs.py`
   - calibration job persistence and queue helpers
@@ -626,6 +645,10 @@ Guidance:
 `mediaforce.review` remains the stable compatibility wrapper surface.
 
 ### `mediaforce/advising/`
+
+- `folder_ai_tuning.py` runs the folder advisor against its saved evidence
+  and constraints. `folder_tuning_runtime.py` constructs its review pack
+  and tool inputs.
 
 - `policy.py`
   - structured schemas, policy normalization, and deterministic budget checks

@@ -12,7 +12,7 @@ from sqlalchemy import update
 
 from storage_outage import storage_outage
 from mediaforce.hosts import status_runtime
-from mediaforce.web.runtime import host_runtime
+from mediaforce.hosts import host_runtime
 
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import DBClient, open_db
@@ -23,10 +23,11 @@ from mediaforce.execution import resolve_stream_budget_ledger
 from mediaforce.hosts.types import HostReadinessError, HostStatus
 from mediaforce.tuning.calibration_jobs import load_job, save_job, update_job_telemetry
 from mediaforce.tuning.target_size_search import TargetSizeSearchError
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime.page_state import sample_failure
-from mediaforce.web.runtime import job_runtime
-from mediaforce.web.runtime.calibration_runtime import SAMPLE_COMPUTER_RETRY_BASE_DELAY_SECONDS, \
+from mediaforce.library.page_state import sample_failure
+from mediaforce.ops import job_runtime
+from mediaforce.tuning.calibration_runtime import SAMPLE_COMPUTER_RETRY_BASE_DELAY_SECONDS, \
     SAMPLE_COMPUTER_RETRY_LIMIT, CalibrationRunDeps, run_calibration_job
 
 NOW = "2026-10-21T23:38:00+00:00"
@@ -175,8 +176,8 @@ class SampleComputerRetryTests(unittest.TestCase):
 
     def _run(self, deps: CalibrationRunDeps, controller: ManagedProcessController | None = None) -> None:
         job = self._job()
-        with patch("mediaforce.web.runtime.calibration_runtime.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.calibration_runtime.purge_transient_artifacts"
+        with patch("mediaforce.tuning.calibration_runtime.load_config", return_value=self.config), patch(
+                "mediaforce.tuning.calibration_runtime.purge_transient_artifacts"
         ):
             run_calibration_job(
                 config_path=self.config.paths.config_path,
@@ -192,11 +193,11 @@ class SampleComputerRetryTests(unittest.TestCase):
             )
 
     def _queue_pass(self, *, now: str, window_open: bool = True) -> list[str]:
-        deps = web_app._calibration_queue_runtime_deps()
+        deps = engine_runtime._calibration_queue_runtime_deps()
         deps.now_iso = lambda: now
         deps.host_window_open = lambda _config, _host: window_open
-        with patch("mediaforce.web.runtime.job_runtime.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.job_runtime.dispatch_calibration_job"
+        with patch("mediaforce.ops.job_runtime.load_config", return_value=self.config), patch(
+                "mediaforce.ops.job_runtime.dispatch_calibration_job"
         ) as dispatch:
             job_runtime.process_calibration_queue_once(config_path=self.config.paths.config_path, deps=deps)
         return [str(call.args[1]["job_id"]) for call in dispatch.call_args_list]
@@ -227,7 +228,7 @@ class SampleComputerRetryTests(unittest.TestCase):
 
     def test_a_sample_that_produced_no_comparison_counts_as_a_failed_attempt(self) -> None:
         self._save_job(status="running")
-        with patch("mediaforce.web.runtime.calibration_runtime.run_sampled_calibration", return_value=({"mode": "sample"}, None)):
+        with patch("mediaforce.tuning.calibration_runtime.run_sampled_calibration", return_value=({"mode": "sample"}, None)):
             self._run(self._deps())
         self.assertEqual(sample_failure(self._job()), "missing_clips")
         self.assertEqual(self._job()["status"], "failed")

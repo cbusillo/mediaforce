@@ -17,12 +17,12 @@ from mediaforce.core.db_tables import encode_jobs, item_events, library_items, s
 from mediaforce.core.evidence import stable_json_hash
 from mediaforce.encoding.quality import REMOTE_QUALITY_TIMEOUT_SECONDS, RemoteQualityTimeoutError
 from mediaforce.encoding.staging import HEADER_ONLY_OUTPUT_MAX_BYTES, partial_output_path
-from mediaforce.web.runtime.child_recovery import (
+from mediaforce.encoding.child_recovery import (
     DATABASE_IDENTITY_ERROR,
     apply_child_recovery,
     preview_child_recovery,
 )
-from mediaforce.web.runtime.encode_runtime import sync_encode_job_parent
+from mediaforce.encoding.encode_runtime import sync_encode_job_parent
 
 
 NOW = "2026-09-09T12:00:00+00:00"

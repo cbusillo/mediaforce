@@ -33,10 +33,10 @@ from mediaforce.library.evidence_worker import EVIDENCE_JOB_HEARTBEAT_SECONDS, E
     EvidenceWorkerDeps, process_evidence_queue_once, run_evidence_queue_until_blocked
 from mediaforce.library.source_prefetch import StopSignal
 from mediaforce.web.runtime.app_window import app_window_payload
-from mediaforce.web.runtime.decision_evidence import cadence_evidence_blocker, cadence_queue_partition, \
+from mediaforce.library.decision_evidence import cadence_evidence_blocker, cadence_queue_partition, \
     cadence_safety_partition
-from mediaforce.web.runtime.operator_work import start_ready_evidence_work
-from mediaforce.web.runtime.queue_actions import resume_encode_queue_action
+from mediaforce.ops.operator_work import start_ready_evidence_work
+from mediaforce.encoding.queue_actions import resume_encode_queue_action
 
 
 class EvidenceWorkerTests(unittest.TestCase):
@@ -119,7 +119,7 @@ class EvidenceWorkerTests(unittest.TestCase):
         self.assertIsNone(second_claim)
 
     def test_automatic_runner_measures_distinct_files_concurrently(self) -> None:
-        from mediaforce.web.runtime.operator_work import BoundedEvidenceRunner
+        from mediaforce.ops.operator_work import BoundedEvidenceRunner
 
         item_ids = {self._insert_item(index, cadence_summary_json=None, media_fingerprint_json=None)[0]
                     for index in range(1, MAX_CONCURRENT_EVIDENCE_FILES + 1)}
@@ -306,7 +306,7 @@ class EvidenceWorkerTests(unittest.TestCase):
                     raise RuntimeError("The test did not release later analysis")
             return json.loads(self._cadence_summary_json() if kind == CADENCE_EVIDENCE_KIND else self._fingerprint_summary_json())
 
-        from mediaforce.web.runtime.operator_work import BoundedEvidenceRunner
+        from mediaforce.ops.operator_work import BoundedEvidenceRunner
         deps = replace(self._deps(analyze), lease_seconds=EVIDENCE_JOB_LEASE_SECONDS,
                        heartbeat_seconds=EVIDENCE_JOB_HEARTBEAT_SECONDS)
         runner = BoundedEvidenceRunner(self.config.paths.config_path, deps=deps)
@@ -423,7 +423,7 @@ class EvidenceWorkerTests(unittest.TestCase):
                 max_running_files=MAX_CONCURRENT_EVIDENCE_FILES), "higher_priority")
 
     def test_active_runner_wakes_idle_units_for_externally_discovered_work(self) -> None:
-        from mediaforce.web.runtime.operator_work import BoundedEvidenceRunner
+        from mediaforce.ops.operator_work import BoundedEvidenceRunner
 
         items = [self._insert_item(index, cadence_summary_json=None, media_fingerprint_json=None)
                  for index in range(1, MAX_CONCURRENT_EVIDENCE_FILES + 2)]
@@ -1234,7 +1234,7 @@ class EvidenceWorkerTests(unittest.TestCase):
         analyzer.assert_called_once()
 
     def test_automatic_runner_stops_instead_of_deferring_every_offline_file(self) -> None:
-        from mediaforce.web.runtime.operator_work import BoundedEvidenceRunner
+        from mediaforce.ops.operator_work import BoundedEvidenceRunner
         self._insert_item(1, cadence_summary_json=None, media_fingerprint_json=None)
         self._insert_item(2, cadence_summary_json=None, media_fingerprint_json=None)
         self.config.raw["remote_hosts"] = [{"host": "offline.example", "mode": "ssh", "source_roots": {"tv": str(self.media_root)}}]

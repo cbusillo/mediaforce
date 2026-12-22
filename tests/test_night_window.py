@@ -3,14 +3,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime.encode_runtime import _selected_encode_schedule_close_deadline
+from mediaforce.encoding.encode_runtime import _selected_encode_schedule_close_deadline
 from mediaforce.encoding.duration_estimate import estimate_encode_job_duration, estimate_fits_before_schedule_close
 
 
 @pytest.mark.parametrize("finish_current_file", [False, True])
 def test_finish_file_window_preserves_work_without_a_close_deadline(finish_current_file: bool) -> None:
-    policy = web_app._normalize_encode_queue_scheduler({
+    policy = engine_runtime._normalize_encode_queue_scheduler({
         "mode": "night", "timezone": "host_local", "start_hour": 0, "end_hour": 5,
         "finish_current_file": finish_current_file,
     })
@@ -20,9 +21,9 @@ def test_finish_file_window_preserves_work_without_a_close_deadline(finish_curre
     now = datetime(2026, 10, 28, 8, 59, 59, tzinfo=ZoneInfo("UTC"))
     estimate = estimate_encode_job_duration([{"probe": {"duration_seconds": 3600}}], host, ())
     assert not estimate_fits_before_schedule_close(estimate, host, now=now)
-    maximum = web_app._max_encode_schedule_window_seconds(policy, now=now)
+    maximum = engine_runtime._max_encode_schedule_window_seconds(policy, now=now)
     assert maximum is not None
-    assert maximum == web_app._max_encode_schedule_window_seconds({**policy, "finish_current_file": False}, now=now)
+    assert maximum == engine_runtime._max_encode_schedule_window_seconds({**policy, "finish_current_file": False}, now=now)
 
 
 def test_legacy_multi_file_jobs_keep_their_hard_stop() -> None:

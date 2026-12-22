@@ -38,7 +38,7 @@ from mediaforce.library.evidence_worker import _commit_evidence_summary
 from mediaforce.tuning.content_intent_observations import content_intent_replay_context
 from mediaforce.tuning.production_lineage import seal_lineage
 from mediaforce.core.evidence import stable_json_hash
-from mediaforce.web.runtime.archive_cleanup import clear_archive_cleanup_action
+from mediaforce.encoding.archive_cleanup import clear_archive_cleanup_action
 
 
 @pytest.fixture
@@ -788,7 +788,7 @@ def test_cleanup_tolerates_file_vanishing_after_enumeration(connection: DBClient
         path.unlink()
         return observed(path)
 
-    with patch("mediaforce.web.runtime.archive_cleanup.open_db", return_value=nullcontext(connection)), \
+    with patch("mediaforce.encoding.archive_cleanup.open_db", return_value=nullcontext(connection)), \
             patch("mediaforce.encoding.source_publication.observe_file", side_effect=vanished):
         result = clear_archive_cleanup_action(_config(tmp_path))
     assert result["ok"]
@@ -842,9 +842,9 @@ def test_interrupted_owner_cleanup_reconciles_on_next_cleanup(connection: DBClie
     _insert_item(connection, archived)
     version_id = ensure_active_source_version(connection, connection.execute(select(library_items)).mappings().one())
     version = connection.execute(select(source_versions).where(source_versions.c.version_id == version_id)).mappings().one()
-    with patch("mediaforce.web.runtime.archive_cleanup.open_db", side_effect=lambda _path: nullcontext(connection)):
+    with patch("mediaforce.encoding.archive_cleanup.open_db", side_effect=lambda _path: nullcontext(connection)):
         if interruption == "unlink_error":
-            with patch("mediaforce.web.runtime.archive_cleanup.safe_unlink", side_effect=PermissionError("denied")):
+            with patch("mediaforce.encoding.archive_cleanup.safe_unlink", side_effect=PermissionError("denied")):
                 skipped = clear_archive_cleanup_action(config)
                 assert skipped["removed_count"] == 0
                 assert skipped["skipped_files"] == [{"file": archived.name, "reason": "denied"}]

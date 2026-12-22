@@ -21,12 +21,13 @@ from mediaforce.library.background_work import set_background_work_paused
 from mediaforce.library.evidence_queue import EvidenceQueueConflict, claim_next_evidence_work, start_evidence_work
 from mediaforce.library.evidence_state import rebuild_library_item_evidence_states
 from mediaforce.library.scanner import ScanStats
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime import job_runtime as job_runtime_module
-from mediaforce.web.runtime.job_runtime import JobRuntimeDeps, active_scan_from_db, latest_scan_completed_at, \
+from mediaforce.ops import job_runtime as job_runtime_module
+from mediaforce.ops.job_runtime import JobRuntimeDeps, active_scan_from_db, latest_scan_completed_at, \
     load_scan_status, maybe_schedule_scan, repair_stale_scan_runs, run_scan_job, save_scan_job_state, scan_is_stale
-from mediaforce.web.runtime.operator_work import BoundedEvidenceRunner
-from mediaforce.web.runtime.release_work import release_work_payload
+from mediaforce.ops.operator_work import BoundedEvidenceRunner
+from mediaforce.ops.release_work import release_work_payload
 from test_controller_work_window import configure_controller_night, controller_clock
 
 
@@ -40,8 +41,8 @@ class _ScanRequest:
 class OperatorWorkTests(unittest.TestCase):
     def test_catalog_schedule_defers_automatic_work_and_retains_a_manual_refresh(self) -> None:
         self.config.raw["remote_hosts"] = [{"host": "localhost", "mode": "local", "schedule_profile": "never"}]
-        with patch("mediaforce.web.app._start_scan_job_thread") as start:
-            deps = web_app._job_runtime_deps()
+        with patch("mediaforce.ops.engine_runtime._start_scan_job_thread") as start:
+            deps = engine_runtime.job_runtime_deps()
             with open_db(self.config.paths.db_path) as connection:
                 self.assertIsNone(maybe_schedule_scan(connection, self.config, None, deps))
                 start.assert_not_called()
@@ -89,8 +90,8 @@ class OperatorWorkTests(unittest.TestCase):
                 self.assertIs(config, latest)
                 return ScanStats(scan_id=kwargs["scan_id"])
 
-            with patch("mediaforce.web.runtime.job_runtime.load_config", side_effect=load), patch("mediaforce.web.runtime.job_runtime.open_db", wraps=real_open
-            ) as opened, patch("mediaforce.web.runtime.job_runtime.scan_library", side_effect=scan), patch("mediaforce.web.runtime.job_runtime.purge_transient_artifacts"
+            with patch("mediaforce.ops.job_runtime.load_config", side_effect=load), patch("mediaforce.ops.job_runtime.open_db", wraps=real_open
+            ) as opened, patch("mediaforce.ops.job_runtime.scan_library", side_effect=scan), patch("mediaforce.ops.job_runtime.purge_transient_artifacts"
             ), patch.object(job_runtime_module, "_SCAN_WINDOW_POLL_SECONDS", 0):
                 run_scan_job(config_path=self.config.paths.config_path, prefix="tv/Show", job_id=request.job["job_id"],
                              process_controller=ManagedProcessController(), deps=request.deps)
@@ -118,8 +119,8 @@ class OperatorWorkTests(unittest.TestCase):
                     raise ScheduleWindowClosedError("closed")
                 return ScanStats(scan_id=scan_id)
 
-            with patch("mediaforce.web.runtime.job_runtime.load_config", side_effect=load), patch("mediaforce.web.runtime.job_runtime.scan_library", side_effect=scan
-            ), patch("mediaforce.web.runtime.job_runtime.purge_transient_artifacts"), patch.object(
+            with patch("mediaforce.ops.job_runtime.load_config", side_effect=load), patch("mediaforce.ops.job_runtime.scan_library", side_effect=scan
+            ), patch("mediaforce.ops.job_runtime.purge_transient_artifacts"), patch.object(
                 job_runtime_module, "_SCAN_WINDOW_POLL_SECONDS", 0
             ):
                 run_scan_job(config_path=self.config.paths.config_path, prefix="tv/Show", job_id=request.job["job_id"],
@@ -146,8 +147,8 @@ class OperatorWorkTests(unittest.TestCase):
                 if request.job["status"] == "completed":
                     finishing.append(release_work_payload(self.config.paths.db_path)["running_scan_passes"])
 
-            with patch("mediaforce.web.runtime.job_runtime.load_config", return_value=self.config), patch("mediaforce.web.runtime.job_runtime.scan_library", side_effect=scan
-            ), patch("mediaforce.web.runtime.job_runtime.purge_transient_artifacts", side_effect=observe_cleanup), patch("mediaforce.web.runtime.job_runtime.sync_external_metadata", return_value=SimpleNamespace(to_payload=lambda: {})
+            with patch("mediaforce.ops.job_runtime.load_config", return_value=self.config), patch("mediaforce.ops.job_runtime.scan_library", side_effect=scan
+            ), patch("mediaforce.ops.job_runtime.purge_transient_artifacts", side_effect=observe_cleanup), patch("mediaforce.ops.job_runtime.sync_external_metadata", return_value=SimpleNamespace(to_payload=lambda: {})
             ):
                 run_scan_job(config_path=self.config.paths.config_path, prefix=None, job_id=request.job["job_id"],
                              process_controller=ManagedProcessController(), deps=request.deps)
@@ -183,8 +184,8 @@ class OperatorWorkTests(unittest.TestCase):
                 current = closed
                 return _failed_probe_summary(RuntimeError("fixture"))
 
-            with patch("mediaforce.web.runtime.job_runtime.load_config", side_effect=load), patch(
-                "mediaforce.web.runtime.job_runtime.purge_transient_artifacts"
+            with patch("mediaforce.ops.job_runtime.load_config", side_effect=load), patch(
+                "mediaforce.ops.job_runtime.purge_transient_artifacts"
             ), patch("mediaforce.library.scanner.probe_media", side_effect=finish_probe) as probe:
                 successor_id = job_runtime_module._run_scan_job_pass(
                     config=self.config, prefix="tv/Show", job_id=initial_id,
@@ -218,7 +219,7 @@ class OperatorWorkTests(unittest.TestCase):
                     controller.cancel()
                 return self.config
 
-            with patch("mediaforce.web.runtime.job_runtime.load_config", side_effect=load), patch("mediaforce.web.runtime.job_runtime.open_db", side_effect=AssertionError("no database while waiting")
+            with patch("mediaforce.ops.job_runtime.load_config", side_effect=load), patch("mediaforce.ops.job_runtime.open_db", side_effect=AssertionError("no database while waiting")
             ), patch.object(job_runtime_module, "_SCAN_WINDOW_POLL_SECONDS", 0):
                 run_scan_job(config_path=self.config.paths.config_path, prefix="tv/Show", job_id=request.job["job_id"],
                              process_controller=controller, deps=request.deps)
@@ -258,10 +259,10 @@ class OperatorWorkTests(unittest.TestCase):
                     self.assertIs(config, latest)
                     return ScanStats(scan_id=kwargs["scan_id"])
 
-                with patch("mediaforce.web.runtime.job_runtime.load_config", side_effect=load), patch(
-                    "mediaforce.web.runtime.job_runtime.open_db", wraps=open_db
-                ) as opened, patch("mediaforce.web.runtime.job_runtime.scan_library", side_effect=scan), patch(
-                    "mediaforce.web.runtime.job_runtime.purge_transient_artifacts"
+                with patch("mediaforce.ops.job_runtime.load_config", side_effect=load), patch(
+                    "mediaforce.ops.job_runtime.open_db", wraps=open_db
+                ) as opened, patch("mediaforce.ops.job_runtime.scan_library", side_effect=scan), patch(
+                    "mediaforce.ops.job_runtime.purge_transient_artifacts"
                 ), patch.object(job_runtime_module, "_SCAN_WINDOW_POLL_SECONDS", 0):
                     run_scan_job(config_path=self.config.paths.config_path, prefix="tv/Show", job_id=request.job["job_id"],
                                  process_controller=controller, deps=request.deps)
@@ -285,8 +286,8 @@ class OperatorWorkTests(unittest.TestCase):
                         raise ValueError("settings are temporarily incomplete")
                     return self.config
 
-                with patch("mediaforce.web.runtime.job_runtime.load_config", side_effect=load), patch(
-                    "mediaforce.web.runtime.job_runtime.open_db", side_effect=AssertionError("no database while waiting")
+                with patch("mediaforce.ops.job_runtime.load_config", side_effect=load), patch(
+                    "mediaforce.ops.job_runtime.open_db", side_effect=AssertionError("no database while waiting")
                 ), patch.object(job_runtime_module, "_SCAN_WINDOW_POLL_SECONDS", 0):
                     run_scan_job(config_path=self.config.paths.config_path, prefix="tv/Show", job_id=original_id,
                                  process_controller=controller, deps=request.deps)
@@ -1214,9 +1215,9 @@ class OperatorWorkTests(unittest.TestCase):
         with open_db(self.config.paths.db_path) as connection:
             set_background_work_paused(connection, is_paused=True)
 
-        with patch("mediaforce.web.runtime.job_runtime.load_config", return_value=self.config), patch(
-            "mediaforce.web.runtime.job_runtime.purge_transient_artifacts"
-        ) as purge, patch("mediaforce.web.runtime.job_runtime.scan_library") as scan:
+        with patch("mediaforce.ops.job_runtime.load_config", return_value=self.config), patch(
+            "mediaforce.ops.job_runtime.purge_transient_artifacts"
+        ) as purge, patch("mediaforce.ops.job_runtime.scan_library") as scan:
             run_scan_job(
                 config_path=self.config.paths.config_path,
                 prefix=None,
@@ -1253,10 +1254,10 @@ class OperatorWorkTests(unittest.TestCase):
             self.assertEqual(kwargs["scan_id"], "queued-job")
             raise ProcessCancelledError("shutdown")
 
-        with patch("mediaforce.web.runtime.job_runtime.load_config", return_value=self.config), patch(
-            "mediaforce.web.runtime.job_runtime.purge_transient_artifacts"
+        with patch("mediaforce.ops.job_runtime.load_config", return_value=self.config), patch(
+            "mediaforce.ops.job_runtime.purge_transient_artifacts"
         ) as purge, patch(
-            "mediaforce.web.runtime.job_runtime.scan_library",
+            "mediaforce.ops.job_runtime.scan_library",
             side_effect=cancel_scan,
         ):
             run_scan_job(
@@ -1303,12 +1304,12 @@ class OperatorWorkTests(unittest.TestCase):
         )
         with (
             patch(
-                "mediaforce.web.runtime.job_runtime.load_config",
+                "mediaforce.ops.job_runtime.load_config",
                 return_value=self.config,
             ),
-            patch("mediaforce.web.runtime.job_runtime.purge_transient_artifacts"),
+            patch("mediaforce.ops.job_runtime.purge_transient_artifacts"),
             patch(
-                "mediaforce.web.runtime.job_runtime.scan_library",
+                "mediaforce.ops.job_runtime.scan_library",
                 side_effect=replace_while_scanning,
             ) as scan,
         ):
@@ -1334,7 +1335,7 @@ class OperatorWorkTests(unittest.TestCase):
         )
         fallback_thread = Mock()
         with open_db(self.config.paths.db_path) as connection, patch(
-            "mediaforce.web.runtime.job_runtime.threading.Thread",
+            "mediaforce.ops.job_runtime.threading.Thread",
             return_value=fallback_thread,
         ) as thread_factory:
             job = maybe_schedule_scan(
@@ -1364,22 +1365,22 @@ class OperatorWorkTests(unittest.TestCase):
             exit_codes.append(code)
 
         try:
-            with web_app.SCAN_JOB_THREADS_CONDITION:
-                web_app.SCAN_JOB_THREADS["stuck-scan"] = stuck_thread
-                web_app.SCAN_JOB_PROCESS_CONTROLLERS["stuck-scan"] = process_controller
+            with engine_runtime.SCAN_JOB_THREADS_CONDITION:
+                engine_runtime.SCAN_JOB_THREADS["stuck-scan"] = stuck_thread
+                engine_runtime.SCAN_JOB_PROCESS_CONTROLLERS["stuck-scan"] = process_controller
             with self.assertLogs(web_app.LOGGER.name, level="CRITICAL") as captured:
                 with self.assertRaisesRegex(RuntimeError, "terminator returned"):
-                    web_app._wait_for_scan_job_threads(
+                    engine_runtime.wait_for_scan_job_threads(
                         grace_seconds=0,
                         terminate_process=record_exit,
                     )
         finally:
-            with web_app.SCAN_JOB_THREADS_CONDITION:
-                web_app.SCAN_JOB_THREADS.pop("stuck-scan", None)
-                web_app.SCAN_JOB_PROCESS_CONTROLLERS.pop("stuck-scan", None)
-                web_app.SCAN_JOB_THREADS_CONDITION.notify_all()
+            with engine_runtime.SCAN_JOB_THREADS_CONDITION:
+                engine_runtime.SCAN_JOB_THREADS.pop("stuck-scan", None)
+                engine_runtime.SCAN_JOB_PROCESS_CONTROLLERS.pop("stuck-scan", None)
+                engine_runtime.SCAN_JOB_THREADS_CONDITION.notify_all()
 
-        self.assertEqual(exit_codes, [web_app.SCAN_FORCED_SHUTDOWN_EXIT_CODE])
+        self.assertEqual(exit_codes, [engine_runtime.SCAN_FORCED_SHUTDOWN_EXIT_CODE])
         self.assertIn("stuck-scan", captured.output[0])
 
     def test_autostart_waits_for_first_computer_check_before_claiming(self) -> None:
@@ -1389,10 +1390,10 @@ class OperatorWorkTests(unittest.TestCase):
             process_once_fn()
             process_once_fn()
 
-        with patch("mediaforce.web.app._refresh_host_status_cache", side_effect=lambda _config: events.append("checked")), patch(
-            "mediaforce.web.app.start_ready_evidence_work", side_effect=lambda *_args: events.append("start")
-        ), patch("mediaforce.web.app.run_supervised_worker_loop", side_effect=loop):
-            web_app._evidence_autostart_worker_loop(config=self.config, runner=Mock(), stop_event=threading.Event())
+        with patch("mediaforce.ops.engine_runtime.refresh_host_status", side_effect=lambda _config: events.append("checked")), patch(
+            "mediaforce.ops.engine_runtime.start_ready_evidence_work", side_effect=lambda *_args: events.append("start")
+        ), patch("mediaforce.ops.engine_runtime.run_supervised_worker_loop", side_effect=loop):
+            engine_runtime._evidence_autostart_worker_loop(config=self.config, runner=Mock(), stop_event=threading.Event())
         self.assertEqual(events, ["checked", "start", "start"])
 
     def test_shutdown_during_first_computer_check_does_not_start_work(self) -> None:
@@ -1401,10 +1402,10 @@ class OperatorWorkTests(unittest.TestCase):
         def loop(*, process_once_fn: Callable[[], None], **_kwargs: object) -> None:
             process_once_fn()
 
-        with patch("mediaforce.web.app._refresh_host_status_cache", side_effect=lambda _config: stop.set()), patch(
-            "mediaforce.web.app.start_ready_evidence_work"
-        ) as start, patch("mediaforce.web.app.run_supervised_worker_loop", side_effect=loop):
-            web_app._evidence_autostart_worker_loop(config=self.config, runner=Mock(), stop_event=stop)
+        with patch("mediaforce.ops.engine_runtime.refresh_host_status", side_effect=lambda _config: stop.set()), patch(
+            "mediaforce.ops.engine_runtime.start_ready_evidence_work"
+        ) as start, patch("mediaforce.ops.engine_runtime.run_supervised_worker_loop", side_effect=loop):
+            engine_runtime._evidence_autostart_worker_loop(config=self.config, runner=Mock(), stop_event=stop)
         start.assert_not_called()
 
     def test_bounded_runner_rejects_duplicate_process_local_start(self) -> None:
@@ -1417,7 +1418,7 @@ class OperatorWorkTests(unittest.TestCase):
 
         runner = BoundedEvidenceRunner(self.config.paths.config_path)
         with patch(
-            "mediaforce.web.runtime.operator_work.run_evidence_queue_until_blocked",
+            "mediaforce.ops.operator_work.run_evidence_queue_until_blocked",
             side_effect=run_until_blocked,
         ):
             self.assertTrue(runner.start(max_work_items=5))

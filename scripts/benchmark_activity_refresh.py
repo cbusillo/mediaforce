@@ -20,8 +20,8 @@ from starlette.responses import JSONResponse
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import open_db, reset_engine_cache
 from mediaforce.encoding.encode_queue import save_encode_job, summarize_encode_queue
-from mediaforce.web import app as web_app
-from mediaforce.web.runtime import encode_scheduler
+from mediaforce.ops import engine_runtime
+from mediaforce.encoding import encode_scheduler
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +109,7 @@ def _refresh(config: MediaforceConfig) -> tuple[dict[str, Any], dict[str, float 
     with open_db(config.paths.db_path) as connection:
         queue = summarize_encode_queue(connection, library_types=config.library_type_map)
     read_finished = time.perf_counter()
-    queue = web_app._decorate_encode_queue_for_scheduler(config, queue)
+    queue = engine_runtime._decorate_encode_queue_for_scheduler(config, queue)
     decoration_finished = time.perf_counter()
     response = JSONResponse({"encode_queue": queue})
     finished = time.perf_counter()
@@ -138,7 +138,7 @@ def run_benchmark(pending_count: int, *, iterations: int = 5) -> dict[str, Any]:
             expected_waiting = sum(case_counts[case.name] for case in CASES if case.counted)
             # Fixture display rows use stubbed totals; no manifests exist in this inventory-only fixture.
             with patch.object(encode_scheduler, "datetime", FixtureDatetime), patch.object(
-                web_app, "runtime_encode_job_manifest_totals", return_value={}
+                engine_runtime, "runtime_encode_job_manifest_totals", return_value={}
             ) as manifest_reads, patch(
                 "subprocess.Popen", side_effect=AssertionError("Unexpected child process")
             ), patch("subprocess.run", side_effect=AssertionError("Unexpected child process")):

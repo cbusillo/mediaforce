@@ -769,7 +769,7 @@ def _migrate_legacy_sqlite_database(
     )
     if source_is_destination:
         if intent_exists or receipt_exists or retired_source_residue_exists:
-            from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+            from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
             raise MediaforceRuntimeBusyError(
                 "Legacy SQLite migration authority is missing from the configured destination"
@@ -787,13 +787,13 @@ def _migrate_legacy_sqlite_database(
     ):
         return
     if receipt_exists or retired_source_residue_exists:
-        from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+        from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
         raise MediaforceRuntimeBusyError(
             "Legacy SQLite migration authority is missing from the configured destination"
         )
     if source_exists and destination_exists:
-        from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+        from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
         raise MediaforceRuntimeBusyError(
             "Legacy and configured SQLite databases both exist without a "
@@ -801,17 +801,17 @@ def _migrate_legacy_sqlite_database(
         )
     if not source_exists:
         if live_source_sidecar_exists:
-            from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+            from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
             raise MediaforceRuntimeBusyError(
                 "Legacy SQLite migration source sidecars exist without the main database"
             )
         return
-    from mediaforce.web.runtime_lock import exclusive_legacy_sqlite_migration_source
+    from mediaforce.core.runtime_lock import exclusive_legacy_sqlite_migration_source
 
     with exclusive_legacy_sqlite_migration_source(config, source) as locked_source:
         if _path_entry_exists(destination):
-            from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+            from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
             raise MediaforceRuntimeBusyError(
                 "Configured SQLite migration destination appeared after the "
@@ -1173,7 +1173,7 @@ class _LegacySQLiteMigrationDestination:
                 destination_name=self.path.name,
             )
         except FileExistsError as exc:
-            from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+            from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
             raise MediaforceRuntimeBusyError(
                 "Configured SQLite destination appeared during legacy migration"
@@ -1343,7 +1343,7 @@ def _legacy_sqlite_migration_receipt_path(
         *,
         source: Path,
 ) -> Path:
-    from mediaforce.web.runtime_lock import mediaforce_runtime_reservation_dir
+    from mediaforce.core.runtime_lock import mediaforce_runtime_reservation_dir
 
     identity = hashlib.sha256(canonical_json_bytes({
         "source_path": os.fspath(_path_without_resolution(source)),
@@ -1377,7 +1377,7 @@ def _assert_legacy_sqlite_migration_receipt_outside_destination(
         for destination_parent in destination_parents
     ):
         return
-    from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+    from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
     raise MediaforceRuntimeBusyError(
         "Legacy SQLite migration receipt storage must be outside the "
@@ -1429,7 +1429,7 @@ def _path_resolution_candidates(path: Path) -> tuple[Path, ...]:
         seen.add(collision_key)
         candidates.append(expanded)
         current = expanded
-    from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+    from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
     raise MediaforceRuntimeBusyError(
         "Legacy SQLite migration receipt discovery path is invalid"
@@ -1446,7 +1446,7 @@ def _expand_first_path_symlink(path: Path) -> Path | None:
             target = Path(os.readlink(candidate))
         except OSError as exc:
             if exc.errno not in {errno.EINVAL, errno.ENOENT, errno.ENOTDIR}:
-                from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+                from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
                 raise MediaforceRuntimeBusyError(
                     "Legacy SQLite migration receipt discovery path is unavailable"
@@ -1904,7 +1904,7 @@ def _write_legacy_sqlite_migration_intent_at(
         if existing is not None:
             if existing == payload:
                 return
-            from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+            from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
             raise MediaforceRuntimeBusyError(
                 "Legacy SQLite migration intent conflicts with existing state"
@@ -1954,7 +1954,7 @@ def _write_legacy_sqlite_migration_intent_at(
                 intent_name,
             )
             if existing != payload:
-                from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+                from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
                 raise MediaforceRuntimeBusyError(
                     "Legacy SQLite migration intent conflicts with existing state"
@@ -2409,7 +2409,7 @@ def _resume_legacy_sqlite_migration_intent(
         intent_path: Path,
         receipt_path: Path,
 ) -> bool:
-    from mediaforce.web.runtime_lock import (
+    from mediaforce.core.runtime_lock import (
         MediaforceRuntimeBusyError,
         exclusive_legacy_sqlite_migration_source,
     )
@@ -4740,7 +4740,7 @@ def _copied_legacy_sqlite_database(
                 locked_source.assert_connection_bound(source_connection)
                 yield
         except sqlite3.OperationalError as exc:
-            from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+            from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
             raise MediaforceRuntimeBusyError(
                 "Legacy SQLite source is active or unavailable for migration"
@@ -4779,7 +4779,7 @@ def _opened_legacy_sqlite_write_gate(
         locked_source.assert_connection_bound(connection)
         yield source_uri
     except sqlite3.OperationalError as exc:
-        from mediaforce.web.runtime_lock import MediaforceRuntimeBusyError
+        from mediaforce.core.runtime_lock import MediaforceRuntimeBusyError
 
         raise MediaforceRuntimeBusyError(
             "Legacy SQLite source is active or unavailable for migration"

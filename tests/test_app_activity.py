@@ -17,7 +17,7 @@ from mediaforce.library.media_scopes import catalog_media_names
 from mediaforce.encoding.encode_queue import save_queue_state
 from mediaforce.web.runtime.app_activity import work_forecast as _work_forecast
 from mediaforce.web.runtime.app_computers import running_file, open_windows, work_windows
-from mediaforce.web.runtime.encode_scheduler import encode_queue_schedule_profiles, schedule_policy_deps
+from mediaforce.encoding.encode_scheduler import encode_queue_schedule_profiles, schedule_policy_deps
 
 NOW = datetime(2026, 10, 31, 14, 0, tzinfo=UTC)
 

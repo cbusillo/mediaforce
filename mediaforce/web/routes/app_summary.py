@@ -3,7 +3,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import ExitStack
-from contextvars import Context, ContextVar
+from contextvars import Context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from mediaforce.core.db import DBClient, open_readonly_db
-from mediaforce.core.media_storage import MediaPathProbe, probe_media_path
+from mediaforce.core.media_storage import probe_detail_paths, watched_media_files
 from mediaforce.core.utils import file_stat_signature
 from mediaforce.library.calculation_reuse import LibraryCalculations
 
@@ -29,35 +29,11 @@ DETAIL_PROBE_INTERVAL = 5.0
 LOGGER = logging.getLogger(__name__)
 FactPayload = dict[str, Any] | None
 
-_watched_files: ContextVar[dict[Path, object] | None] = ContextVar("detail_files", default=None)
-
-
-def probe_detail_file(path: Path) -> MediaPathProbe:
-    probe = probe_media_path(path)
-    files = _watched_files.get()
-    if files is not None:
-        files.setdefault(path, _probe_inputs(probe))
-    return probe
-
-
-def watch_detail_file(path: Path) -> None:
-    if _watched_files.get() is not None:
-        probe_detail_file(path)
-
-
 def file_inputs(path: Path) -> object:
     try:
         return file_stat_signature(path.stat())
     except FileNotFoundError:
         return None
-
-
-def _probe_inputs(probe: MediaPathProbe) -> object:
-    return file_stat_signature(probe.info) if probe.info is not None else probe.problem
-
-
-def _probe_detail_paths(paths: Collection[Path]) -> dict[Path, object]:
-    return {path: _probe_inputs(probe_media_path(path)) for path in paths}
 
 
 def directory_inputs(path: Path, *suffixes: str, exclude: tuple[str, ...] = ()) -> object:
@@ -96,11 +72,11 @@ class FactRead:
         if not self._detail:
             return self._serialize(revision, self._payload())
         files: dict[Path, object] = {}
-        token = _watched_files.set(files)
+        token = watched_media_files.set(files)
         try:
             return self._serialize(revision, self._payload())
         finally:
-            _watched_files.reset(token)
+            watched_media_files.reset(token)
             self.files = files
 
     @staticmethod
@@ -287,7 +263,7 @@ class AppSummaryRead:
         return response
 
     async def _probe_details(self, watched: dict[str, dict[Path, object]]) -> None:
-        current = await run_in_threadpool(_probe_detail_paths, {path for files in watched.values() for path in files})
+        current = await run_in_threadpool(probe_detail_paths, {path for files in watched.values() for path in files})
         for name, previous in watched.items():
             topic = self._topics.get(name)
             if topic is not None and topic.read.files is previous:

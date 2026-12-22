@@ -5,9 +5,9 @@
 - `mediaforce/tuning/quality_risk.py` owns the versioned quality-risk
   contract, deterministic gate evaluation, typed risk normalization, safe public
   views, and evidence-bound review-record precedence.
-- `mediaforce/web/runtime/folder_ai_tuning.py` attaches the contract to pending
+- `mediaforce/advising/folder_ai_tuning.py` attaches the contract to pending
   bench proposals before anything queues.
-- `mediaforce/web/runtime/folder_actions.py` records the current authoritative
+- `mediaforce/encoding/folder_actions.py` records the current authoritative
   post-test approval at sample-approval time.
 - `mediaforce/web/app.py` publishes the safe typed route payload for the
   workstation without exposing raw internal trace JSON.

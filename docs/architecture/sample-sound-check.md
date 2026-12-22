@@ -7,7 +7,7 @@ audio, the sound gets one too. Copied audio is left alone and shows
 ## What runs
 
 `mediaforce/encoding/audio_quality.py` owns the check. Sampled calibration
-(`mediaforce/web/runtime/calibration_runtime.py`) runs it on the controller
+(`mediaforce/tuning/calibration_runtime.py`) runs it on the controller
 after the comparison clips are built, in the `checking_sound` stage, and
 stores the result as `sample_result.audio_quality`.
 

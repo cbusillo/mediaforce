@@ -9,13 +9,13 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy import select
 
+from mediaforce.ops import engine_runtime
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
 from mediaforce.core.db_tables import library_items, staged_artifacts
 from mediaforce.library import candidate_selection, workflow_state
 from mediaforce.library.candidate_selection import CandidateDecision, _load_rows, project_candidates
 from mediaforce.library.media_scopes import MediaScope, media_scope_from_prefix, scopes_overlap
-from mediaforce.web import app as web_app
 
 NOW = "2026-10-25T00:00:00+00:00"
 # Neighbours that share a string prefix catch a match that forgets the path separator.
@@ -107,7 +107,7 @@ def test_reading_many_scopes_keeps_the_rows_each_scope_reads_alone(connection: D
 
 def test_season_group_by_folder_matches_grouping_each_file() -> None:
     library_types = {"tv": "tv", "movies": "movie"}
-    group = web_app._season_group_by_folder(library_types)
+    group = engine_runtime._season_group_by_folder(library_types)
     paths = [
         *PREFIXES,
         "tv/Show 1/Season 1/e2.mkv",
@@ -120,7 +120,7 @@ def test_season_group_by_folder_matches_grouping_each_file() -> None:
     ]
 
     assert [group(path) for path in paths] == [
-        web_app._tv_season_folder_group(path, library_types=library_types) for path in paths
+        engine_runtime._tv_season_folder_group(path, library_types=library_types) for path in paths
     ]
 
 
@@ -134,7 +134,7 @@ def test_tv_root_projection_matches_full_projection_and_reads_mutations(
     _item(connection, "shows/Show 1/Season 1/e1.mkv")
     _item(connection, "anime/Show 2/Season 1/e1.mkv")
     _item(connection, "films/Film/Film.mkv")
-    original_project_candidates = web_app.project_candidates
+    original_project_candidates = engine_runtime.project_candidates
 
     def project_all_rows(
             db: DBClient,
@@ -143,9 +143,9 @@ def test_tv_root_projection_matches_full_projection_and_reads_mutations(
     ) -> list[CandidateDecision]:
         return original_project_candidates(db, candidate_config)
 
-    projected = web_app._list_library_detail_cards(config, connection)
-    with patch_attr(web_app, "project_candidates", side_effect=project_all_rows):
-        full = web_app._list_library_detail_cards(config, connection)
+    projected = engine_runtime.list_library_detail_cards(config, connection)
+    with patch_attr(engine_runtime, "project_candidates", side_effect=project_all_rows):
+        full = engine_runtime.list_library_detail_cards(config, connection)
 
     assert projected == full
     assert {card.prefix for card in projected} == {
@@ -153,9 +153,9 @@ def test_tv_root_projection_matches_full_projection_and_reads_mutations(
     }
 
     _item(connection, "shows/Show 1/Season 1/e2.mkv")
-    refreshed = web_app._list_library_detail_cards(config, connection)
-    with patch_attr(web_app, "project_candidates", side_effect=project_all_rows):
-        refreshed_full = web_app._list_library_detail_cards(config, connection)
+    refreshed = engine_runtime.list_library_detail_cards(config, connection)
+    with patch_attr(engine_runtime, "project_candidates", side_effect=project_all_rows):
+        refreshed_full = engine_runtime.list_library_detail_cards(config, connection)
 
     assert refreshed == refreshed_full
     assert {card.prefix: card.item_count for card in refreshed} == {
@@ -169,8 +169,8 @@ def test_tv_detail_cards_are_empty_without_tv_roots(
     config.raw["media"]["libraries"] = [config.raw["media"]["libraries"][2]]
     _item(connection, "films/Film/Film.mkv")
 
-    with patch_attr(web_app, "project_candidates") as project:
-        assert web_app._list_library_detail_cards(config, connection) == []
+    with patch_attr(engine_runtime, "project_candidates") as project:
+        assert engine_runtime.list_library_detail_cards(config, connection) == []
 
     project.assert_not_called()
 

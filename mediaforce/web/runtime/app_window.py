@@ -15,7 +15,7 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
 from mediaforce.core.schedule_deadline import parse_schedule_close_deadline
 from mediaforce.core.db_tables import (
-    calibration_jobs, encode_jobs, item_events, kept_titles, library_items, motion_keep_decisions, source_admissions, source_versions, staged_artifacts,
+    encode_jobs, item_events, kept_titles, library_items, motion_keep_decisions, source_admissions, source_versions, staged_artifacts,
 )
 from mediaforce.encoding.duration_estimate import (
     estimate_encode_job_duration, estimate_fits_before_schedule_close, load_encode_duration_samples,
@@ -24,24 +24,25 @@ from mediaforce.encoding.encode_queue import (
     RUNNABLE_ENCODE_JOB_KINDS, count_pending_encode_work, list_encode_jobs, load_queue_state,
 )
 from mediaforce.library.calculation_reuse import LibraryCalculations, reuse_library_calculation
-from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, SEASON_PATTERN, project_candidates, workflow_eligibility
+from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, project_candidates, workflow_eligibility
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import original_check_wait_reasons, paused_check_folders
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
+from mediaforce.library.media_identity import file_identity, season_identity
 from mediaforce.library.media_scopes import (
     CatalogName, MediaScopeConflict, catalog_media_names, media_scope_from_prefix, resolve_media_scopes,
 )
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
-from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, build_folder_workflow_states_for_scopes, unfinished_file_states
+from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, unfinished_file_states
 from mediaforce.library.other_profiles import other_group_scope_for_rel_path
-from mediaforce.library.motion_holds import queue_motion_holds
-from mediaforce.web.runtime.episode_progress import load_season_episode_progress
-from mediaforce.library.motion_keep_state import kept_original_clause, library_item_source_sql
-from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
-from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
-from mediaforce.web.runtime.host_runtime import running_encode_counts_by_host
-from mediaforce.web.runtime.host_status import is_awaiting_first_check
-from mediaforce.web.runtime.page_state import PageStateSources, SAMPLE_RUNNING_STATUSES, SAMPLE_WAITING_STATUSES, card_page_states, title_workflow
+from mediaforce.library.motion_holds import read_motion_holds
+from mediaforce.encoding.episode_progress import load_season_episode_progress
+from mediaforce.library.motion_keep_state import library_item_source_sql
+from mediaforce.encoding.completed_runtime import confirmed_originals_removed_item_ids
+from mediaforce.encoding.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
+from mediaforce.hosts.host_runtime import running_encode_counts_by_host
+from mediaforce.hosts.host_status import is_awaiting_first_check
+from mediaforce.library.page_state import SAMPLE_RUNNING_STATUSES, SAMPLE_WAITING_STATUSES
 
 SCHEMA_VERSION = 1
 RECENT_SEASON_LIMIT = 12
@@ -324,23 +325,6 @@ def _seasons(items: list[_Item]) -> dict[str, _Season]:
     return seasons
 
 
-def season_identity(prefix: str) -> dict[str, Any]:
-    parts = PurePosixPath(prefix).parts
-    match = SEASON_PATTERN.match(parts[2]) if len(parts) >= 3 else None
-    return {
-        "prefix": prefix,
-        "show_prefix": "/".join(parts[:2]),
-        "show": parts[1] if len(parts) >= 2 else prefix,
-        "season_folder": parts[2] if len(parts) >= 3 else None,
-        "season": int(match.group(1)) if match else None,
-    }
-
-
-def file_identity(prefix: str, title: str, media_type: str) -> dict[str, Any]:
-    return {"prefix": prefix, "show": title, "show_prefix": "/".join(prefix.split("/")[:2]) if media_type == "movie" else prefix,
-            "media_type": media_type, "season": None, "season_folder": None}
-
-
 def _tv_show_prefixes(items: Iterable[_Item]) -> set[str]:
     """The shows the sidebar counts and the TV shows page lists, so the two always agree."""
     return {item.show_prefix for item in items if item.show_prefix}
@@ -452,26 +436,6 @@ def _estimated_saved_bytes(card: Mapping[str, Any]) -> int | None:
     if card.get("estimate_unavailable_count") or card.get("projected_reclaim_bytes") is None:
         return None
     return int(card["projected_reclaim_bytes"])
-
-
-def catalog_title_cards(
-        connection: DBClient, config: MediaforceConfig, sources: PageStateSources,
-        titles: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    workflows = [(title["prefix"], title_workflow(title, title.get("workflow_state") or {}), None) for title in titles]
-    states = card_page_states(connection, config, workflows, sources)
-    file_name = catalog_media_names(connection, config.library_type_map)
-    cards = []
-    for title in titles:
-        state = states[title["prefix"]]
-        card: dict[str, Any] = {**title, "page_state": state}
-        if title.get("scope_mode") in {"exact_file", "single_file", "folder"}:
-            card["title"] = file_name(title["prefix"], folder=title["scope_mode"] == "folder")
-        if state["key"] == "needs_file_choice":
-            card["file_choice_names"] = {member["prefix"]: file_name(member["prefix"]) for member in title.get("members", [])
-                                         if member["role"] in {"extra", "uncertain"} and (member.get("workflow_state") or {}).get("state") == "held"}
-        cards.append(card)
-    return cards
 
 
 def _title_prefixes(paths: Iterable[str]) -> set[str]:
@@ -793,7 +757,7 @@ def library_questions(
             ambiguous = prefixes.difference(valid)
             files = [item for item in files if groups.get(item.rel_path, item.parts[0]) not in ambiguous]
             decisions = project_candidates(connection, config, prefixes=valid) if valid else []
-        motion = queue_motion_holds(connection, decisions)
+        motion = read_motion_holds(connection, decisions)
     file_decisions = [decision for decision in decisions if decision.row["status"] in ENCODE_CANDIDATE_STATUSES]
     items = unfinished_file_states(connection, (item.item_id for item in files), workflow_eligibility(file_decisions, motion))
     by_path = {item.rel_path: item for item in files}
@@ -810,40 +774,6 @@ def library_questions(
             row["show_prefix"] = groups[path]
         waiting.append(row)
     return waiting, title_rows(decisions, motion)
-
-
-def library_file_sample_cards(
-        connection: DBClient, config: MediaforceConfig, sources: PageStateSources, title_prefixes: set[str],
-) -> list[dict[str, Any]]:
-    types = config.library_type_map
-    sampled = connection.execute(select(calibration_jobs.c.prefix).where(calibration_jobs.c.lane == "sample").distinct()).scalars()
-    roots = {root for root in config.source_root_map if types.get(root) in {"movie", "other"}}
-    sampled_prefixes = {prefix for prefix in sampled if prefix.partition("/")[0] in roots and prefix not in title_prefixes}
-    if not sampled_prefixes:
-        return []
-    exact: set[str] = set()
-    folders: set[str] = set()
-    roots = {prefix.partition("/")[0] for prefix in sampled_prefixes}
-    paths = connection.scalars(select(library_items.c.rel_path).where(
-        LIBRARY_ITEM_PRESENT, library_items.c.media_root.in_(roots), library_items.c.status != PROMOTED,
-        ~kept_original_clause(library_items.c.id),
-    ))
-    for path in paths:
-        if path in sampled_prefixes:
-            exact.add(path)
-        folders.update(parent.as_posix() for parent in PurePosixPath(path).parents if parent.as_posix() in sampled_prefixes)
-    scopes = [media_scope_from_prefix(prefix, match="exact_item" if prefix in exact else "descendants", library_types=types)
-              for prefix in sorted(exact ^ folders)]
-    if not scopes:
-        return []
-    workflows = build_folder_workflow_states_for_scopes(connection, scopes)
-    states = card_page_states(connection, config, [(scope.prefix, workflows[scope.prefix].to_payload(), None) for scope in scopes], sources)
-    file_name = catalog_media_names(connection, types)
-    return [
-        {**file_identity(scope.prefix, scope.display_title(file_name), scope.domain),
-         "page_state": states[scope.prefix]}
-        for scope in scopes
-    ]
 
 
 def _samples(cards: list[Mapping[str, Any]], *, include_approved: bool = True) -> dict[str, list[dict[str, Any]]]:

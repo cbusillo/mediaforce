@@ -50,14 +50,14 @@ from mediaforce.core.evidence import stable_policy_hash
 from mediaforce.core.type_defs import object_dict
 from mediaforce.encoding.cadence import cadence_policy_snapshot
 from mediaforce.encoding.fingerprint import media_fingerprint_policy_snapshot
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     LegacySQLiteMigrationSource,
     MediaforceRuntimeBusyError,
     exclusive_legacy_sqlite_migration_source,
     exclusive_mediaforce_runtime_lock,
     reserve_mediaforce_database_identity,
 )
-from mediaforce.web import runtime_lock as runtime_lock_module
+from mediaforce.core import runtime_lock as runtime_lock_module
 
 def _migration_head() -> str:
     with _alembic_script_location() as script_location:
@@ -123,7 +123,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
                 raise result
             return result
 
-        with patch("mediaforce.web.runtime_lock.os.read", side_effect=read_event):
+        with patch("mediaforce.core.runtime_lock.os.read", side_effect=read_event):
             file_changed, directory_changed, directory_names = (
                 guard._drain_mutation_events(
                     collect_all_directory_names=True,
@@ -1371,7 +1371,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
             with (
                 patch(
-                    "mediaforce.web.runtime_lock.os.open",
+                    "mediaforce.core.runtime_lock.os.open",
                     side_effect=open_then_swap_created_wal,
                 ),
                 exclusive_mediaforce_runtime_lock(
@@ -1841,7 +1841,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
             with (
                 patch(
-                    "mediaforce.web.runtime_lock.LegacySQLiteMigrationSource.discard_after_publish",
+                    "mediaforce.core.runtime_lock.LegacySQLiteMigrationSource.discard_after_publish",
                     side_effect=OSError("simulated interruption after publication"),
                 ),
                 exclusive_mediaforce_runtime_lock(
@@ -2939,7 +2939,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
                     with (
                         patch(
-                            "mediaforce.web.runtime_lock.rename_exclusive",
+                            "mediaforce.core.runtime_lock.rename_exclusive",
                             new=interrupt_after_main_claim,
                         ),
                         exclusive_mediaforce_runtime_lock(
@@ -4023,7 +4023,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "mediaforce.web.runtime_lock.rename_exclusive",
+                        "mediaforce.core.runtime_lock.rename_exclusive",
                         new=interrupt_before_sidecar_cleanup,
                     ),
                     exclusive_mediaforce_runtime_lock(
@@ -4415,7 +4415,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
             with (
                 patch(
-                    "mediaforce.web.runtime_lock.rename_exclusive",
+                    "mediaforce.core.runtime_lock.rename_exclusive",
                     new=mutate_after_claim,
                 ),
                 exclusive_mediaforce_runtime_lock(
@@ -4491,7 +4491,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
             with (
                 patch(
-                    "mediaforce.web.runtime_lock._legacy_sqlite_descriptor_sha256",
+                    "mediaforce.core.runtime_lock._legacy_sqlite_descriptor_sha256",
                     side_effect=swap_after_last_quarantine_validation,
                 ),
                 exclusive_mediaforce_runtime_lock(
@@ -4702,7 +4702,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "mediaforce.web.runtime_lock.rename_exclusive",
+                        "mediaforce.core.runtime_lock.rename_exclusive",
                         new=replace_wal_during_claim,
                     ),
                     exclusive_mediaforce_runtime_lock(
@@ -4789,7 +4789,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "mediaforce.web.runtime_lock.rename_exclusive",
+                        "mediaforce.core.runtime_lock.rename_exclusive",
                         new=interrupt_before_wal_claim,
                     ),
                     exclusive_mediaforce_runtime_lock(
@@ -4873,7 +4873,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
             with (
                 patch(
-                    "mediaforce.web.runtime_lock.rename_exclusive",
+                    "mediaforce.core.runtime_lock.rename_exclusive",
                     new=interrupt_after_main_quarantine_claim,
                 ),
                 exclusive_mediaforce_runtime_lock(
@@ -5285,7 +5285,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
             with (
                 patch(
-                    "mediaforce.web.runtime_lock.LegacySQLiteMigrationSource.discard_after_publish",
+                    "mediaforce.core.runtime_lock.LegacySQLiteMigrationSource.discard_after_publish",
                     side_effect=OSError("simulated interruption after publication"),
                 ),
                 exclusive_mediaforce_runtime_lock(
@@ -5346,7 +5346,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "mediaforce.web.runtime_lock.LegacySQLiteMigrationSource.discard_after_publish",
+                        "mediaforce.core.runtime_lock.LegacySQLiteMigrationSource.discard_after_publish",
                         side_effect=OSError("simulated interruption after publication"),
                     ),
                     exclusive_mediaforce_runtime_lock(
@@ -5397,7 +5397,7 @@ class DatabaseRuntimeTests(unittest.TestCase):
 
             with (
                 patch(
-                    "mediaforce.web.runtime_lock.LegacySQLiteMigrationSource.discard_after_publish",
+                    "mediaforce.core.runtime_lock.LegacySQLiteMigrationSource.discard_after_publish",
                     side_effect=OSError("simulated interruption after publication"),
                 ),
                 exclusive_mediaforce_runtime_lock(

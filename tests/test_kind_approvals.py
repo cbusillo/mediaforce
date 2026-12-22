@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
-from test_web_route_security import _get_response, _json_request, _route_endpoint
+from test_web_route_security import _json_request, _route_endpoint
 from test_page_state import _review_ready
 from sqlalchemy import create_engine, select
 from test_content_kinds import _admit_historical_original, _fingerprint, _item as _content_item, _save_probe
@@ -18,32 +18,33 @@ from test_content_kinds import _admit_historical_original, _fingerprint, _item a
 from mediaforce.core.config import ConfigPaths, MediaforceConfig, upsert_runtime_folder_policy_override
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
 from mediaforce.core.db_tables import animation_sorts, calibration_jobs, encode_jobs, library_item_evidence_state, library_items, metadata, motion_keep_decisions, series_metadata, source_measurements, \
-    source_transitions, staged_artifacts
+    staged_artifacts
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, clear_terminal_encode_jobs_for_prefix, encode_run_manifest_files, \
     encode_run_manifest_rel_paths, load_encode_job, save_encode_job, save_queue_state
 from mediaforce.encoding.free_space import ReservePreflight
-from mediaforce.web.runtime.decision_evidence import CadenceQueuePartition
-from mediaforce.web.runtime.encode_runtime import CONTROLLER_RESTART_STOP_REASON, KEPT_ORIGINAL_TERMINAL_REASON, unfinished_child_reason
+from mediaforce.library.decision_evidence import CadenceQueuePartition
+from mediaforce.encoding.encode_runtime import CONTROLLER_RESTART_STOP_REASON, KEPT_ORIGINAL_TERMINAL_REASON, unfinished_child_reason
 from mediaforce.library.animation_probe import ANIMATION_PROBE
 from mediaforce.library.calculation_reuse import LibraryCalculations
 from mediaforce.library.content_kinds import look_group
-from mediaforce.library.source_evidence import append_measurement, append_version
+from mediaforce.library.source_evidence import append_measurement
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.encoding.staging import FAR_BELOW_PREDICTION_CHECK
-from mediaforce.web.runtime.episode_progress import load_season_episode_progress
-from mediaforce.web.runtime.app_samples import approve_sample, kind_sample_candidates, sample_moments
-from mediaforce.web.runtime.folder_actions import queue_folder_encode_action
-from mediaforce.web.runtime.folder_state import save_calibration_state
-from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards
+from mediaforce.encoding.episode_progress import load_season_episode_progress
+from mediaforce.tuning.samples import approve_sample, kind_sample_candidates, sample_moments
+from mediaforce.encoding.folder_actions import queue_folder_encode_action
+from mediaforce.tuning.folder_state import save_calibration_state
+from mediaforce.library.page_state import library_file_sample_cards
+from mediaforce.web.runtime.app_window import app_window_payload
 from mediaforce.web.routes.app_window import register_app_window_routes
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash, review_gate
-from mediaforce.web.runtime.kind_approvals import APPROVABLE_KINDS, APPROVAL_NOT_CURRENT_CODE, KIND_IS_ONE_TIME_CODE, \
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash, review_gate
+from mediaforce.tuning.kind_approvals import APPROVABLE_KINDS, APPROVAL_NOT_CURRENT_CODE, KIND_IS_ONE_TIME_CODE, \
     KIND_QUEUE_WAITS_CODE, KIND_RETRY_SECONDS, SIZE_GOAL_NOT_SCALABLE_CODE, KindAwareLoader, KindSeason, SeasonKinds, \
     NO_FOLDER_APPROVAL_CODE, SOURCE_KIND_DIFFERS_CODE, approve_kind, approve_kind_action, background_queue_blocker, choose_kind_picture_height, choose_kind_size, kind_snapshot, kinds_payload, load_kind_approval, \
     migrate_kind_approvals, movie_queue_facts, next_kind_season, record_kind_attempt, sample_approval_kind, stop_kind_approval
-from mediaforce.web.runtime.page_state import PageStateFacts, PageStateSources, card_page_states, decide_page_state
-from mediaforce.web.runtime.folder_cards import list_folder_cards
-from mediaforce.web.runtime.production_approval import approved_output_sizes, effective_production_approval, \
+from mediaforce.library.page_state import PageStateFacts, PageStateSources, card_page_states, decide_page_state
+from mediaforce.library.folder_cards import list_folder_cards
+from mediaforce.tuning.production_approval import approved_output_sizes, effective_production_approval, \
     production_approval_contract, production_approval_matches, production_calibration, with_kind_picture_height
 
 APPROVED_SEASON = "tv/Drama/Season 1"
@@ -260,9 +261,9 @@ def _queue(
     def cadence_clears(*_args: object, library_item_ids: list[int], **_kwargs: object) -> CadenceQueuePartition:
         return CadenceQueuePartition(frozenset(library_item_ids), frozenset(), frozenset(), frozenset(), frozenset(), None, {})
 
-    with patch("mediaforce.web.runtime.folder_actions.create_folder_manifest", side_effect=create_manifest), \
-            patch("mediaforce.web.runtime.folder_actions.cadence_queue_partition", side_effect=cadence_clears), \
-            patch("mediaforce.web.runtime.folder_actions.load_config", side_effect=lambda _path: _config(config.paths.project_root)):
+    with patch("mediaforce.encoding.folder_actions.create_folder_manifest", side_effect=create_manifest), \
+            patch("mediaforce.encoding.folder_actions.cadence_queue_partition", side_effect=cadence_clears), \
+            patch("mediaforce.encoding.folder_actions.load_config", side_effect=lambda _path: _config(config.paths.project_root)):
         try:
             result = queue_folder_encode_action(
                 config, prefix, "", False, now_iso=lambda: "2026-10-26T00:00:00+00:00",
@@ -1063,7 +1064,7 @@ def test_a_newer_completion_cannot_hide_other_retained_writer_custody(
 
     assert _next(config, load) is None
 
-    from mediaforce.web.runtime.encode_runtime import _remote_cleanup_receipt
+    from mediaforce.encoding.encode_runtime import _remote_cleanup_receipt
 
     with open_db(config.paths.db_path) as connection:
         job = load_encode_job(connection, children[item_id])
@@ -1186,7 +1187,7 @@ def test_old_samples_follow_a_reusable_kind_while_its_newest_sample_stays_visibl
         connection.commit()
         report = {"seasons": [{"season": season, "kind": kind, "reason": "no_measured_original" if kind == "unmeasured" else None} for season in folders],
                   "kinds_by_season": {season: kind for season in folders}}
-        with patch("mediaforce.web.runtime.kind_approvals.season_kind_report", return_value=report):
+        with patch("mediaforce.tuning.kind_approvals.season_kind_report", return_value=report):
             states = card_page_states(connection, config, [(season, None, None) for season in folders], sources)
         reusable = kind in APPROVABLE_KINDS and not stale_kind
         assert states[SEASON]["key"] == ("waiting_for_measurement" if kind == "unmeasured" else
@@ -1204,7 +1205,7 @@ def test_kind_approval_replaces_old_sample_decision_and_allows_queueing(tmp_path
     load = _loader({SEASON: saved}, {SEASON: LIVE_ACTION})
     approve_kind(config, LIVE_ACTION, APPROVED_SEASON, _approved(config), approved_at="2026-10-29T00:00:00+00:00")
     with open_db(config.paths.db_path) as connection:
-        with patch("mediaforce.web.runtime.kind_approvals.season_kind_report",
+        with patch("mediaforce.tuning.kind_approvals.season_kind_report",
                    return_value={"seasons": [{"season": SEASON, "kind": LIVE_ACTION}]}):
             states = card_page_states(connection, config, [(SEASON, None, None)], PageStateSources(load, lambda *_args: {}))
     assert states[SEASON]["key"] == "ready_to_make"
@@ -1226,9 +1227,9 @@ def test_an_approved_kind_keeps_active_samples_and_review_blocked_decisions(tmp_
             host_json="{}", policy_json="{}", sample_item_json="{}", created_at="2026-10-28T00:00:00+00:00", updated_at="2026-10-28T00:30:00+00:00",
             finished_at="2026-10-28T00:30:00+00:00" if status == "pending_review" else None))
         connection.commit()
-        with patch("mediaforce.web.runtime.kind_approvals.season_kind_report",
+        with patch("mediaforce.tuning.kind_approvals.season_kind_report",
                    return_value={"seasons": [{"season": SEASON, "kind": LIVE_ACTION}]}), \
-                patch("mediaforce.web.runtime.page_state.quality_risk_blocks_production", return_value=status == "pending_review"):
+                patch("mediaforce.library.page_state.quality_risk_blocks_production", return_value=status == "pending_review"):
             states = card_page_states(connection, config, [(SEASON, None, None)], PageStateSources(load, lambda *_args: {}))
     assert states[SEASON]["key"] == {"running": "making_test", "queued": "sample_waiting",
                                      "pending_review": "ready_to_compare"}[status]
@@ -1294,7 +1295,7 @@ def test_newer_or_unknown_samples_and_show_samples_keep_their_decision(
     assert production_calibration(config, SEASON, load) == (scope, saved)
     assert _next(config, load) is None
     with open_db(config.paths.db_path) as connection, patch(
-        "mediaforce.web.runtime.kind_approvals.season_kind_report",
+        "mediaforce.tuning.kind_approvals.season_kind_report",
         return_value={"seasons": [{"season": SEASON, "kind": LIVE_ACTION}]},
     ):
         state = card_page_states(connection, config, [(scope, None, None)], PageStateSources(load, lambda *_args: {}))[scope]
@@ -1323,7 +1324,7 @@ def test_undecided_kind_preserves_an_older_sample_with_a_saved_parent_sample(tmp
                    {SEASON: LIVE_ACTION, OTHER_SEASON: LIVE_ACTION})
     with open_db(config.paths.db_path) as connection:
         report = {"seasons": [{"season": season, "kind": LIVE_ACTION} for season in [SEASON, OTHER_SEASON]]}
-        with patch("mediaforce.web.runtime.kind_approvals.season_kind_report", return_value=report):
+        with patch("mediaforce.tuning.kind_approvals.season_kind_report", return_value=report):
             state = card_page_states(connection, config, [(SEASON, None, None)], PageStateSources(load, lambda *_args: {}))[SEASON]
     assert state["key"] == "ready_to_compare" and state["needs_you"]
 
@@ -1344,7 +1345,7 @@ def test_measurement_releases_old_samples_to_the_kind_or_its_own_decision(tmp_pa
                               "reason": "no_measured_original" if kind == "unmeasured" else None}]}
 
     with open_db(config.paths.db_path) as connection, patch(
-        "mediaforce.web.runtime.kind_approvals.season_kind_report", side_effect=report,
+        "mediaforce.tuning.kind_approvals.season_kind_report", side_effect=report,
     ):
         waiting = card_page_states(connection, config, [(SEASON, None, None)], sources)[SEASON]
         assert waiting["key"] == "waiting_for_measurement"
@@ -1596,7 +1597,7 @@ def test_main_window_reuses_kind_measurements_and_the_next_read_sees_new_work(tm
     load = _loader({}, {})
     with open_db(config.paths.db_path) as connection:
         with kind_snapshot(connection, config, load), patch(
-                "mediaforce.web.runtime.kind_approvals.season_kind_report", side_effect=AssertionError("measured twice")):
+                "mediaforce.tuning.kind_approvals.season_kind_report", side_effect=AssertionError("measured twice")):
             load.sample_waits(config)
             assert not kinds_payload(connection, config, load_calibration_state=load)["left_out"]
         _content_item(connection, EPISODE, status="discovered", codec="h264", current_dark=0.0)
@@ -1645,7 +1646,7 @@ def test_library_reads_reuse_the_main_windows_calculations_and_the_next_read_see
 
 
 def test_activity_names_next_approved_season_while_production_waits_for_current_work(tmp_path: Path) -> None:
-    from mediaforce.web.runtime.kind_approvals import next_approved_season
+    from mediaforce.tuning.kind_approvals import next_approved_season
 
     config = _config(tmp_path)
     _waiting_episode(config, EPISODE, 1_000)
@@ -1765,7 +1766,7 @@ def test_window_kind_snapshot_refreshes_genre_changes(tmp_path: Path, status: st
             series_prefix="tv/Thriller", tmdb_genres_json='["Drama"]', updated_at="now"))
         connection.commit()
         with kind_snapshot(connection, config, load), patch(
-                "mediaforce.web.runtime.kind_approvals.season_grouping", side_effect=AssertionError("classified a season again")):
+                "mediaforce.tuning.kind_approvals.season_grouping", side_effect=AssertionError("classified a season again")):
             assert kinds(config, SEASON) == LIVE_ACTION
             approval = effective_production_approval(config, EPISODE, load)
             assert approval is not None and approval.kind == LIVE_ACTION
@@ -2038,8 +2039,8 @@ def test_redo_waits_for_group_approval_then_plans_from_the_archived_episode(tmp_
     from mediaforce.core.db_tables import season_redos
     from mediaforce.core.utils import content_version_fingerprint
     from mediaforce.execution import resolve_item_quality_source_path, resolve_item_source_path
-    from mediaforce.web.runtime.season_redo import stop_redo_season
-    from mediaforce.web.runtime.title_choice import set_title_choice
+    from mediaforce.encoding.redo_actions import stop_redo_season
+    from mediaforce.library.title_choice import set_title_choice
 
     config = _config(tmp_path)
     config.raw["media"].update(archive_root=str(tmp_path / "Cleanup"), staging_root=str(tmp_path / "staging"),
@@ -2087,7 +2088,7 @@ def test_redo_waits_for_group_approval_then_plans_from_the_archived_episode(tmp_
 
 def test_pending_cartoon_redo_cannot_queue_after_the_season_measures_as_live_action(tmp_path: Path) -> None:
     from mediaforce.core.db_tables import season_redos
-    from mediaforce.web.runtime.app_item import item_payload
+    from mediaforce.library.item_facts import item_payload
 
     config = _config(tmp_path)
     item_id = _insert_episode(config)
@@ -2105,7 +2106,7 @@ def test_pending_cartoon_redo_cannot_queue_after_the_season_measures_as_live_act
 
 def test_stopping_one_season_leaves_running_episodes_and_other_seasons_alone(tmp_path: Path) -> None:
     from mediaforce.core.db_tables import season_redos
-    from mediaforce.web.runtime.season_redo import stop_redo_season
+    from mediaforce.encoding.redo_actions import stop_redo_season
 
     config = _config(tmp_path)
     with open_db(config.paths.db_path) as connection:
@@ -2121,7 +2122,7 @@ def test_stopping_one_season_leaves_running_episodes_and_other_seasons_alone(tmp
 
 def test_unavailable_original_waits_for_the_owners_keep_before_cleanup(tmp_path: Path) -> None:
     from mediaforce.core.db_tables import season_redos
-    from mediaforce.web.runtime.season_redo import keep_unavailable_redo, stop_redo_season
+    from mediaforce.encoding.redo_actions import keep_unavailable_redo, stop_redo_season
 
     config = _config(tmp_path)
     config.raw["media"].update(archive_root=str(tmp_path / "Cleanup"), staging_root=str(tmp_path / "staging"), output_container="mkv")

@@ -25,9 +25,9 @@ from mediaforce.library.scanner import _failed_probe_summary, scan_library
 from mediaforce.library.run_manifests import build_run_manifest, create_folder_manifest, select_encode_candidates
 from mediaforce.library.workflow_state import EncodeEligibility, build_folder_workflow_state, \
     build_folder_workflow_states, derive_item_workflow_state
-from mediaforce.web.runtime.episode_progress import load_season_episode_progress
+from mediaforce.encoding.episode_progress import load_season_episode_progress
 from mediaforce.web.routes.folders import _request_flag
-from mediaforce.web.runtime.folder_cards import FolderCard, list_folder_cards
+from mediaforce.library.folder_cards import FolderCard, list_folder_cards
 
 
 NOW = datetime(2026, 7, 12, 12, 0, tzinfo=UTC)
@@ -85,9 +85,9 @@ class LibraryLifecycleTests(unittest.TestCase):
 
             def read() -> motion_holds.MotionHolds:
                 with calculations.request(connection):
-                    return motion_holds.queue_motion_holds(connection, decisions)
+                    return motion_holds.read_motion_holds(connection, decisions)
 
-            with patch.object(motion_holds, "_queue_motion_holds", wraps=motion_holds._queue_motion_holds) as partition:
+            with patch.object(motion_holds, "_read_motion_holds", wraps=motion_holds._read_motion_holds) as partition:
                 assert item_id in read().check_needed
                 assert item_id in read().check_needed
                 assert partition.call_count == 1

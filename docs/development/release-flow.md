@@ -316,11 +316,11 @@ ordinary kinds of running work are not represented by these counts:
 
 - A scan can be queued before its database row exists, or continue refreshing
   external metadata after that row completes. The authoritative job state is
-  loaded by `load_scan_job_state` in `mediaforce/web/runtime/job_runtime.py`;
+  loaded by `load_scan_job_state` in `mediaforce/ops/job_runtime.py`;
   full and prefix-scoped scan jobs must both be considered.
 - Checking and publishing an encoded file can continue after its encode job
   becomes terminal. `publish_checked_files_once` in
-  `mediaforce/web/runtime/automatic_publish.py` selects the pending files, and
+  `mediaforce/encoding/automatic_publish.py` selects the pending files, and
   publishing and held-file recovery use `mediaforce/encoding/delivery_lock.py`.
   Unpromoted staged files are a separate database-resident publishing queue;
   they are not included in these counts.

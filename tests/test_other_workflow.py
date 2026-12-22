@@ -13,9 +13,9 @@ from mediaforce.library.candidate_selection import project_candidates, workflow_
 from mediaforce.library.other_library import load_other_library_payload, load_other_scope_payload, \
     other_group_scope_for_rel_path, other_scope_action_blocker
 from mediaforce.library.workflow_state import build_folder_workflow_state
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
-from mediaforce.web.runtime.production_approval import production_approval_contract
-from mediaforce.web.runtime.folder_actions import (
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
+from mediaforce.tuning.production_approval import production_approval_contract
+from mediaforce.encoding.folder_actions import (
     promote_folder_outputs_action,
     queue_folder_encode_action,
     validate_folder_outputs_action,
