@@ -313,7 +313,7 @@ def _publish_file(
         with archive_activity(config.paths.db_path) as available:
             if not available:
                 raise PromotionWaiting("Original backups are being cleaned. Mediaforce will retry this file.")
-            recover_pending_delivery(connection, item_id)
+            recover_pending_delivery(connection, config, item_id)
     manifest = object_dict(json.loads(Path(str(stage["manifest_path"])).read_text(encoding="utf-8")))
     item = object_dict(object_list(manifest.get("items"))[int(stage["item_index"])])
     if int(item.get("library_item_id") or 0) != item_id or str(

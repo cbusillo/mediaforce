@@ -1,6 +1,6 @@
 import json
 import shutil
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,11 +15,12 @@ from mediaforce.library.source_evidence import append_version, ensure_active_sou
     pending_source_operation, version_locations
 
 
-def _matches(path: Path, identity: Mapping[str, Any]) -> bool:
+def _matches(path: Path, identity: Mapping[str, Any], storage_roots: Collection[Path] = ()) -> bool:
     try:
         observed = observe_file(path)
     except (FileNotFoundError, NotADirectoryError):
-        if not probe_media_path(path.parent).is_dir:
+        root = next((parent for parent in path.parents if parent in storage_roots), path.parent)
+        if not probe_media_path(root).is_dir:
             raise
         return False
     except RuntimeError:
@@ -148,7 +149,7 @@ def commit_source_publish(connection: DBClient, operation: str) -> None:
     connection.execute(update(source_transitions).where(source_transitions.c.operation_id == operation).values(outcome="committed"))
 
 
-def reconcile_source_publish(connection: DBClient, operation: str) -> bool:
+def reconcile_source_publish(connection: DBClient, operation: str, *, storage_roots: Collection[Path] = ()) -> bool:
     """Roll back only identifiable journaled moves; an ambiguous location remains unresolved."""
     row = connection.execute(select(source_transitions).where(source_transitions.c.operation_id == operation)).mappings().one()
     if row["outcome"] in {"committed", "rolled_back"}:
@@ -159,14 +160,14 @@ def reconcile_source_publish(connection: DBClient, operation: str) -> bool:
         for move in moves:
             old, new = Path(move["from_path"]), Path(move["to_path"])
             identity = json.loads(move["checks_json"])
-            at_old, at_new = _matches(old, identity), _matches(new, identity)
+            at_old, at_new = _matches(old, identity, storage_roots), _matches(new, identity, storage_roots)
             if at_old == at_new:
                 raise RuntimeError("The recorded file location is ambiguous or unavailable")
             if at_new:
                 if probe_media_path(old).exists_or_raise():
                     raise RuntimeError("Cannot restore source over an occupied path")
                 shutil.move(str(new), str(old))
-                if not _matches(old, identity):
+                if not _matches(old, identity, storage_roots):
                     raise RuntimeError("Restored source identity is unavailable")
         connection.execute(update(source_moves).where(source_moves.c.operation_id == operation).values(phase="rolled_back"))
         connection.execute(update(source_transitions).where(source_transitions.c.operation_id == operation).values(outcome="rolled_back"))

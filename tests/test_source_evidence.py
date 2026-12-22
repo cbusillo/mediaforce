@@ -975,7 +975,8 @@ def test_pending_moves_reject_late_worker_commits_and_remakes_leave_original_rea
                                  actual_fingerprint=claim.expected_source_fingerprint, classification_only=False)
     assert connection.execute(select(library_items.c.cadence_summary_json)).scalar_one() is None
     assert connection.execute(select(library_item_evidence_state.c.work_status)).scalar_one() == "failed"
-    assert reconcile_source_publish(connection, operation)
+    history["archive"].parent.rmdir()
+    assert reconcile_source_publish(connection, operation, storage_roots=(_config(tmp_path).archive_root,))
     assert load_source_evidence(connection, history["id"]).traits == original.traits
 
 

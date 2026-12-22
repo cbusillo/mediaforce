@@ -511,7 +511,9 @@ def test_real_promotion_transaction_owns_receipt_and_rollback(
         config = SimpleNamespace(
             output_container="mkv",
             archive_root=tmp_path / "archive",
+            staging_root=output.parent,
             source_root_map={"tv": tmp_path / "tv"},
+            remote_hosts=[],
         )
         probe = SimpleNamespace(
             duration_seconds=2700,

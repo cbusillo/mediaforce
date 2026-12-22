@@ -13797,7 +13797,11 @@ raise SystemExit(0)
                         execution.validate_one_item(connection, self.config, item)
                 connection.rollback()
                 assert staging_path.read_text() == "remuxed"
+                with self.assertRaises(RuntimeError):
+                    execution.promote_one_item(connection, self.config, item)
+                staging_probe_calls_before_retry = staging_probe_calls
                 validation = execution.validate_one_item(connection, self.config, item)
+                self.assertGreater(staging_probe_calls, staging_probe_calls_before_retry)
 
             self.assertTrue(validation["passed"])
             self.assertEqual(validation["container_metadata_repair"]["repaired"], True)

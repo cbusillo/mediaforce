@@ -335,7 +335,7 @@ def test_database_lock_during_publish_recovers_the_journal_before_retrying(confi
     held = json.loads(_saved_stage(config, item_id)["validation_json"])["automatic_publish"]
     assert held["state"] == "waiting"
     assert _status(config, item_id) == "validated"
-    with storage_outage(Path(item["source_path"]).parent), patch.object(delivery.time, "time", return_value=held["retry_after"]):
+    with storage_outage(config.source_root_map["tv"]), patch.object(delivery.time, "time", return_value=held["retry_after"]):
         _run(config)
     held = json.loads(_saved_stage(config, item_id)["validation_json"])["automatic_publish"]
     assert held["state"] == "waiting"

@@ -500,16 +500,10 @@ def validate_one_item(
                 .values(validation_json=json.dumps(saved, separators=(",", ":")))
             )
             connection.commit()
-            try:
-                repair_candidate_path.replace(staging_path)
-                installed_repair_stat = staging_path.stat()
-                repair_payload["repaired"] = True
-                repair_payload["sha256"] = prepared["sha256"]
-            except Exception as exc:  # noqa: BLE001 - leave validation failed if the repaired file cannot be installed.
-                if isinstance(repair_payload, dict):
-                    repair_payload["error"] = str(exc)
-                check(validation, False, "container metadata repair replaced staged file")
-                safe_unlink(repair_candidate_path)
+            repair_candidate_path.replace(staging_path)
+            installed_repair_stat = staging_path.stat()
+            repair_payload["repaired"] = True
+            repair_payload["sha256"] = prepared["sha256"]
         else:
             if isinstance(repair_payload, dict):
                 repair_payload["skipped_reason"] = "normal validation failed after remux candidate"
@@ -696,14 +690,19 @@ def _archive_backup_path(archive_path: Path) -> Path:
     return archive_path.with_name(f".{archive_path.name}.promotion-backup-{uuid4().hex}")
 
 
-def recover_pending_delivery(connection: DBClient, item_id: int) -> None:
+def recover_pending_delivery(connection: DBClient, config: MediaforceConfig, item_id: int) -> None:
     pending = list(connection.execute(select(source_transitions.c.operation_id).where(
         source_transitions.c.library_item_id == item_id,
         source_transitions.c.outcome.in_(("prepared", "unresolved")),
     )).scalars())
     for operation in pending:
-        if not reconcile_source_publish(connection, operation):
+        if not reconcile_source_publish(connection, operation, storage_roots=_delivery_storage_roots(config)):
             raise PromotionRestoreError("A previous publish has unresolved file locations")
+
+
+def _delivery_storage_roots(config: MediaforceConfig) -> tuple[Path, ...]:
+    remote_staging = tuple(Path(host["staging_root"]).expanduser() for host in config.remote_hosts if host.get("staging_root"))
+    return config.archive_root, config.staging_root, *config.source_root_map.values(), *remote_staging
 
 
 def promote_one_item(
@@ -718,7 +717,7 @@ def promote_one_item(
         reserve_preflight: Callable[..., ReservePreflight] = promotion_reserve_preflight,
         active_reserve_waiting_reason: Callable[[DBClient, str | None], str | None] | None = None,
 ) -> Path:
-    recover_pending_delivery(connection, int(item["library_item_id"]))
+    recover_pending_delivery(connection, config, int(item["library_item_id"]))
     stage_row = connection.execute(
         select(staged_artifacts).where(staged_artifacts.c.library_item_id == item["library_item_id"])
     ).mappings().fetchone()
@@ -892,7 +891,7 @@ def promote_one_item(
         except BaseException as rollback_error:
             LOGGER.warning("Failed to roll back promotion database transaction: %s", rollback_error)
         try:
-            if not reconcile_source_publish(connection, operation):
+            if not reconcile_source_publish(connection, operation, storage_roots=_delivery_storage_roots(config)):
                 raise RuntimeError("Recorded file locations could not be reconciled")
         except (OSError, OperationalError):
             raise
