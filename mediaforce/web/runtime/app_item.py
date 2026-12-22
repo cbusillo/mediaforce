@@ -7,7 +7,7 @@ player streams each file a few seconds at a time; see player_stream.
 
 import json
 from dataclasses import asdict
-from time import time
+from datetime import UTC, datetime
 from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -19,7 +19,7 @@ from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_readonly_db
 from mediaforce.core.db_tables import library_items, motion_keep_decisions, staged_artifacts
 from mediaforce.core.type_defs import int_value
-from mediaforce.library.candidate_selection import encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
+from mediaforce.library.candidate_selection import candidate_hold_deadline, encode_candidate_decisions, scope_lifecycle_payload_from_decisions, \
     workflow_eligibility
 from mediaforce.library.movie_workflow import classify_movie_path, missing_movie_state
 from mediaforce.library.picture_damage import current_picture_check
@@ -50,11 +50,14 @@ def item_payload(
         sound: Callable[[str], dict[str, Any] | None],
         load_calibration_state: LoadCalibrationState | None = None,
         computers: Callable[[DBClient, MediaforceConfig], list[dict[str, Any]]] | None = None,
+        watch_file: Callable[[Path], None] = lambda _: None,
+        now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Everything the item page shows for this prefix, or None when it names nothing in the library."""
+    now = now or datetime.now(UTC)
     with open_readonly_db(config.paths.db_path) as connection:
         scope = resolve_media_scope(connection, prefix, library_types=config.library_type_map)
-        decisions = encode_candidate_decisions(connection, config, prefixes=[scope.prefix])
+        decisions = encode_candidate_decisions(connection, config, prefixes=[scope.prefix], now=now)
         motion_holds = queue_motion_holds(connection, decisions)
         workflow = build_folder_workflow_state(
             connection,
@@ -73,7 +76,7 @@ def item_payload(
             for episode in load_season_episode_progress(connection, items, config=config)
         }
         ids = [item.item_id for item in items]
-        queue = (movie_queue_facts(connection, config, scope.prefix, ids, load_calibration_state, now=time(),
+        queue = (movie_queue_facts(connection, config, scope.prefix, ids, load_calibration_state, now=now.timestamp(),
                                   computers=computers(connection, config) if computers else ())
                  if not title_kept and scope.kind in {"movie_title", "movie_file"} and load_calibration_state is not None else None)
         sources = {row.id: row for row in connection.execute(select(
@@ -156,6 +159,8 @@ def item_payload(
                           and (wait_reason or {}).get("code") == NO_QUALITY_SAFE_CANDIDATE
                           and not episode.get("additional_wait_reasons"))
         source = sources[item.item_id]
+        if check_original:
+            watch_file(Path(source.source_path))
         picture = (current_picture_check(Path(source.source_path), source.duration_seconds or 0, source.stat_fingerprint, fingerprint)
                    if check_original else None)
         files.append({
@@ -185,10 +190,12 @@ def item_payload(
             "picture_check": asdict(picture) if picture else None,
             "original_bytes": int(stage.get("source_size_bytes") or 0) if replaced else None,
             "original_backup": replaced and bool(stage.get("archived_source_path")) and item.item_id not in removed,
-            "held_copy": _held_copy_facts(config, stage),
+            "held_copy": _held_copy_facts(config, stage, watch_file),
         })
     files.sort(key=lambda row: (row["episode"] is None, row["season"] or 0, row["episode"] or 0, row["name"]))
+    deadline = candidate_hold_deadline(decisions)
     return {
+        "valid_until": deadline.isoformat() if deadline else None,
         "season_redo": redo_facts,
         "prefix": scope.prefix,
         "domain": scope.domain,
@@ -297,12 +304,16 @@ def _inside_staging_root(config: MediaforceConfig, path: Path) -> bool:
     return any(resolved.is_relative_to(root) for root in roots)
 
 
-def _held_copy_facts(config: MediaforceConfig, stage: Mapping[Any, Any]) -> dict[str, Any] | None:
+def _held_copy_facts(
+    config: MediaforceConfig, stage: Mapping[Any, Any], watch_file: Callable[[Path], None],
+) -> dict[str, Any] | None:
     """For a held file, its unpublished copy's size and whether the player can still show it."""
     if not _waits_on_held_copy(stage):
         return None
     size = stage.get("staging_size_bytes")
     path = _scoped_held_copy(config, stage)
+    if path is not None:
+        watch_file(path)
     probe = probe_media_path(path) if path is not None else None
     problem = probe.problem if probe is not None else None
     return {"bytes": None if size is None else int_value(size), "present": probe is not None and probe.is_file,
