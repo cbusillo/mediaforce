@@ -1384,7 +1384,7 @@ def create_app(
                 kinds=_kind_facts(connection, snapshot, kind_inputs)["kinds"],
                 library=library,
             )
-            if previous_deadline := payload.get("valid_until"):
+            if isinstance(previous_deadline := payload.get("valid_until"), str):
                 deadlines.append(datetime.fromisoformat(previous_deadline))
             payload["valid_until"] = _library_deadline(connection, observed_at, deadlines)
             if not library:
