@@ -211,7 +211,7 @@ def test_approving_or_starting_compressing_queues_the_season_and_says_when_it_di
 
         app = FastAPI()
         register_app_window_routes(
-            app, main_window_payload=dict,
+            app,
             sample_payload=lambda _prefix: None,
             make_sample_action=lambda *_args: {},
             approve_sample_action=lambda prefix, confirm, draft_hash, scope: approve_sample(
@@ -510,7 +510,7 @@ def test_native_make_route_forwards_the_chosen_size_and_balance() -> None:
     calls: list[tuple[str, str | None, str | None, bool | None]] = []
     app = FastAPI()
     register_app_window_routes(
-        app, main_window_payload=dict,
+        app,
         sample_payload=lambda _prefix: None,
         make_sample_action=lambda prefix, size, balance, keep: calls.append((prefix, size, balance, keep)) or {"ok": True},
         approve_sample_action=lambda *_args: {}, compress_season_action=lambda _prefix: {},

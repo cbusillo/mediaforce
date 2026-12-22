@@ -11,7 +11,7 @@ final class SpaceSavedTests: XCTestCase {
         defer { session.invalidateAndCancel() }
         let client = MediaforceClient(baseURL: URL(string: "https://mediaforce.invalid")!, session: session)
         let model = MainWindowModel(client: client)
-        let facts = try await client.facts()
+        let facts = try await client.readFacts(SavingsFacts.self, topic: "savings", reconcile: false).facts
         let listing = MediaListing(model: model)
         await listing.refresh()
         let library = try await client.readFacts(LibraryFacts.self, topic: "library", reconcile: false).facts.library
@@ -64,7 +64,7 @@ final class SpaceSavedTests: XCTestCase {
     }
 
     func testBackupsGroupTVSeasonsAndKeepMovieAndOtherTitlesDistinct() throws {
-        let completed = try JSONDecoder.mediaforce.decode(SpaceSavedFacts.Completed.self, from: Data("""
+        let completed = try JSONDecoder.mediaforce.decode(CleanupFolder.self, from: Data("""
         {"folders": [
           {"prefix": "tv/Futurama/Season 3", "title": "Futurama · Season 3", "subtitle": "Futurama", "scope_label": "Season",
            "archived_backup_count": 15, "archived_backup_size_bytes": 6000, "total_bytes_saved": 4000},
@@ -78,10 +78,9 @@ final class SpaceSavedTests: XCTestCase {
            "archived_backup_count": 1, "archived_backup_size_bytes": 500},
           {"prefix": "home/Trips/Winter", "title": "Winter", "subtitle": "Trips", "scope_label": "Folder",
            "archived_backup_count": 2, "archived_backup_size_bytes": 700}],
-         "completed_count": 4,
-         "archive_cleanup": {"archive_root": "/x", "file_count": 35, "total_size_bytes": 13300, "has_cleanup": true}}
+         "file_count": 35, "total_size_bytes": 13300}
         """.utf8))
-        let shows = SpaceSavedFacts.shows(completed.folders)
+        let shows = SpaceSavedFacts.shows(try XCTUnwrap(completed.folders))
         XCTAssertEqual(shows.map(\.prefix), ["tv/Futurama", "tv/House", "cinema/The Martian", "home/Trips/Winter"])
         XCTAssertEqual(shows.map(\.name), ["Futurama", "House", "The Martian", "Winter"])
         XCTAssertEqual(shows.map(\.backupCount), [34, 1, 1, 2])

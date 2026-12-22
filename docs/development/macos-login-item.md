@@ -175,7 +175,7 @@ the PID to the one reported by `mediaforce service status`. Send
 stacks to the same log while the server keeps running. Sending the signal to an older server without
 this handler terminates that process.
 
-The main-window GET returns HTTP 503 if the library read is still running.
+A shared facts read can return HTTP 503 while the engine is still building it.
 The next check can collect the completed read. A change made through the
 server invalidates earlier reads so the window can show the updated facts.
 

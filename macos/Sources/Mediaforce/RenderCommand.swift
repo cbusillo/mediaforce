@@ -214,7 +214,7 @@ enum RenderCommand {
         case "needs-you": place = .needsYou; paths = [kindsPath]
         case "activity": place = .activity; paths = ["/api/app/facts/forecast", "/api/app/facts/running"]
         case "computers": place = .computer(nil); paths = ["/api/app/facts/computers", "/api/app/facts/running"]
-        case "space-saved": place = .spaceSaved; paths = libraryPaths.union([libraryPath, "/api/app/main-window", "/api/completed", "/api/archive-cleanup", "/api/app/facts/computers"])
+        case "space-saved": place = .spaceSaved; paths = libraryPaths.union([libraryPath, "/api/app/facts/savings", "/api/app/facts/cleanup", "/api/app/facts/backup-deletion", "/api/app/facts/computers"])
         default:
             guard !value.isEmpty else { throw RenderFailure("Unknown page: \(page)") }
             switch name {

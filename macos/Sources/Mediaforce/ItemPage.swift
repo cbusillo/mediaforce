@@ -316,7 +316,7 @@ struct ItemPage: View {
         while !Task.isCancelled {
             await refresh()
             let checking = facts?.files.contains(where: \.checkingPicture) == true
-            try? await Task.sleep(for: checking ? .seconds(5) : MainWindowModel.refreshInterval)
+            try? await Task.sleep(for: checking ? .seconds(5) : .seconds(30))
         }
     }
 

@@ -1428,13 +1428,12 @@ struct SettingsLoadFailure: View {
                 .frame(maxWidth: .infinity, minHeight: 240)
             } else {
                 ServerStatusView(state: main.connection, lastHeard: main.lastHeard, problem: main.problem) {
-                    Task { await main.refresh() }
+                    Task { await main.refreshSummary() }
                 }
                 .frame(minHeight: 420)
             }
         }
-        // The tab's load just failed; check Mediaforce now rather than at the next 30-second check.
-        .task { await main.refresh() }
+        .task { await main.refreshSummary() }
         .onChange(of: main.connection) { _, now in
             if now == .reachable { retry() }
         }

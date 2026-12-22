@@ -5,8 +5,13 @@ struct CleanupFolder: Decodable, Sendable {
     let fileCount: Int
     var waitingReason: String?
     let totalSizeBytes: Int64
+    var folders: [SpaceSavedFacts.Folder]?
     // The latest deletion since Mediaforce started, as the server is doing it; nil when there has been none.
     var deletion: BackupDeletion?
+}
+
+struct BackupDeletionFacts: Decodable, Sendable {
+    let deletion: BackupDeletion?
 }
 
 struct BackupDeletion: Decodable, Sendable, Equatable {
@@ -21,6 +26,7 @@ struct BackupDeletion: Decodable, Sendable, Equatable {
 
     let state: State
     let totalCount: Int?
+    let totalBytes: Int64?
     let deletedCount: Int
     let freedBytes: Int64
     let keptCount: Int
@@ -66,12 +72,6 @@ struct MediaforceClient: Sendable {
     let baseURL: URL
     var session: URLSession = .shared
     var renderLoads: RenderLoads?
-
-    func facts() async throws -> SavingsFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/main-window"))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(SavingsFacts.self, from: request)
-    }
 
     func readFacts<Facts: Decodable & Sendable>(
         _ type: Facts.Type, topic: String, reconcile: Bool
@@ -165,14 +165,8 @@ struct MediaforceClient: Sendable {
         _ = try await post("api/encode-queue/resume")
     }
 
-    func completed() async throws -> SpaceSavedFacts.Completed {
-        var request = URLRequest(url: baseURL.appending(path: "api/completed"))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(SpaceSavedFacts.Completed.self, from: request)
-    }
-
-    func cleanupFolder() async throws -> CleanupFolder {
-        var request = URLRequest(url: baseURL.appending(path: "api/archive-cleanup"))
+    func cleanupPreview() async throws -> CleanupFolder {
+        var request = URLRequest(url: baseURL.appending(path: "api/archive-cleanup/preview"))
         request.timeoutInterval = Self.factsTimeout
         return try await decode(CleanupFolder.self, from: request)
     }
@@ -295,7 +289,7 @@ struct MediaforceClient: Sendable {
         await renderLoads?.begin(path)
         do {
             let (data, response) = try await session.data(for: request)
-            if (path == "/api/app/main-window" || path == "/api/app/summary" || path.hasPrefix("/api/app/facts/")), (response as? HTTPURLResponse)?.statusCode == 503 {
+            if (path == "/api/app/summary" || path.hasPrefix("/api/app/facts/")), (response as? HTTPURLResponse)?.statusCode == 503 {
                 throw LibraryReadInProgress()
             }
             try Self.requireSuccess(response)

@@ -151,10 +151,10 @@ class ReadPathPurityTests(unittest.TestCase):
         assert stored_job is not None
         self.assertEqual(stored_job["status"], "running")
 
-    async def _read_forecast(self, app: FastAPI) -> JSONResponse:
+    async def _read_facts(self, app: FastAPI, topic: str) -> JSONResponse:
         endpoint = self._endpoint(app, "/api/app/facts/{topic}", "read_facts")
         try:
-            return await endpoint("forecast")
+            return await endpoint(topic)
         finally:
             await app.state.summary_read.finish()
 
@@ -169,7 +169,6 @@ class ReadPathPurityTests(unittest.TestCase):
             "api_dashboard_scan_job",
         )
         hosts_endpoint = self._endpoint(app, "/api/hosts", "api_hosts")
-        main_window_endpoint = self._endpoint(app, "/api/app/main-window", "api_app_main_window")
         poster_endpoint = self._endpoint(app, "/api/app/posters/{title_prefix:path}", "api_app_title_poster")
 
         unexpected_process = AssertionError("GET request attempted to launch a child process")
@@ -185,14 +184,20 @@ class ReadPathPurityTests(unittest.TestCase):
             dashboard_scan_job_response = dashboard_scan_job_endpoint()
             hosts_response = hosts_endpoint(0)
             with patch.object(web_app, "load_config", return_value=self.config):
-                main_window_response = asyncio.run(main_window_endpoint())
-                activity_response = asyncio.run(self._read_forecast(app))
+                async def read_native_pages() -> tuple[JSONResponse, JSONResponse, JSONResponse]:
+                    endpoint = self._endpoint(app, "/api/app/facts/{topic}", "read_facts")
+                    try:
+                        return await endpoint("savings"), await endpoint("cleanup"), await endpoint("forecast")
+                    finally:
+                        await app.state.summary_read.finish()
+                savings_response, cleanup_response, activity_response = asyncio.run(read_native_pages())
             poster_response = poster_endpoint("tv/missing")
 
         self.assertEqual(dashboard_response.status_code, 200)
         self.assertEqual(dashboard_scan_job_response.status_code, 200)
         self.assertEqual(hosts_response.status_code, 200)
-        self.assertEqual(main_window_response.status_code, 200)
+        self.assertEqual(savings_response.status_code, 200)
+        self.assertEqual(cleanup_response.status_code, 200)
         self.assertEqual(activity_response.status_code, 200)
         self.assertEqual(poster_response.status_code, 404)
         run_mock.assert_not_called()
@@ -200,15 +205,14 @@ class ReadPathPurityTests(unittest.TestCase):
         scan_thread_mock.assert_not_called()
         host_refresh_mock.assert_not_called()
 
-    def test_main_window_skips_folder_savings_estimates(self) -> None:
+    def test_savings_facts_skip_folder_savings_estimates(self) -> None:
         with patch("mediaforce.web.app.load_config", return_value=self.config):
             app = web_app.create_app(self.config.paths.config_path)
-        endpoint = self._endpoint(app, "/api/app/main-window", "api_app_main_window")
         with open_db(self.config.paths.db_path):
             pass
         with (patch.object(web_app, "load_config", return_value=self.config),
               patch("mediaforce.web.runtime.folder_cards._load_savings_history", side_effect=AssertionError("unused estimate"))):
-            self.assertEqual(asyncio.run(endpoint()).status_code, 200)
+            self.assertEqual(asyncio.run(self._read_facts(app, "savings")).status_code, 200)
 
     def test_activity_reuses_the_season_measurements_the_summary_made(self) -> None:
         with patch("mediaforce.web.app.load_config", return_value=self.config):
