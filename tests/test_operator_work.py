@@ -153,7 +153,6 @@ class OperatorWorkTests(unittest.TestCase):
                              process_controller=ManagedProcessController(), deps=request.deps)
             self.assertEqual(request.job["status"], "completed")
             request.deps.save_catalog_signature.assert_called_once()
-            request.deps.reset_folder_card_cache.assert_called_once()
             self.assertEqual(finishing, [1])
             self.assertEqual(release_work_payload(self.config.paths.db_path)["running_scan_passes"], 0)
 
@@ -392,7 +391,6 @@ class OperatorWorkTests(unittest.TestCase):
             scan_retry_cooldown=timedelta(minutes=1),
             scan_interrupted_error="interrupted",
             save_catalog_signature=Mock(),
-            reset_folder_card_cache=Mock(),
         )
         with open_db(self.config.paths.db_path) as connection:
             set_background_work_paused(connection, is_paused=True)
@@ -1494,7 +1492,6 @@ class OperatorWorkTests(unittest.TestCase):
             scan_retry_cooldown=timedelta(minutes=1),
             scan_interrupted_error="interrupted",
             save_catalog_signature=Mock(),
-            reset_folder_card_cache=Mock(),
         )
 
 

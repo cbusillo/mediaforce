@@ -108,6 +108,13 @@ The stream announces the following reads under `GET /api/app/facts/{topic}`.
 - `savings` supplies saved space and history. `cleanup` supplies the Cleanup
   folder and completed shows with backups. `backup-deletion` supplies progress.
 
+- `item/<prefix>` and `sample/<prefix>` supply the title page, sample
+  player and Needs You with the facts for one selection. The stream observes
+  preparation, picture checks and retained clip files as well as database
+  changes. Opening or returning to a page and reconnecting checks its facts.
+  The shared safety check keeps open detail topics available with `HEAD`
+  requests. These renew observation without building a response.
+
 Views subscribe to the facts they use. The engine builds once per revision.
 Time-dependent facts expire even without a database write. The app checks
 the Cleanup folder again when Space Saved opens and, while it is open, on

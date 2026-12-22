@@ -2,29 +2,32 @@ import asyncio
 import json
 import subprocess
 import sys
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import AsyncGenerator, Callable
 from concurrent.futures import Future
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import pytest
+from starlette.requests import Request
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, open_readonly_db
 from mediaforce.core.db_migrations import run_migrations
-from mediaforce.core.db_tables import encode_jobs, library_item_evidence_state
+from mediaforce.core.db_tables import encode_jobs, library_item_evidence_state, staged_artifacts
 from mediaforce.hosts.types import HostStatus
 from mediaforce.library.background_work import set_background_work_paused
 from mediaforce.library.calculation_reuse import LibraryCalculations
 from mediaforce.library import original_registration
-from mediaforce.web.app import create_app
+from mediaforce.web.app import DETAIL_PROGRESS_INTERVAL, create_app
 from mediaforce.web.routes import app_summary
 from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs
 from mediaforce.web.runtime import app_activity, app_computers, host_status
 from mediaforce.web.runtime.app_window import app_window_payload
-from test_app_window import LIBRARY_TYPES, READY_STORAGE, _computer, _encode_job, _item, window_config
+from test_app_window import LIBRARY_TYPES, NOW, READY_STORAGE, _computer, _encode_job, _item, window_config
 from test_web_route_security import _route_endpoint
 
 
@@ -368,6 +371,251 @@ def test_an_unreadable_forecast_keeps_the_other_topics_live(database: Path, wher
             unreadable = False
             assert (await observer.response(name="forecast")).status_code == 200
         finally:
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+async def _detail_revision(changes: AsyncGenerator[str, None], topic: str) -> int:
+    async with asyncio.timeout(3):
+        async for line in changes:
+            if line.startswith("data: "):
+                event = json.loads(line.removeprefix("data: "))
+                if event["topic"] == topic:
+                    return int(event["revision"])
+    raise AssertionError(f"No change for {topic}")
+
+
+def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
+    window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from threading import Event
+
+    from mediaforce.web.app import _save_calibration_state
+    from mediaforce.web.runtime.app_samples import SamplePreparations
+
+    offset = 0.0
+    monkeypatch.setattr("mediaforce.web.routes.app_summary.monotonic", lambda: monotonic() + offset)
+    monkeypatch.setattr(app_summary, "DETAIL_RETENTION", 30)
+    monkeypatch.setattr(app_summary, "DETAIL_PROBE_INTERVAL", 0)
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    preparations = SamplePreparations()
+    monkeypatch.setattr("mediaforce.web.app.SamplePreparations", lambda: preparations)
+    prefix = "tv/Show/Season 1"
+    topic = f"sample/{prefix}"
+    with open_db(window_config.paths.db_path) as writer:
+        _item(writer, f"{prefix}/Show.S01E01.mkv")
+    clips = window_config.paths.review_dir / "saved" / "clips"
+    clips.mkdir(parents=True)
+    original, sample = clips / "original.mp4", clips / "sample.mp4"
+    for clip in (original, sample):
+        clip.touch()
+    _save_calibration_state(window_config, prefix, {
+        "mode": "sample",
+        "review_pairs": [{
+            "source_clip": {"path": "/review-media/saved/clips/original.mp4"},
+            "preview_clip": {"path": "/review-media/saved/clips/sample.mp4"},
+        }],
+    })
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+    started, finish = Event(), Event()
+
+    def prepare() -> dict[str, Any]:
+        started.set()
+        assert finish.wait(10)
+        return {"ok": True}
+
+    async def check() -> None:
+        nonlocal offset
+        changes = observer.changes()
+        pending = None
+        try:
+            initial = await read("sample", prefix, request)
+            assert (json.loads(initial.body)["facts"]["moments"])
+            assert await read("sample", prefix, request) is initial
+            offset = 20.0
+            head = await read("sample", prefix, Request({"type": "http", "method": "HEAD"}))
+            assert head.status_code == 204
+            offset = 40.0
+            opening = json.loads((await anext(changes)).removeprefix("data: "))
+            assert opening["revisions"][topic] == json.loads(initial.body)["revision"]
+            assert await read("sample", prefix, request) is initial
+            pending = asyncio.create_task(asyncio.to_thread(preparations.run, prefix, prepare))
+            assert await asyncio.to_thread(started.wait, 5)
+            revision = await _detail_revision(changes, topic)
+            preparing = json.loads((await read("sample", prefix, request)).body)
+            assert preparing["revision"] == revision
+            assert preparing["facts"]["state"] == "preparing_sample"
+            finish.set()
+            await pending
+            await _detail_revision(changes, topic)
+            assert json.loads((await read("sample", prefix, request)).body)["facts"]["state"] != "preparing_sample"
+            sample.unlink()
+            await _detail_revision(changes, topic)
+            assert not json.loads((await read("sample", prefix, request)).body)["facts"]["moments"]
+            sample.touch()
+            await _detail_revision(changes, topic)
+            assert json.loads((await read("sample", prefix, request)).body)["facts"]["moments"]
+        finally:
+            finish.set()
+            if pending is not None:
+                await pending
+            await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+def test_completed_picture_check_is_announced_without_a_write(
+    window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mediaforce.library import picture_damage
+
+    class Check:
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        @staticmethod
+        def communicate() -> tuple[bytes, None]:
+            return b'{"state":"damaged"}', None
+
+    process = Check()
+    monkeypatch.setattr(picture_damage, "_pending", {})
+    monkeypatch.setattr(picture_damage, "_results", OrderedDict())
+    monkeypatch.setattr(picture_damage.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    prefix = "tv/Show/Season 1"
+    path = f"{prefix}/Show.S01E01.mkv"
+    with open_db(window_config.paths.db_path) as writer:
+        _item(writer, path)
+        _encode_job(writer, path, status="needs_attention", host_key="studio")
+        writer.execute(encode_jobs.update().values(progress_json=json.dumps({
+            "failure_analysis": {"kind": "no_quality_safe_candidate", "item_rel_path": path},
+        })))
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+
+    async def check() -> None:
+        changes = observer.changes()
+        try:
+            initial = json.loads((await read("item", prefix, request)).body)
+            assert initial["facts"]["files"][0]["picture_check"]["state"] == "checking"
+            await anext(changes)
+            process.returncode = 0
+            revision = await _detail_revision(changes, f"item/{prefix}")
+            updated = json.loads((await read("item", prefix, request)).body)
+            assert updated["revision"] == revision
+            assert updated["facts"]["files"][0]["picture_check"]["state"] == "damaged"
+        finally:
+            await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())
+
+def test_sample_rechecks_a_staged_file_when_storage_returns(
+    window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_summary, "DETAIL_PROBE_INTERVAL", 0)
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    prefix = "tv/Show/Season 1"
+    rel_path = f"{prefix}/Show.S01E01.mkv"
+    stage = window_config.staging_root_for_host(None) / rel_path
+    stage.parent.mkdir(parents=True)
+    with open_db(window_config.paths.db_path) as writer:
+        item_id = _item(writer, rel_path, status="validated")
+        writer.execute(staged_artifacts.insert().values(
+            library_item_id=item_id, staging_path=str(stage), updated_at=NOW,
+            validation_json='{"passed":true}', validated_at=NOW,
+        ))
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+
+    async def check() -> None:
+        changes = observer.changes()
+        try:
+            before = json.loads((await read("sample", prefix, request)).body)
+            assert before["facts"]["state"] == "finish_blocked"
+            await anext(changes)
+            stage.write_bytes(b"finished")
+            revision = await _detail_revision(changes, f"sample/{prefix}")
+            after = json.loads((await read("sample", prefix, request)).body)
+            assert after["revision"] == revision
+            assert after["facts"]["action"] == "promote_outputs"
+        finally:
+            await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+def test_live_detail_coalesces_progress_without_rounding_away_a_percent(
+    window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+
+    offset = 0.0
+    monkeypatch.setattr("mediaforce.web.app.monotonic", lambda: monotonic() + offset)
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    prefix = "tv/Show/Season 1"
+    path = f"{prefix}/Show.S01E01.mkv"
+    db_path = window_config.paths.db_path
+    with open_db(db_path) as writer:
+        _item(writer, path)
+        _encode_job(writer, path, status="running", host_key="studio")
+        writer.execute(encode_jobs.update().values(progress_json=json.dumps({"percent_complete": 25, "current_item_rel_path": path})))
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+
+    async def check() -> None:
+        nonlocal offset
+        changes = observer.changes()
+        try:
+            initial = await read("item", prefix, request)
+            assert json.loads(initial.body)["facts"]["files"][0]["percent_complete"] == 25
+            await anext(changes)
+            summary = await observer.response()
+            with open_db(db_path) as progress_writer:
+                progress_writer.execute(encode_jobs.update().values(progress_json=json.dumps({"percent_complete": 26, "current_item_rel_path": path})))
+            assert await read("item", prefix, request) is initial
+            offset = DETAIL_PROGRESS_INTERVAL
+            revision = await _detail_revision(changes, f"item/{prefix}")
+            update = json.loads((await read("item", prefix, request)).body)
+            assert update["revision"] == revision
+            assert update["facts"]["files"][0]["percent_complete"] == 26
+            assert await observer.response() is summary
+        finally:
+            await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+
+def test_bad_detail_config_leaves_the_other_topics_readable(database: Path) -> None:
+    def invalid_config(_: DBClient) -> object:
+        raise ValueError("Invalid configuration")
+
+    async def check() -> None:
+        observer = AppSummaryRead(database, LibraryCalculations(), lambda: (), lambda: {"queue": "paused"})
+        observer.retain_detail("item/title", lambda: {}, invalid_config)
+        changes = observer.changes()
+        try:
+            opening = json.loads((await anext(changes)).removeprefix("data: "))
+            assert "summary" in opening["revisions"]
+            assert (await observer.response(name="item/title")).status_code == 500
+            assert json.loads((await observer.response()).body)["facts"]["queue"] == "paused"
+        finally:
+            await changes.aclose()
             await observer.finish()
 
     asyncio.run(check())

@@ -12,7 +12,6 @@ struct KindPage: View {
     let openLeftOut: () -> Void
     @State private var chosen: String?
     @State private var players = ComparePlayers()
-    @State private var sample: SampleFacts?
     @State private var asking = false
 
     var body: some View {
@@ -41,7 +40,7 @@ struct KindPage: View {
                     Text(Words.kindEmpty(kind.kind)).foregroundStyle(.secondary)
                 } else if offering, let season = kind.reviewSeason,
                           kind.selectedSizeMb == nil || !Words.sampleNeedsRemaking(kind.sampleStatus) {
-                    SampleWork(prefix: season, model: model, facts: $sample, namesSeason: true, allowsSeasonChanges: kind.selectedSizeMb == nil, openItem: openItem)
+                    SampleWork(prefix: season, model: model, namesSeason: true, allowsSeasonChanges: kind.selectedSizeMb == nil, openItem: openItem)
                         .id(season)
                 } else if offering, let biggest = kind.firstSampleShow, let season = biggest.sampleSeason {
                     if asking {
@@ -91,7 +90,6 @@ struct KindPage: View {
         .onChange(of: kind.kind) {
             players.pause()
             chosen = nil
-            sample = nil
         }
         // The page stays when another kind opens, so a kind with nothing to watch must not keep the last one playing.
         .onChange(of: setting?.libraryItemId) { _, episode in if episode == nil { players.pause() } }

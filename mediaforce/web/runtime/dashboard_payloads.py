@@ -1,5 +1,7 @@
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
@@ -9,6 +11,7 @@ from mediaforce.tuning.calibration_jobs import list_pending_review_sample_jobs, 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_db
 from mediaforce.core.db_tables import library_items
+from mediaforce.core.media_storage import MediaPathProbe, probe_media_path
 from mediaforce.encoding.encode_queue import summarize_encode_queue
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import MediaScopeConflict, resolve_media_scope
@@ -156,6 +159,8 @@ def folder_status_payload(
         page_state: Callable[
             [DBClient, str, Mapping[str, Any], Mapping[str, Any], Mapping[str, Any] | None], dict[str, Any]
         ] | None = None,
+        probe_path: Callable[[Path], MediaPathProbe] = probe_media_path,
+        now: datetime | None = None,
 ) -> dict[str, Any]:
     """The folder's live status; `page_state` decides what the page leads with from the same reads."""
     with open_db(config.paths.db_path) as connection:
@@ -185,9 +190,9 @@ def folder_status_payload(
         folder_scan_job = load_scan_status(connection, config, normalized_prefix)
         # The same decisions the folder page reads, so the state and the page's counts agree.
         lifecycle_decisions = (
-            project_candidates(connection, config, prefixes=[normalized_prefix])
+            project_candidates(connection, config, prefixes=[normalized_prefix], now=now)
             if media_scope.domain == "movie" or media_scope.kind == "tv_series"
-            else encode_candidate_decisions(connection, config, prefixes=[normalized_prefix])
+            else encode_candidate_decisions(connection, config, prefixes=[normalized_prefix], now=now)
         )
         motion_holds = queue_motion_holds(connection, lifecycle_decisions)
         lifecycle = (
@@ -207,6 +212,7 @@ def folder_status_payload(
             config,
             media_scope,
             discover=False,
+            probe_path=probe_path,
         ).summary_payload()
         _apply_staged_access_to_workflow(workflow_state, staged_integrity)
         if media_scope.domain == "movie":

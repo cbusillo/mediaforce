@@ -69,7 +69,6 @@ class JobRuntimeDeps:
     scan_retry_cooldown: timedelta
     scan_interrupted_error: str
     save_catalog_signature: Any
-    reset_folder_card_cache: Any
     start_scan_job_thread: Callable[..., None] | None = None
     list_scan_job_files: Callable[[MediaforceConfig], Iterable[Any]] | None = None
 
@@ -395,15 +394,15 @@ def _job_state_from_payload(
         if position is not None:
             payload["queue_position"] = position[0]
             payload["queue_depth"] = position[1]
-    if status in {"failed", "completed", "stopped"}:
-        finished_at = deps.parse_iso(payload.get("finished_at") or payload.get("started_at") or payload.get("created_at"))
-        if (
-                finished_at and
-                datetime.now(tz=UTC) - finished_at > deps.calibration_job_notice_after and
-                not retryable_saved_sample_job(payload)
-        ):
-            return None
-    return payload
+    deadline = calibration_notice_deadline(payload, deps)
+    return None if deadline is not None and datetime.now(UTC) >= deadline else payload
+
+
+def calibration_notice_deadline(payload: dict[str, Any], deps: JobRuntimeDeps) -> datetime | None:
+    if payload.get("status") not in {"failed", "completed", "stopped"} or retryable_saved_sample_job(payload):
+        return None
+    finished = deps.parse_iso(payload.get("finished_at") or payload.get("started_at") or payload.get("created_at"))
+    return finished + deps.calibration_job_notice_after if isinstance(finished, datetime) else None
 
 
 def load_retryable_sample_job_state(
@@ -866,8 +865,6 @@ def _run_scan_job_pass(
         process_controller.throw_if_cancelled()
         if prefix is None:
             deps.save_catalog_signature(config)
-        process_controller.throw_if_cancelled()
-        deps.reset_folder_card_cache()
         process_controller.throw_if_cancelled()
         _save_worker_scan_job_state(
             config,
