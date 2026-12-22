@@ -620,3 +620,50 @@ def test_bad_detail_config_leaves_the_other_topics_readable(database: Path) -> N
             await observer.finish()
 
     asyncio.run(check())
+
+
+def test_detail_reuses_facts_during_another_titles_validation_retry(window_config: MediaforceConfig) -> None:
+    prefix = "tv/Show/Season 1"
+    other = "tv/Other Show/Season 1"
+    db_path = window_config.paths.db_path
+    stages = {}
+    with open_db(db_path) as fixture_db:
+        for title in (prefix, other):
+            rel_path = f"{title}/Episode.mkv"
+            stages[title] = _item(fixture_db, rel_path, status="validated")
+            stage = window_config.staging_root_for_host(None) / rel_path
+            stage.parent.mkdir(parents=True)
+            stage.write_bytes(b"finished")
+            fixture_db.execute(staged_artifacts.insert().values(
+                library_item_id=stages[title], staging_path=str(stage), updated_at=NOW,
+                validation_json='{"passed":true}', validated_at=NOW,
+            ))
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+
+    async def check() -> None:
+        try:
+            item = await read("item", prefix, request)
+            sample = await read("sample", prefix, request)
+            assert item.status_code == sample.status_code == 200
+            with open_db(db_path) as writer:
+                writer.execute(staged_artifacts.update().where(
+                    staged_artifacts.c.library_item_id == stages[other],
+                ).values(validation_json='{"passed":false}', updated_at="later"))
+                writer.execute(staged_artifacts.update().where(
+                    staged_artifacts.c.library_item_id == stages[prefix],
+                ).values(updated_at="later"))
+            assert await read("item", prefix, request) is item
+            assert await read("sample", prefix, request) is sample
+            with open_db(db_path) as writer:
+                writer.execute(staged_artifacts.update().where(
+                    staged_artifacts.c.library_item_id == stages[prefix],
+                ).values(validation_json='{"passed":false}', updated_at="later"))
+            assert (await read("item", prefix, request)).headers["X-Mediaforce-Revision"] != item.headers["X-Mediaforce-Revision"]
+            assert (await read("sample", prefix, request)).headers["X-Mediaforce-Revision"] != sample.headers["X-Mediaforce-Revision"]
+        finally:
+            await observer.finish()
+
+    asyncio.run(check())
