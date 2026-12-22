@@ -966,6 +966,7 @@ def test_pending_moves_reject_late_worker_commits_and_remakes_leave_original_rea
     assert claim is not None
     staged = tmp_path / "next.mkv"
     staged.write_bytes(b"next output")
+    history["archive"].parent.mkdir(parents=True, exist_ok=True)
     connection.commit()
     operation = prepare_source_publish(connection, history["id"], source_path=history["path"], staging_path=staged,
                                        archive_path=history["archive"], destination_path=history["path"], backup_path=None)

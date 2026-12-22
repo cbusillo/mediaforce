@@ -13791,6 +13791,12 @@ raise SystemExit(0)
             ) as packet_probe_mock, patch(
                     "mediaforce.execution.remux_container_metadata", side_effect=fake_remux
             ) as remux_mock:
+                failure = sqlalchemy_exc.OperationalError("INSERT item_events", {}, sqlite3.OperationalError("database is locked"))
+                with patch.object(execution, "_record_event", side_effect=failure):
+                    with self.assertRaises(sqlalchemy_exc.OperationalError):
+                        execution.validate_one_item(connection, self.config, item)
+                connection.rollback()
+                assert staging_path.read_text() == "remuxed"
                 validation = execution.validate_one_item(connection, self.config, item)
 
             self.assertTrue(validation["passed"])
@@ -13843,9 +13849,9 @@ raise SystemExit(0)
             subtitle_summary_json="[]",
         )
         self.config.raw["validation"] = {"require_size_reduction": True}
-        cases = (("matching", len("remuxed")), ("different", len("remuxed") + 1))
+        cases = (("time changed", len("remuxed")), ("size changed", len("encoded-before-remux")))
         with open_db(self.config.paths.db_path) as connection:
-            for label, prior_validated_size in cases:
+            for label, recorded_size in cases:
                 with self.subTest(label):
                     source_path = self._create_source_file(f"episode-prior-repair-{label}.mkv")
                     staging_path = self._staging_path(f"episode-prior-repair-{label}.mkv")
@@ -13857,12 +13863,12 @@ raise SystemExit(0)
                         update(staged_artifacts)
                         .where(staged_artifacts.c.library_item_id == item_id)
                         .values(
-                            staging_size_bytes=len("encoded-before-remux"),
+                            staging_size_bytes=recorded_size,
                             staging_mtime_ns=1,
                             validated_at=engine_runtime.now_iso(),
                             validation_json=json.dumps({
                                 "passed": True,
-                                "staged_size_bytes": prior_validated_size,
+                                "staged_size_bytes": len("remuxed"),
                                 "container_metadata_repair": {"attempted": True, "repaired": True},
                             }),
                         )
@@ -13885,7 +13891,7 @@ raise SystemExit(0)
                         staged_artifacts.c.staging_mtime_ns,
                     )
                     assert recorded_stat_row is not None
-                    self.assertEqual(recorded_stat_row["staging_size_bytes"], len("encoded-before-remux"))
+                    self.assertEqual(recorded_stat_row["staging_size_bytes"], recorded_size)
                     self.assertEqual(recorded_stat_row["staging_mtime_ns"], 1)
 
     def test_validate_one_item_keeps_original_when_remux_candidate_fails_validation(self) -> None:

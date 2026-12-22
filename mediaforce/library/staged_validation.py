@@ -11,6 +11,7 @@ from mediaforce.encoding.staging import (
 )
 
 AUTOMATIC_PUBLISH_ORIGINS = frozenset({"queue", "cli-production"})
+PUBLISH_ACTION_WAITS = frozenset({"approval", "copy_missing", "destination", "original_changed"})
 
 # The automatic publisher's state for a failed copy it is making again; a new check replaces it.
 REMAKING_AFTER_FAILED_CHECK = "remaking"
@@ -110,7 +111,7 @@ def stopped_publish_state(raw_validation: Any) -> str | None:
     delivery = object_dict(payload.get("automatic_publish"))
     if staged_copy_requires_remake(payload):
         return PUBLISH_COPY_UNVERIFIED
-    needs_attention = delivery.get("state") in ("approval", "destination", "original_changed")
+    needs_attention = str(delivery.get("state") or "") in PUBLISH_ACTION_WAITS
     if payload.get("passed") is not False and (needs_attention or publish_stop_awaits_owner(delivery)):
         return str(delivery["state"])
     return None

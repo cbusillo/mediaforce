@@ -230,19 +230,30 @@ def stage_stat_matches(stage: DBRow, info: os.stat_result) -> bool:
     return (size is None or info.st_size == size) and (mtime is None or info.st_mtime_ns == mtime)
 
 
-def reconcile_staged_timestamp(connection: DBClient, stage: DBRow) -> bool:
+def reconcile_staged_copy(connection: DBClient, stage: DBRow) -> bool:
     path = Path(stage["staging_path"])
-    if stage["staging_size_bytes"] is None or path.stat().st_size != stage["staging_size_bytes"]:
-        return False
+    size = path.stat().st_size
     validation = _parsed_validation(stage["validation_json"])
+    pending_repair = object_dict(validation.get("prepared_container_repair"))
     repair = object_dict(validation.get("container_metadata_repair"))
-    digest = repair.get("sha256") if validation.get("passed") is True and repair.get("repaired") is True else None
-    if digest is None:
-        digest = _generated_output_digest(connection, stage, path)
-    if not digest:
+    repaired_digest = pending_repair.get("sha256") if size == pending_repair.get("size_bytes") else None
+    saved_digest = None
+    if size == stage["staging_size_bytes"]:
+        saved_digest = repair.get("sha256") if repair.get("repaired") is True else None
+        if not saved_digest:
+            saved_digest = _generated_output_digest(connection, stage, path)
+    if not (saved_digest or repaired_digest):
         return False
     observed = observe_file(path, full_digest=True)
-    if observed["sha256"] != digest or observed["size_bytes"] != stage["staging_size_bytes"]:
+    if observed["size_bytes"] != size:
+        return False
+    values: dict[str, Any] = {"staging_mtime_ns": observed["stat"][3], "updated_at": timestamp()}
+    if repaired_digest and observed["sha256"] == repaired_digest:
+        validation.pop("prepared_container_repair")
+        validation.pop("passed", None)
+        validation["container_metadata_repair"] = {**pending_repair, "repaired": True}
+        values.update(staging_size_bytes=size, validated_at=None, validation_json=json.dumps(validation))
+    elif observed["sha256"] != saved_digest:
         return False
     result = connection.execute(
         update(staged_artifacts)
@@ -256,7 +267,7 @@ def reconcile_staged_timestamp(connection: DBClient, stage: DBRow) -> bool:
             staged_artifacts.c.validation_json == stage["validation_json"],
             staged_artifacts.c.promoted_at.is_(None),
         )
-        .values(staging_mtime_ns=observed["stat"][3], updated_at=timestamp())
+        .values(**values)
     )
     if result.rowcount != 1:
         raise RuntimeError("The saved copy changed during checking")
@@ -407,7 +418,8 @@ def _classify_row(
         )
     if validation_passed is False:
         return _record("validation_failed", item_id, rel_path, staging_path, "The compressed file didn't pass its check.")
-    if validation_passed is not True or row["validated_at"] is None:
+    if (validation_passed is not True or row["validated_at"] is None
+            or _parsed_validation(row["validation_json"]).get("prepared_container_repair")):
         return _record("unvalidated", item_id, rel_path, staging_path, "The staged output has not passed machine validation.")
     if status != "validated":
         return _record(

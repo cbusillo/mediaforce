@@ -48,11 +48,12 @@ final class NeedsYouTests: XCTestCase {
         try JSONDecoder.mediaforce.decode(KindsFacts.self, from: Data(Self.kinds.utf8))
     }
 
-    private func file(_ validation: String?, question: String = "null", additional: String = "[]") throws -> ItemFacts.File {
+    private func file(_ validation: String?, question: String = "null", additional: String = "[]",
+                      waitReason: String = "null") throws -> ItemFacts.File {
         let validationJSON = validation.map { #""\#($0)""# } ?? "null"
         return try JSONDecoder.mediaforce.decode(ItemFacts.File.self, from: Data(#"""
         {"library_item_id": 15, "rel_path": "tv/Suits/Season 6/Suits.S06E15.mkv", "name": "Suits.S06E15.mkv", "season": 6,
-         "episode": 15, "stage": "needs_you", "validation": \#(validationJSON), "wait_reason": null,
+         "episode": 15, "stage": "needs_you", "validation": \#(validationJSON), "wait_reason": \#(waitReason),
          "additional_wait_reasons": \#(additional), "kept_reason": null, "held_reason": null, "percent_complete": null,
          "size_question": \#(question), "bytes": 3500000000, "original_bytes": null, "original_backup": false}
         """#.utf8))
@@ -234,6 +235,19 @@ final class NeedsYouTests: XCTestCase {
         let combined = answers(NeedsYouItem.fileAsk(both, season: season))
         XCTAssertEqual(combined.count, 3)
         XCTAssertTrue([ItemAction.keepOriginal, .allowLarger, .releaseHold].allSatisfy(combined.contains))
+    }
+
+    func testPublishingHoldsOpenTheSampleOrOfferToMakeTheFileAgain() throws {
+        let season = "tv/Suits/Season 6"
+        for code in ["publish_copy_unverified", "publish_copy_missing"] {
+            let waiting = try file(nil, waitReason: #"{"code": "\#(code)"}"#)
+            XCTAssertEqual(answers(NeedsYouItem.fileAsk(waiting, season: season)), [.makeAgain])
+        }
+        let approval = try file(nil, waitReason: #"{"code": "publish_approval"}"#)
+        let destinations = NeedsYouItem.fileAsk(approval, season: season).answers.compactMap { answer -> Place? in
+            if case .open(let place) = answer.action { place } else { nil }
+        }
+        XCTAssertEqual(destinations, [.sample(season)])
     }
 
     func testAFileTheDirectorJudgesIsWatchedFirstInItsSeasonPlayer() throws {

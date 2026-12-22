@@ -375,6 +375,8 @@ extension NeedsYouItem {
         }
         if file.needsRemake {
             answers.append(NeedsYouAnswer(title: Words.makeItAgain, action: .file(.makeAgain, prefix: season, file: file)))
+        } else if file.waitReason?.code == "publish_approval" {
+            answers.append(NeedsYouAnswer(title: Words.openSample, action: .open(.sample(season))))
         }
         if file.heldForUnconfirmedStop {
             line = answers.isEmpty ? Words.heldFileAsk(file) : "\(line) \(Words.heldFileAsk(file))"

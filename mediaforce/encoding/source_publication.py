@@ -18,7 +18,11 @@ from mediaforce.library.source_evidence import append_version, ensure_active_sou
 def _matches(path: Path, identity: Mapping[str, Any]) -> bool:
     try:
         observed = observe_file(path)
-    except (OSError, RuntimeError):
+    except (FileNotFoundError, NotADirectoryError):
+        if not probe_media_path(path.parent).is_dir:
+            raise
+        return False
+    except RuntimeError:
         return False
     return (observed["size_bytes"] == identity.get("size_bytes")
             and observed["sample_fingerprint"] == identity.get("sample_fingerprint"))
@@ -171,11 +175,15 @@ def reconcile_source_publish(connection: DBClient, operation: str) -> bool:
         ))
         connection.commit()
         return True
-    except (OSError, RuntimeError):
+    except OSError:
         connection.rollback()
-        connection.execute(update(source_transitions).where(source_transitions.c.operation_id == operation).values(outcome="unresolved"))
-        connection.commit()
-        return False
+        if row["kind"] == "publish":
+            raise
+    except RuntimeError:
+        connection.rollback()
+    connection.execute(update(source_transitions).where(source_transitions.c.operation_id == operation).values(outcome="unresolved"))
+    connection.commit()
+    return False
 
 
 def pending_archive_paths(connection: DBClient) -> set[Path]:

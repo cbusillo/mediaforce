@@ -335,6 +335,11 @@ def test_database_lock_during_publish_recovers_the_journal_before_retrying(confi
     held = json.loads(_saved_stage(config, item_id)["validation_json"])["automatic_publish"]
     assert held["state"] == "waiting"
     assert _status(config, item_id) == "validated"
+    with storage_outage(Path(item["source_path"]).parent), patch.object(delivery.time, "time", return_value=held["retry_after"]):
+        _run(config)
+    held = json.loads(_saved_stage(config, item_id)["validation_json"])["automatic_publish"]
+    assert held["state"] == "waiting"
+    assert _status(config, item_id) == "validated"
     with patch.object(delivery.time, "time", return_value=held["retry_after"]):
         _run(config)
     saved = _saved_stage(config, item_id)
@@ -345,13 +350,15 @@ def test_database_lock_during_publish_recovers_the_journal_before_retrying(confi
 
 def test_manual_movie_publish_refuses_drift_without_automatic_publishing(config: MediaforceConfig) -> None:
     item_id, item, staged = _stage(config, "movies/One/One.mkv", checked=True)
-    staged.write_bytes(b"some other copy")
+    stamp = staged.stat()
+    staged.write_bytes(b"raw")
+    os.utime(staged, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 5_000_000))
     with open_db(config.paths.db_path) as connection:
         with pytest.raises(staging.UnverifiedStagedCopy):
             delivery.promote_one_item(connection, config, item)
     assert _status(config, item_id) == "validated"
     assert Path(item["source_path"]).read_bytes() == b"original media file"
-    assert staged.read_bytes() == b"some other copy"
+    assert staged.read_bytes() == b"raw"
 
 
 def test_publish_retries_when_a_destination_collision_clears(config: MediaforceConfig) -> None:

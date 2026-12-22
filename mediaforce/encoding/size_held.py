@@ -365,20 +365,22 @@ def staged_remake_details(
     outcome = staged_validation_outcome(row["validation_json"])
     held = outcome == "size_held"
     final_size = missed_only_final_size(validation)
+    missing_copy = not requested_copy.is_file and object_dict(validation.get("automatic_publish")).get("state") == "copy_missing"
     copy_unverified = staged_copy_requires_remake(validation)
+    remake_copy = copy_unverified or missing_copy
     failed_check = retry_failed_check and outcome in {"failed", "remaking"} and not final_size
     item_id = int(row["library_item_id"])
     missing_policy = validation.get("passed") is True and item_id not in (
         settings_history if settings_history is not None
         else staged_run_items(connection, {item_id}, manifest_reader=manifest_reader)
     )
-    if not (held or final_size or missing_policy or intent or failed_check or superseded or copy_unverified):
+    if not (held or final_size or missing_policy or intent or failed_check or superseded or remake_copy):
         return None
     run_prefix, _mode, context_available = _run_context(connection, row, prefix, manifest_reader=manifest_reader)
     approval = current_approval(run_prefix)
     replaced = (superseded and approval is not None
                 and _recorded_contract(connection, row, manifest_reader=manifest_reader) not in (None, approval))
-    if not (held or final_size or missing_policy or intent or failed_check or replaced or copy_unverified):
+    if not (held or final_size or missing_policy or intent or failed_check or replaced or remake_copy):
         return None
     blocked: list[tuple[str, str]] = []
     if intent and approval != intent.get("approval"):
@@ -451,7 +453,7 @@ def staged_remake_details(
             blocked.append((
                 "queued_run", "A queued run may still make this file. Wait for it before making this file again.",
             ))
-    reason = (PUBLISH_COPY_UNVERIFIED if copy_unverified else "size_held" if held else
+    reason = (PUBLISH_COPY_UNVERIFIED if copy_unverified else "copy_missing" if missing_copy else "size_held" if held else
               "final_size" if final_size else "check_failed" if failed_check
               else "approval_superseded" if replaced else "settings_history")
     return {"reason": intent.get("reason") or reason,

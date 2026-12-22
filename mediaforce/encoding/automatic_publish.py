@@ -28,8 +28,8 @@ from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT, library_item_is_missing
 from mediaforce.library.source_evidence import pending_source_operation
-from mediaforce.library.staged_integrity import StagedIntegrityRecord, reconcile_staged_timestamp, staged_integrity_report
-from mediaforce.library.staged_validation import AUTOMATIC_PUBLISH_ORIGINS, NOT_REMADE_AFTER_FAILED_CHECK, REMAKING_AFTER_FAILED_CHECK, \
+from mediaforce.library.staged_integrity import StagedIntegrityRecord, reconcile_staged_copy, staged_integrity_report
+from mediaforce.library.staged_validation import AUTOMATIC_PUBLISH_ORIGINS, NOT_REMADE_AFTER_FAILED_CHECK, PUBLISH_ACTION_WAITS, REMAKING_AFTER_FAILED_CHECK, \
     publish_stop_awaits_owner, \
     missed_only_final_size, missed_only_over_final_size, staged_validation_outcome
 from mediaforce.encoding.folder_actions import production_action_blocker
@@ -50,6 +50,7 @@ UNKNOWN_FAILURE_RETRY_LIMIT = 3
 CHECK_FAILURE_ATTEMPT_LIMIT = 3
 PUBLISH_RETRY_DELAY_SECONDS = 30
 MAX_PUBLISH_RETRY_DELAY_SECONDS = 30 * 60
+MAX_PUBLISH_ACTION_RETRY_DELAY_SECONDS = 5 * 60
 
 RemakeFilesFn = Callable[[str, Collection[int]], dict[str, Any]]
 
@@ -321,8 +322,8 @@ def _publish_file(
         _record_wait(
             connection,
             item_id,
-            "review",
-            "The saved work no longer matches this file. Make it again with the current settings.",
+            PUBLISH_COPY_UNVERIFIED,
+            UNVERIFIED_COPY_REASON,
         )
         return
     reasons = []
@@ -370,7 +371,7 @@ def _publish_file(
         )
         return
     record = _staged_record(connection, config, rel_path, item_id)
-    if record.disposition == "drifted" and reconcile_staged_timestamp(connection, stage):
+    if record.disposition == "drifted" and reconcile_staged_copy(connection, stage):
         record = _staged_record(connection, config, rel_path, item_id)
     # A failed copy that is already gone has nothing left to remove; it is made again like one still there.
     if record.disposition in {"validation_failed", "missing"} and _remake_or_keep_failed_copy(
@@ -431,6 +432,8 @@ def _staged_record(connection: DBClient, config: MediaforceConfig, rel_path: str
 def _record_integrity_hold(connection: DBClient, item_id: int, record: StagedIntegrityRecord) -> None:
     if record.disposition == "drifted":
         _record_wait(connection, item_id, PUBLISH_COPY_UNVERIFIED, UNVERIFIED_COPY_REASON)
+    elif record.disposition == "missing":
+        _record_wait(connection, item_id, "copy_missing", record.detail)
     else:
         _record_wait(connection, item_id, "waiting", record.detail)
 
@@ -607,12 +610,13 @@ def _record_wait(
         delivery["error"] = error
     changed_reason = {key: value for key, value in previous.items() if key != "retry_after"} != delivery
     now_epoch = time.time()
-    if retry_after is None and state in {"waiting", "approval", "destination", "original_changed", REMAKING_AFTER_FAILED_CHECK}:
+    if retry_after is None and (state in PUBLISH_ACTION_WAITS or state in {"waiting", REMAKING_AFTER_FAILED_CHECK}):
         delay = PUBLISH_RETRY_DELAY_SECONDS
+        max_delay = MAX_PUBLISH_ACTION_RETRY_DELAY_SECONDS if state in PUBLISH_ACTION_WAITS else MAX_PUBLISH_RETRY_DELAY_SECONDS
         if not changed_reason and isinstance(previous.get("retry_after"), (float, int)):
             try:
                 last_delay = previous["retry_after"] - datetime.fromisoformat(row.updated_at).timestamp()
-                delay = min(max(delay, last_delay * 2), MAX_PUBLISH_RETRY_DELAY_SECONDS)
+                delay = min(max(delay, last_delay * 2), max_delay)
             except (TypeError, ValueError):
                 LOGGER.warning("Could not read the last publishing wait time for item %s", item_id)
         retry_after = now_epoch + delay

@@ -100,13 +100,22 @@ def staged_copy_requires_remake(validation: Mapping[str, Any]) -> bool:
     return object_dict(validation.get("automatic_publish")).get("state") == PUBLISH_COPY_UNVERIFIED
 
 
-def _assert_staged_copy_identity(connection: DBClient, row: DBRow) -> None:
-    from mediaforce.library.staged_integrity import reconcile_staged_timestamp, stage_stat_matches
+def _assert_staged_copy_identity(connection: DBClient, row: DBRow, *, checking: bool = False) -> bool:
+    from mediaforce.library.staged_integrity import reconcile_staged_copy, stage_stat_matches
 
-    if staged_copy_requires_remake(_stored_validation(row)):
+    validation = _stored_validation(row)
+    if staged_copy_requires_remake(validation):
         raise UnverifiedStagedCopy(UNVERIFIED_COPY_REASON)
-    if not stage_stat_matches(row, Path(row["staging_path"]).stat()) and not reconcile_staged_timestamp(connection, row):
+    prepared = bool(validation.get("prepared_container_repair"))
+    if not checking and prepared:
+        raise PromotionWaiting("The repaired copy still needs to be checked before publishing.")
+    if prepared and reconcile_staged_copy(connection, row):
+        return True
+    if stage_stat_matches(row, Path(row["staging_path"]).stat()):
+        return False
+    if prepared or not reconcile_staged_copy(connection, row):
         raise UnverifiedStagedCopy(UNVERIFIED_COPY_REASON)
+    return True
 
 
 def _retry_transient_file_busy(operation: Callable[[], Any]) -> Any:
@@ -327,15 +336,16 @@ def validate_one_item(
         packet_end_probe: Callable[[Path, str], float | None],
         remux_container: Callable[[Path, Path], None],
 ) -> dict[str, Any]:
-    row = connection.execute(
-        select(staged_artifacts).where(staged_artifacts.c.library_item_id == item["library_item_id"])
-    ).mappings().fetchone()
+    stage_query = select(staged_artifacts).where(staged_artifacts.c.library_item_id == item["library_item_id"])
+    row = connection.execute(stage_query).mappings().fetchone()
     if row is None:
         raise FileNotFoundError(f"No staged artifact found for item {item['library_item_id']}")
 
     if row.get("promoted_at") is not None:
         return json.loads(row["validation_json"] or "{}")
-    _assert_staged_copy_identity(connection, row)
+    if _assert_staged_copy_identity(connection, row, checking=True):
+        connection.commit()
+        row = connection.execute(stage_query).mappings().one()
     staging_path = Path(row["staging_path"])
     staged_probe = probe_media(staging_path)
     staged_size_bytes = staging_path.stat().st_size
@@ -477,13 +487,24 @@ def validate_one_item(
     if repair_candidate_path is not None:
         repair_payload = validation.get("container_metadata_repair")
         if validation["passed"]:
+            if not isinstance(repair_payload, dict):
+                raise RuntimeError("The container repair is missing its validation results")
+            prepared = observe_file(repair_candidate_path, full_digest=True)
+            saved = _stored_validation(row)
+            saved["prepared_container_repair"] = {
+                **repair_payload, "sha256": prepared["sha256"], "size_bytes": prepared["size_bytes"],
+            }
+            connection.execute(
+                update(staged_artifacts)
+                .where(staged_artifacts.c.library_item_id == item["library_item_id"])
+                .values(validation_json=json.dumps(saved, separators=(",", ":")))
+            )
+            connection.commit()
             try:
-                sha256 = observe_file(repair_candidate_path, full_digest=True)["sha256"]
                 repair_candidate_path.replace(staging_path)
                 installed_repair_stat = staging_path.stat()
-                if isinstance(repair_payload, dict):
-                    repair_payload["repaired"] = True
-                    repair_payload["sha256"] = sha256
+                repair_payload["repaired"] = True
+                repair_payload["sha256"] = prepared["sha256"]
             except Exception as exc:  # noqa: BLE001 - leave validation failed if the repaired file cannot be installed.
                 if isinstance(repair_payload, dict):
                     repair_payload["error"] = str(exc)
@@ -873,7 +894,7 @@ def promote_one_item(
         try:
             if not reconcile_source_publish(connection, operation):
                 raise RuntimeError("Recorded file locations could not be reconciled")
-        except OperationalError:
+        except (OSError, OperationalError):
             raise
         except BaseException as restore_error:
             raise PromotionRestoreError(
