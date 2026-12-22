@@ -17,14 +17,13 @@ from mediaforce.core.db_tables import item_events, library_items, staged_artifac
 from mediaforce.core.media_storage import probe_media_path
 from mediaforce.core.type_defs import object_dict, object_list
 from mediaforce.core.utils import file_fingerprint, timestamp
-from mediaforce.encoding.encode_queue import load_active_encode_jobs_for_prefix, load_queue_state
+from mediaforce.encoding.encode_queue import automatic_production_is_paused, load_active_encode_jobs_for_prefix
 from mediaforce.encoding.delivery_lock import archive_activity, delivery_lock
 from mediaforce.encoding.staging import (
     PUBLISH_COPY_UNVERIFIED, UNVERIFIED_COPY_REASON, PromotionRestoreError, PromotionWaiting, UnverifiedStagedCopy,
     recover_pending_delivery,
 )
 from mediaforce.execution import promote_one_item, validate_one_item
-from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.motion_keep_state import title_is_kept
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT, library_item_is_missing
 from mediaforce.library.source_evidence import pending_source_operation
@@ -72,7 +71,7 @@ def publish_checked_files_once(
         # An unfinished app update holds new publication; one already holding its delivery lock finishes first.
         return
     with open_db(config.paths.db_path) as connection:
-        if _publishing_is_paused(connection):
+        if automatic_production_is_paused(connection):
             return
         item_ids = list(
             connection.execute(
@@ -106,15 +105,11 @@ def publish_checked_files_once(
             if update_hold_reason(config.paths.db_path.parent):
                 break
             with open_db(config.paths.db_path) as connection:
-                if _publishing_is_paused(connection):
+                if automatic_production_is_paused(connection):
                     break
                 _try_publish_file(
                     connection, config, item_id, load_calibration_state, remake_files, stop_event, remake_superseded
                 )
-
-
-def _publishing_is_paused(connection: DBClient) -> bool:
-    return bool(load_queue_state(connection)["is_paused"]) or background_work_is_paused(connection)
 
 
 def _try_publish_file(

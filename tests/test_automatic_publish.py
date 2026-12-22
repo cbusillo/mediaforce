@@ -20,23 +20,30 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 from mediaforce.encoding.archive_cleanup import clear_archive_cleanup_action
+from mediaforce.advising.routing import default_advisor_routing
 from mediaforce.library.item_facts import item_payload
 from mediaforce.encoding.completed_runtime import list_completed_folders
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
-from mediaforce.core.db_tables import encode_jobs, item_events, library_items, motion_keep_decisions, staged_artifacts
+from mediaforce.core.db_tables import (
+    encode_jobs, item_events, library_item_evidence_state, library_items, motion_keep_decisions, production_holds,
+    staged_artifacts,
+)
 from mediaforce.core.models import ProbeSummary
 from mediaforce.core.utils import file_fingerprint, timestamp
 from mediaforce.encoding.delivery_lock import delivery_lock
 from mediaforce.encoding.encode_queue import load_queue_state, save_queue_state
+from mediaforce.encoding.production_holds import HOLD_WAITING, MODE_FOLDER
 from mediaforce.encoding.staging import FINAL_SIZE_GOAL_CHECK, PromotionRestoreError, PromotionWaiting
 from mediaforce.library.background_work import set_background_work_paused
+from mediaforce.library.calculation_reuse import LibraryCalculations
 from mediaforce.library.source_evidence import observe_file, record_generated_output
 from mediaforce.library.motion_keep_state import library_item_ids_kept_original
 from mediaforce.library.staged_validation import not_remade_blockers
 from mediaforce.library.staged_integrity import staged_integrity_report
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.ops import engine_runtime
+from mediaforce.ops.engine_actions import EngineActions
 from mediaforce.web import app as web_app
 from mediaforce.encoding import automatic_publish as delivery
 from mediaforce.encoding import size_held, staging
@@ -407,6 +414,42 @@ def test_pause_holds_new_checks_and_leaves_in_flight_publish_to_finish(config: M
     pause(False)
     _run(config)
     assert _status(config, second) == "promoted"
+
+
+@pytest.mark.parametrize("control", ["encode", "background"])
+def test_pause_holds_the_cadence_checks_for_waiting_files(config: MediaforceConfig, control: str) -> None:
+    prefix = "tv/Show/Season 1"
+    item_id, _, _ = _stage(config, f"{prefix}/one.mkv")
+    actions = EngineActions(lambda: config, lambda _path: config, library_calculations=LibraryCalculations(),
+                            read_kind_facts=dict, advisor_routing=default_advisor_routing())
+
+    def pause(control_connection: DBClient, is_paused: bool) -> None:
+        if control == "background":
+            set_background_work_paused(control_connection, is_paused=is_paused)
+        else:
+            save_queue_state(control_connection, {
+                **load_queue_state(control_connection), "is_paused": is_paused, "updated_at": timestamp(),
+            })
+        control_connection.commit()
+
+    with open_db(config.paths.db_path) as connection:
+        now = timestamp()
+        connection.execute(production_holds.insert().values(
+            library_item_id=item_id, prefix=prefix, mode=MODE_FOLDER, approval_identity="approved",
+            reason_code="cadence_analysis_required", status=HOLD_WAITING, held_at=now, updated_at=now,
+        ))
+        pause(connection, True)
+        before = connection.exec_driver_sql("PRAGMA data_version").scalar_one()
+        actions._join_cleared_held_files()
+        assert connection.exec_driver_sql("PRAGMA data_version").scalar_one() == before
+        with patch("mediaforce.ops.engine_actions.open_db") as writable:
+            actions._remake_waiting_samples()
+        writable.assert_not_called()
+        pause(connection, False)
+        actions._join_cleared_held_files()
+        assert connection.execute(select(library_item_evidence_state.c.library_item_id).where(
+            library_item_evidence_state.c.library_item_id == item_id
+        )).scalar_one() == item_id
 
 
 @pytest.mark.parametrize("root", ["tv/Show/Season 1", "movies/Title", "other/Folder"])

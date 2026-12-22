@@ -18,6 +18,7 @@ from mediaforce.core.db import DBRow
 from mediaforce.core.db_tables import encode_jobs
 from mediaforce.core.db_tables import encode_queue_state, library_items
 from mediaforce.core.type_defs import int_value, object_dict, object_list
+from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, scope_prefix_overlap_filter, scope_rel_path_filter
 from mediaforce.library.motion_keep_state import kept_original_clause
 
@@ -159,6 +160,10 @@ def load_queue_state(connection: DBClient, *, queue_name: str = DEFAULT_QUEUE_NA
         "updated_at": row["updated_at"],
         "scheduler": dict(DEFAULT_SCHEDULER_POLICY),
     }
+
+
+def automatic_production_is_paused(connection: DBClient) -> bool:
+    return bool(load_queue_state(connection)["is_paused"]) or background_work_is_paused(connection)
 
 
 def save_queue_state(connection: DBClient, payload: dict[str, Any]) -> None:

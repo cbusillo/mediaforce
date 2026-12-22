@@ -23,6 +23,7 @@ from mediaforce.core.media_storage import probe_detail_file
 from mediaforce.core.type_defs import float_value, int_value, object_dict
 from mediaforce.encoding.automatic_publish import publish_checked_files_once
 from mediaforce.encoding.encode_queue import (
+    automatic_production_is_paused,
     clear_terminal_encode_jobs_for_prefix,
     load_active_encode_job_for_prefix,
     save_encode_job,
@@ -137,6 +138,11 @@ from mediaforce.tuning.tuning_memory import (
 )
 
 LOGGER = logging.getLogger("mediaforce.web.app")
+
+
+def _automatic_sweeps_are_paused(config: MediaforceConfig) -> bool:
+    with open_readonly_db(config.paths.db_path) as connection:
+        return automatic_production_is_paused(connection)
 
 
 class EngineActions:
@@ -588,8 +594,11 @@ class EngineActions:
 
 
     def _join_cleared_held_files(self) -> None:
+        config = self.config
+        if _automatic_sweeps_are_paused(config):
+            return
         for result in join_cleared_held_files(
-                lambda: open_db(self.config.paths.db_path),
+                lambda: open_db(config.paths.db_path),
                 current_approval=self.held_files_current_approval,
                 queue_held_files=self._queue_held_files,
                 now_iso=engine_runtime.now_iso,
@@ -597,7 +606,7 @@ class EngineActions:
             if result.get("ok"):
                 LOGGER.info("Held files joining production: %s", result.get("message") or result.get("code"))
 
-        retry_changed_size_searches(self._load_config(self.config.paths.config_path), self._queue_changed_size_search, engine_runtime.read_calibration_state, engine_runtime.cached_computers)
+        retry_changed_size_searches(self._load_config(config.paths.config_path), self._queue_changed_size_search, engine_runtime.read_calibration_state, engine_runtime.cached_computers)
 
 
     def _queue_changed_size_search(self, path: str, job_id: str) -> None:
@@ -664,6 +673,8 @@ class EngineActions:
 
 
     def _remake_waiting_samples(self) -> None:
+        if _automatic_sweeps_are_paused(self.config):
+            return
         with open_db(self.config.paths.db_path) as connection, self._library_calculations.request(connection), kind_snapshot(connection, self.config, engine_runtime.read_calibration_state):
             cards = [{"prefix": card.prefix, "page_state": card.page_state}
                      for card in engine_runtime.list_library_detail_cards(self.config, connection, window_summary=True)]
