@@ -223,6 +223,7 @@ def space_saved_facts(connection: DBClient, library_types: Mapping[str, str], ob
     finished = _finished_seasons(items, promotions, _seasons(items), kept)
     return {
         "observed_at": observed_at.isoformat(timespec="seconds"),
+        "valid_until": (observed_at.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat(),
         "space_saved": _space_saved(items, promotions, finished, observed_at, kept, include_history=True),
         "original_backups": _original_backups(connection, promotions),
     }

@@ -19,7 +19,7 @@ def register_settings_routes(
     clear_archive_cleanup_action: Callable[[str | None], dict[str, Any]],
 ) -> None:
 
-    @app.get("/api/archive-cleanup")
+    @app.get("/api/archive-cleanup/preview")
     def api_archive_cleanup(transcode_root: str | None = None) -> JSONResponse:
         return JSONResponse(archive_cleanup_payload((transcode_root or "").strip() or None))
 

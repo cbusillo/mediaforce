@@ -764,7 +764,7 @@ def test_the_kind_routes_report_refusals_as_conflicts() -> None:
     app = FastAPI()
     calls: list[tuple[str, ...]] = []
     register_app_window_routes(
-        app, main_window_payload=dict,
+        app,
         sample_payload=lambda _prefix: None, approve_sample_action=lambda *_args: {}, make_sample_action=lambda *_args: {},
         compress_season_action=lambda _prefix: {},
         approve_kind_action=lambda kind, prefix: calls.append((kind, prefix)) or {"ok": kind == LIVE_ACTION, "code": "x"},

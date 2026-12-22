@@ -2,11 +2,10 @@
 
 `GET /api/app/summary` and the topics under `GET /api/app/facts/{topic}`
 supply shared facts and stable codes. The app turns codes into words.
-`GET /api/app/main-window` serves savings totals, history and backup totals to Space Saved.
 Folder names (`show`, `season_folder`) are data, not wording.
 The older endpoints the removed web pages read are still served; some are still used by the app, the CLI or the deploy.
 
-The read is pure: database rows, the computers' cached check results, the
+The summary read uses database rows, the computers' cached check results, the
 controller storage record and the saved sample state the library cards already
 read from the local review cache. It reads no shared media storage, so it
 still answers when that storage is gone, and it starts no work.
@@ -319,9 +318,9 @@ finishing.
 
 Space saved shows the library as one storage bar, the one Delete Original
 Backups… for the whole Cleanup folder, and an episode playing beside its
-original backup. `GET /api/archive-cleanup` gives the Cleanup folder's count
-and size, and `deletion`: what the latest deletion since the server started is
-doing, or null when there has been none. It has `state` (`running`,
+original backup. The `cleanup` topic gives the Cleanup folder's count and size
+and the shows that still have backups. The `backup-deletion` topic gives
+`deletion`, the latest deletion since the server started, or null. It has `state` (`running`,
 `finished` or `failed`), `total_count` and `total_bytes` (null until the
 folder has been read), `deleted_count`, `freed_bytes`, `kept_count` (originals
 kept because unpublished files still need them), and `skipped_files`. Each
@@ -330,11 +329,12 @@ it could not be deleted. Cleanup continues with the other confirmed files.
 If the operation itself stops, `failed_file` and `failure_reason` describe
 the failure.
 
-Delete asks first, then `POST /api/archive-cleanup/clear` runs the deletion
-off the server's request loop and answers when it ends. Meanwhile the page
-reads `/api/archive-cleanup` every second, says "Deleting 34 original
-backups… 12 of 34, 51 GB back so far" with a progress bar, and keeps Delete
-unpressable; another window or a restarted app sees the same running state.
+Delete reads `GET /api/archive-cleanup/preview` live before showing the
+confirmation. After confirmation, `POST /api/archive-cleanup/clear` checks the
+folder and its protections again, runs the deletion off the server's request
+loop and answers when it ends. Progress from the shared change stream updates
+the bar and keeps Delete unavailable while the operation runs. Another window
+or a restarted app sees the same running state.
 When it ends, the page shows how many backups were deleted, the space freed
 and each skipped file with its reason. Delete is available again if backups
 remain. The bar, the shows to compare and the main window's facts refresh.
