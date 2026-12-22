@@ -1420,9 +1420,11 @@ def create_app(
         staged_artifacts.c.bytes_saved, staged_artifacts.c.source_size_bytes,
     ).order_by(staged_artifacts.c.library_item_id)
 
+    def _backup_source_inputs(connection: DBClient) -> object:
+        return library_calculations.saved_inputs(connection, [backup_source_fields], observe_committed=True)
+
     def _savings_inputs(connection: DBClient) -> object:
-        backup_sources = library_calculations.saved_inputs(connection, [backup_source_fields], observe_committed=True)
-        return file_inputs(config.paths.config_path), file_inputs(config.paths.runtime_settings_path), backup_sources
+        return file_inputs(config.paths.config_path), file_inputs(config.paths.runtime_settings_path), _backup_source_inputs(connection)
 
     def _cleanup_inputs(connection: DBClient) -> object:
         deletion = backup_deletion.facts()
@@ -1464,7 +1466,7 @@ def create_app(
     app_summary.add_topic("cleanup", _cleanup_facts, _cleanup_inputs, include=())
     app_summary.add_topic("backup-deletion", lambda: {"deletion": backup_deletion.facts()}, lambda _: backup_deletion.facts(), include=())
     from mediaforce.hosts.work_window import controller_work_schedule
-    from mediaforce.library.media_scopes import scope_ancestor_prefixes, scope_descendant_filter
+    from mediaforce.library.media_scopes import scope_ancestor_prefixes, scope_descendant_filter, scope_rel_path_filter
     from mediaforce.library.picture_damage import picture_check_inputs
 
     def _detail_inputs(connection: DBClient) -> object:
@@ -1472,7 +1474,8 @@ def create_app(
         now = datetime.now(UTC)
         window = controller_work_schedule(snapshot, now=now)
         return (
-            library_calculations.committed_inputs(connection, exclude=library_exclusions),
+            library_calculations.committed_inputs(connection, exclude=library_exclusions | {"staged_artifacts"}),
+            _backup_source_inputs(connection),
             _library_file_inputs(snapshot),
             file_inputs(engine_runtime.scan_job_file(snapshot, None)), _summary_storage_inputs(),
             window.is_open, window.next_opens_at, _library_deadline(connection, now, []),
@@ -1497,6 +1500,18 @@ def create_app(
             ("starting", "running") if is_sample else ("running",),
         )).order_by(jobs.c.job_id)
 
+        validation = staged_artifacts.c.validation_json
+        validation_inputs = case(
+            (func.json_valid(validation), func.json_remove(validation, "$.automatic_publish.retry_after")),
+            else_=validation,
+        )
+        staged = (
+            select(*(column for column in staged_artifacts.c if column.name not in {"updated_at", "validation_json"}),
+                   validation_inputs)
+            .join(library_items, library_items.c.id == staged_artifacts.c.library_item_id)
+            .where(scope_rel_path_filter(library_items.c.rel_path, prefix))
+            .order_by(staged_artifacts.c.library_item_id)
+        )
         progress_checked = float("-inf")
         progress_rows: tuple[object, ...] = ()
 
@@ -1508,6 +1523,7 @@ def create_app(
                 progress_checked = now
             return (
                 progress_rows,
+                library_calculations.saved_inputs(connection, [staged], observe_committed=True),
                 file_inputs(engine_runtime.scan_job_file(config, prefix)) if is_sample else None,
                 (prefix in actions.sample_preparations, tuple(wait for wait in actions.sample_start_waits.values() if wait.prefix == prefix)) if is_sample else None,
             )
