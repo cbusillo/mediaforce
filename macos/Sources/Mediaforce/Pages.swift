@@ -42,6 +42,7 @@ final class TopicFacts<Facts: Decodable & Sendable> {
     private var applied: SummaryRevision?
     private var task: Task<Void, Never>?
     private var readers = 0
+    var isFollowed: Bool { readers > 0 }
     var isCurrent: Bool { applied == wanted && facts != nil && !failed }
 
     init(_ name: String) { self.name = name }
@@ -75,6 +76,7 @@ final class TopicFacts<Facts: Decodable & Sendable> {
     func disconnect() {
         cancelRead()
         failed = facts != nil || readers > 0
+        wanted = nil
     }
 
     @discardableResult
@@ -88,6 +90,7 @@ final class TopicFacts<Facts: Decodable & Sendable> {
             defer { if !Task.isCancelled { self.task = nil } }
             var reconcile = reconcile
             while !Task.isCancelled {
+                let requested = wanted
                 do {
                     let reply = try await client.readFacts(Facts.self, topic: name, reconcile: reconcile)
                     guard !Task.isCancelled else { return }
@@ -114,6 +117,10 @@ final class TopicFacts<Facts: Decodable & Sendable> {
                     } else {
                         self.failed = true
                         failed?(error)
+                    }
+                    if error is FactsMissing {
+                        if requested != wanted { continue }
+                        return
                     }
                     guard retry else { return }
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }

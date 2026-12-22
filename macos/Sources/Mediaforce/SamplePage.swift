@@ -5,13 +5,13 @@ struct SamplePage: View {
     let model: MainWindowModel
     let openItem: (String) -> Void
     var namePage: (String) -> Void = { _ in }
-    @State private var facts: SampleFacts?
+    private var facts: SampleFacts? { model.samples[prefix]?.facts }
 
     var body: some View {
         let names = self.names
         let title = Words.sampleTitle(names.season)
         PageFrame(title: title, subtitle: names.show) {
-            SampleWork(prefix: prefix, model: model, facts: $facts, openItem: openItem)
+            SampleWork(prefix: prefix, model: model, openItem: openItem)
         }
         .onChange(of: title, initial: true) { _, title in namePage(title) }
     }
@@ -30,19 +30,16 @@ struct SamplePage: View {
 /// A season's sample and what can be done with it: the headline, the comparison, its facts and the actions. The
 /// sample page shows it under the season's name; a kind's page shows it with the season named in the headline.
 struct SampleWork: View {
-    static let pollInterval: Duration = .seconds(5)
-
     let prefix: String
     let model: MainWindowModel
-    @Binding var facts: SampleFacts?
+    private var store: TopicFacts<SampleFacts>? { model.samples[prefix] }
+    private var facts: SampleFacts? { store?.facts }
     var namesSeason = false
     var allowsSeasonChanges = true
     let openItem: (String) -> Void
     // After an action, what else the page around it reads again.
     var acted: () async -> Void = {}
-    @State private var unreadable = false
     @State private var working = false
-    @State private var refreshes = 0
     @State private var approval: SampleApproval?
     @State private var confirming: SampleActionResult?
     @State private var choices = SampleChoices()
@@ -62,10 +59,10 @@ struct SampleWork: View {
                 DecisionLine {
                     // On a kind's page the headline names the season, so it opens the season's page.
                     if namesSeason {
-                        Button(Words.sampleHeadline(facts, namesSeason: true, now: .now)) { openItem(prefix) }
+                        Button(Words.sampleHeadline(facts, namesSeason: true, now: store?.lastHeard ?? .now)) { openItem(prefix) }
                             .buttonStyle(QuietLinkStyle(primary: true))
                     } else {
-                        Text(Words.sampleHeadline(facts, namesSeason: false, now: .now))
+                        Text(Words.sampleHeadline(facts, namesSeason: false, now: store?.lastHeard ?? .now))
                     }
                 } buttons: {
                     if model.preparingSamples.contains(prefix) {
@@ -126,7 +123,7 @@ struct SampleWork: View {
                     .disabled(working)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if unreadable {
+            } else if store?.failed == true {
                 Text(Words.staleNotice(.failing, lastHeard: nil))
                     .foregroundStyle(.secondary)
             } else {
@@ -134,7 +131,8 @@ struct SampleWork: View {
             }
         }
         .task { await model.follow(model.library) }
-        .task(id: refreshes) { await watch() }
+        .task(id: prefix) { await model.follow(model.sample(prefix), reconcile: true) }
+        .onChange(of: store?.lastHeard) { dropApprovalIfChanged() }
         .onDisappear { players.pause() }
         .confirmationDialog(
             confirming?.code.flatMap(Words.sampleConfirmation)?.title ?? "",
@@ -149,20 +147,6 @@ struct SampleWork: View {
         } message: { result in
             Text(result.message ?? result.code.flatMap(Words.sampleConfirmation)?.message ?? "")
         }
-    }
-
-    private func watch() async {
-        repeat {
-            do {
-                facts = try await model.client.sample(prefix)
-                unreadable = false
-                dropApprovalIfChanged()
-            } catch {
-                unreadable = facts == nil
-            }
-            guard facts?.isInProgress == true else { return }
-            try? await Task.sleep(for: Self.pollInterval)
-        } while !Task.isCancelled
     }
 
     private func startApproval(scope: String) {
@@ -228,7 +212,6 @@ struct SampleWork: View {
                 model.notice = .unanswered
             }
             working = false
-            refreshes += 1
             await model.refreshAfterAction()
             await acted()
         }

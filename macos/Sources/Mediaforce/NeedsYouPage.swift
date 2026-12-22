@@ -7,15 +7,15 @@ struct NeedsYouPage: View {
     let posters: PosterStore
     let model: MainWindowModel
     let open: (Place) -> Void
-    @State private var itemDetails: [String: ItemFacts] = [:]
-    @State private var samples: [String: SampleFacts] = [:]
     @State private var working: Set<String> = []
-    @State private var reads = 0
     @State private var originalPreview: OriginalPreview?
     @State private var releasing: HeldFile?
 
     var body: some View {
-        let items = NeedsYouItem.items(facts, kinds: model.kinds, files: itemDetails, samples: samples)
+        let prefixes = Set(facts.work.seasonsNeedingYou.map(\.prefix) + facts.work.filesNeedingYou.map(\.showPrefix))
+        let samples = Set(NeedsYouItem.sampleReads(facts))
+        let items = NeedsYouItem.items(facts, kinds: model.kinds, files: model.items.compactMapValues(\.facts),
+                                       samples: model.samples.compactMapValues(\.facts))
         PageFrame(title: Words.needsYou, subtitle: Words.needsYouCount(items.count)) {
             if items.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -53,42 +53,14 @@ struct NeedsYouPage: View {
             Text(Words.releaseHoldWarning(held.file))
         }
         .task { await model.follow(model.kindFacts) }
-        .task(id: readKey) { await readDetails() }
-    }
-
-    // Read again when what waits changes or another file finishes somewhere.
-    private var readKey: [String] {
-        facts.work.seasonsNeedingYou.map { "\($0.prefix):\($0.state ?? ""):\($0.action ?? "")" }
-            + facts.work.filesNeedingYou.map(\.prefix) + NeedsYouItem.sampleReads(facts) + ["\(facts.lastChange?.id ?? 0)", "\(reads)"]
-    }
-
-    private func readDetails() async {
-        var files: [String: ItemFacts] = [:]
-        let prefixes = facts.work.seasonsNeedingYou.map(\.prefix) + facts.work.filesNeedingYou.map(\.showPrefix)
-        for prefix in Set(prefixes).sorted() {
-            guard !Task.isCancelled else { return }
-            files[prefix] = try? await model.client.item(prefix)
-            guard !Task.isCancelled else { return }
-            itemDetails[prefix] = files[prefix]
+        .task(id: prefixes) {
+            await withTaskGroup(of: Void.self) { group in
+                for prefix in prefixes { group.addTask { await model.follow(model.item(prefix), reconcile: true) } }
+            }
         }
-        var read: [String: SampleFacts] = [:]
-        for prefix in NeedsYouItem.sampleReads(facts) {
-            read[prefix] = try? await model.client.sample(prefix)
-        }
-        guard !Task.isCancelled else { return }
-        itemDetails = files
-        samples = read
-        while !Task.isCancelled {
-            let checking = files.filter { $0.value.files.contains(where: \.checkingPicture) }
-            guard !checking.isEmpty else { return }
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            for prefix in checking.keys {
-                let latest = try? await model.client.item(prefix)
-                guard !Task.isCancelled else { return }
-                if let latest {
-                    files[prefix] = latest
-                    itemDetails[prefix] = latest
-                }
+        .task(id: samples) {
+            await withTaskGroup(of: Void.self) { group in
+                for prefix in samples { group.addTask { await model.follow(model.sample(prefix), reconcile: true) } }
             }
         }
     }
@@ -125,7 +97,7 @@ struct NeedsYouPage: View {
         act(item) {
             let result = try await $0.answer(action, in: prefix, for: file)
             guard result.ok else { return ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message)) }
-            itemDetails[prefix] = model.afterFileAnswer(action, file, in: itemDetails[prefix])
+            model.afterFileAnswer(action, file, in: prefix)
             return nil
         }
     }
@@ -139,7 +111,6 @@ struct NeedsYouPage: View {
                 model.notice = .unanswered
             }
             await model.refreshAfterAction()
-            reads += 1
             working.remove(item)
         }
     }

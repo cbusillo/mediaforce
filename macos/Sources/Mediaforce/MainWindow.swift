@@ -26,6 +26,23 @@ final class MainWindowModel {
     let titles = Dictionary(uniqueKeysWithValues: MediaKind.libraries.map {
         ($0, TopicFacts<CatalogFacts>("library-\($0.rawValue)"))
     })
+    private(set) var items: [String: TopicFacts<ItemFacts>] = [:]
+    private(set) var samples: [String: TopicFacts<SampleFacts>] = [:]
+
+    func item(_ prefix: String) -> TopicFacts<ItemFacts> {
+        if let store = items[prefix] { return store }
+        let store = TopicFacts<ItemFacts>("item/\(prefix)")
+        items[prefix] = store
+        return store
+    }
+
+    func sample(_ prefix: String) -> TopicFacts<SampleFacts> {
+        if let store = samples[prefix] { return store }
+        let store = TopicFacts<SampleFacts>("sample/\(prefix)")
+        samples[prefix] = store
+        return store
+    }
+
     // The player the full-screen window shows, while it is open.
     var theater: Theater?
     private(set) var connection: ServerState = .checking
@@ -74,8 +91,9 @@ final class MainWindowModel {
         return nil
     }
 
-    func afterFileAnswer(_ action: ItemAction, _ file: ItemFacts.File, in details: ItemFacts?) -> ItemFacts? {
-        guard action == .keepOriginal || action == .allowLarger, var details else { return details }
+    func afterFileAnswer(_ action: ItemAction, _ file: ItemFacts.File, in prefix: String) {
+        let store = item(prefix)
+        guard action == .keepOriginal || action == .allowLarger, var details = store.facts else { return }
         let allowLarger = action == .allowLarger
         let beforeAnswer = details
         if var summary {
@@ -87,7 +105,7 @@ final class MainWindowModel {
         } else {
             _ = details.settleSizeQuestion(file, allowLarger: allowLarger)
         }
-        return details
+        store.update(details)
     }
 
     private func heardFromServer() {
@@ -126,7 +144,10 @@ final class MainWindowModel {
         let safety = Task {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: Self.summarySafetyInterval) } catch { return }
-                reconcileLiveSummary()
+                reconcileLiveSummary(includeDetails: false)
+                for topic in items.values.filter(\.isFollowed).map(\.name) + samples.values.filter(\.isFollowed).map(\.name) {
+                    await client.renewDetail(topic)
+                }
             }
         }
         defer {
@@ -155,7 +176,13 @@ final class MainWindowModel {
 
     func receiveChanges(_ change: AppChange) {
         let reconnect = change.revisions != nil
-        for (topic, revision) in change.revisions ?? [change.topic: change.revision] {
+        var revisions = change.revisions ?? [change.topic: change.revision]
+        if reconnect {
+            for topic in items.values.map(\.name) + samples.values.map(\.name) where revisions[topic] == nil {
+                revisions[topic] = 0
+            }
+        }
+        for (topic, revision) in revisions {
             let version = SummaryRevision(instance: change.instance, revision: revision)
             switch topic {
             case "summary": receiveSummaryRevision(version, reconnect: reconnect)
@@ -168,6 +195,10 @@ final class MainWindowModel {
             case backupDeletion.name: backupDeletion.receive(version, reconnect: reconnect, active: false, client: client)
             case library.name: library.receive(version, reconnect: reconnect, active: false, client: client)
             case kindFacts.name: kindFacts.receive(version, reconnect: reconnect, active: false, client: client)
+            case _ where topic.hasPrefix("item/"):
+                items[String(topic.dropFirst(5))]?.receive(version, reconnect: reconnect, active: false, client: client)
+            case _ where topic.hasPrefix("sample/"):
+                samples[String(topic.dropFirst(7))]?.receive(version, reconnect: reconnect, active: false, client: client)
             default: titles.values.first { $0.name == topic }?.receive(version, reconnect: reconnect, active: false, client: client)
             }
         }
@@ -184,13 +215,15 @@ final class MainWindowModel {
         library.disconnect()
         kindFacts.disconnect()
         titles.values.forEach { $0.disconnect() }
+        items.values.forEach { $0.disconnect() }
+        samples.values.forEach { $0.disconnect() }
     }
 
     func receiveSummaryRevision(_ version: SummaryRevision, reconnect: Bool) {
         summaryFacts.receive(version, reconnect: reconnect, active: true, client: client, failed: readFailed, applied: heardSummary)
     }
 
-    func reconcileLiveSummary() {
+    func reconcileLiveSummary(includeDetails: Bool = true) {
         guard watchingSummary else { return }
         summaryFacts.refresh(client, reconcile: true, retry: true, failed: readFailed, applied: heardSummary)
         computers.reconcile(client)
@@ -206,6 +239,10 @@ final class MainWindowModel {
         library.reconcile(client)
         kindFacts.reconcile(client)
         titles.values.forEach { $0.reconcile(client) }
+        if includeDetails {
+            items.values.forEach { $0.reconcile(client) }
+            samples.values.forEach { $0.reconcile(client) }
+        }
     }
 
     func refreshSummary() async {

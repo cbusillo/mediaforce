@@ -196,7 +196,10 @@ struct CompareEpisodes: View {
         var result = Loaded.noBackupEpisode
         do {
             for prefix in show.prefixes {
-                if let found = try await model.client.item(prefix).files.first(where: \.originalBackup) {
+                let store = model.item(prefix)
+                await store.refresh(model.client, reconcile: true, retry: false).value
+                if store.failed { throw URLError(.badServerResponse) }
+                if let found = store.facts?.files.first(where: \.originalBackup) {
                     result = .episode(show: show.prefix, season: prefix, file: found)
                     break
                 }

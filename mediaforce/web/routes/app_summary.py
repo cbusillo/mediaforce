@@ -3,26 +3,37 @@ import json
 import logging
 from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import ExitStack
-from contextvars import Context
+from contextvars import Context, ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from time import monotonic
+from time import monotonic, monotonic_ns
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from mediaforce.core.db import DBClient, open_readonly_db
+from mediaforce.core.media_storage import probe_media_path
 from mediaforce.core.utils import file_stat_signature
 from mediaforce.library.calculation_reuse import LibraryCalculations
 
 FACT_WAIT_SECONDS = 20
 OBSERVATION_INTERVAL = 1.0
 HEARTBEAT_INTERVAL = 10.0
+DETAIL_RETENTION = 1800.0
+FactPayload = dict[str, Any] | None
+
+_watched_files: ContextVar[dict[Path, object] | None] = ContextVar("detail_files", default=None)
+
+
+def watch_detail_file(path: Path) -> None:
+    files = _watched_files.get()
+    if files is not None and path not in files:
+        files[path] = _detail_path_inputs(path)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -31,6 +42,13 @@ def file_inputs(path: Path) -> object:
         return file_stat_signature(path.stat())
     except FileNotFoundError:
         return None
+
+
+def _detail_path_inputs(path: Path) -> object:
+    probe = probe_media_path(path)
+    if probe.info is not None:
+        return file_stat_signature(probe.info)
+    return probe.problem
 
 
 def directory_inputs(path: Path, *suffixes: str, exclude: tuple[str, ...] = ()) -> object:
@@ -44,13 +62,15 @@ def directory_inputs(path: Path, *suffixes: str, exclude: tuple[str, ...] = ()) 
 
 
 class FactRead:
-    def __init__(self, payload: Callable[[], dict[str, Any]],
-                 serialize: Callable[[int, dict[str, Any]], JSONResponse]) -> None:
+    def __init__(self, payload: Callable[[], FactPayload],
+                 serialize: Callable[[int, FactPayload], JSONResponse], *, detail: bool = False) -> None:
         self._payload = payload
         self._serialize = serialize
-        self._generation = 0
+        self._generation = monotonic_ns() if detail else 0
+        self._detail = detail
         self._started_generation = 0
         self._pending: asyncio.Task[JSONResponse] | None = None
+        self.files: dict[Path, object] = {}
 
     @property
     def revision(self) -> int:
@@ -64,7 +84,15 @@ class FactRead:
             await asyncio.wait((self._pending,))
 
     def _read(self, revision: int) -> JSONResponse:
-        return self._serialize(revision, self._payload())
+        if not self._detail:
+            return self._serialize(revision, self._payload())
+        files: dict[Path, object] = {}
+        token = _watched_files.set(files)
+        try:
+            return self._serialize(revision, self._payload())
+        finally:
+            _watched_files.reset(token)
+            self.files = files
 
     @staticmethod
     def _log_failure(task: asyncio.Task[JSONResponse]) -> None:
@@ -99,11 +127,12 @@ class FactRead:
 @dataclass
 class FactTopic:
     read: FactRead
-    inputs: Callable[[DBClient], object]
+    inputs: tuple[Callable[[DBClient], object], ...]
     previous: object = None
     valid_until: datetime | None = None
     reconciled_at: float = float("-inf")
     unavailable: bool = False
+    retained_until: float | None = None
 
     def invalidate(self) -> None:
         self.valid_until = None
@@ -152,9 +181,18 @@ class AppSummaryRead:
             )
 
         for name, payload in builders.items():
-            self._topics[name] = FactTopic(FactRead(payload, self._serialize), inputs)
+            self._topics[name] = FactTopic(FactRead(payload, self._serialize), (inputs,))
 
-    def _serialize(self, revision: int, facts: dict[str, Any]) -> JSONResponse:
+    def retain_detail(
+        self, name: str, payload: Callable[[], FactPayload], *inputs: Callable[[DBClient], object],
+    ) -> None:
+        if name not in self._topics:
+            self._topics[name] = FactTopic(FactRead(payload, self._serialize, detail=True), inputs)
+        self._topics[name].retained_until = monotonic() + DETAIL_RETENTION
+
+    def _serialize(self, revision: int, facts: FactPayload) -> JSONResponse:
+        if facts is None:
+            return JSONResponse({}, status_code=404)
         headers = {
             "Cache-Control": "no-store",
             "X-Mediaforce-Revision": str(revision),
@@ -174,13 +212,23 @@ class AppSummaryRead:
         clock_reversed = self._last_clock is not None and clock < self._last_clock
         if clock_reversed:
             self.invalidate()
+        if only is None:
+            for name, topic in list(self._topics.items()):
+                if topic.retained_until is not None and now >= topic.retained_until:
+                    del self._topics[name]
         topics = self._topics.items() if only is None else [(only, self._topics[only])]
         observations: dict[Callable[[DBClient], object], object] = {}
         for name, topic in topics:
             try:
-                if topic.inputs not in observations:
-                    observations[topic.inputs] = topic.inputs(connection)
-                inputs = observations[topic.inputs]
+                for source in topic.inputs:
+                    if source not in observations:
+                        observations[source] = source(connection)
+                inputs = tuple(observations[source] for source in topic.inputs)
+                files = topic.read.files
+                changed_files = {path: _detail_path_inputs(path) for path in files}
+                files_changed = changed_files != files
+                if files_changed and topic.read.files is files:
+                    topic.read.files = changed_files
             except (OSError, SQLAlchemyError):
                 if not topic.unavailable:
                     LOGGER.exception("Unable to observe app facts for %s", name)
@@ -189,7 +237,7 @@ class AppSummaryRead:
                 continue
             refresh_due = reconcile and now - topic.reconciled_at >= OBSERVATION_INTERVAL
             time_changed = topic.valid_until is not None and clock >= topic.valid_until
-            if inputs != topic.previous or time_changed or topic.unavailable or refresh_due:
+            if inputs != topic.previous or files_changed or time_changed or topic.unavailable or refresh_due:
                 topic.previous = inputs
                 topic.invalidate()
                 if refresh_due:
@@ -202,9 +250,10 @@ class AppSummaryRead:
             self._checked_at = now
         return self._topics[only or "summary"].read.revision
 
-    def invalidate(self) -> None:
+    def invalidate(self, *, include_details: bool = True) -> None:
         for topic in self._topics.values():
-            topic.invalidate()
+            if include_details or topic.retained_until is None:
+                topic.invalidate()
 
     async def response(self, *, reconcile: bool = False, name: str = "summary") -> JSONResponse:
         topic = self._topics.get(name)
@@ -268,7 +317,9 @@ class AppSummaryRead:
             self._observer_context.run(self._connections.close)
 
 
-def register_app_summary_routes(app: FastAPI, summary: AppSummaryRead) -> None:
+def register_app_summary_routes(
+    app: FastAPI, summary: AppSummaryRead, *, retain_detail: Callable[[str, str], bool] = lambda *_: False,
+) -> None:
     @app.get("/api/app/summary")
     async def read_summary(reconcile: bool = False) -> JSONResponse:
         return await summary.response(reconcile=reconcile)
@@ -278,6 +329,15 @@ def register_app_summary_routes(app: FastAPI, summary: AppSummaryRead) -> None:
         if topic == "summary":
             return JSONResponse({"detail": "Unknown facts."}, status_code=404)
         return await summary.response(name=topic, reconcile=reconcile)
+
+    @app.api_route("/api/app/facts/{kind}/{prefix:path}", methods=["GET", "HEAD"])
+    async def read_detail(kind: str, prefix: str, request: Request, reconcile: bool = False) -> Response:
+        prefix = prefix.strip("/")
+        if not retain_detail(kind, prefix):
+            return JSONResponse({"detail": "Unknown facts."}, status_code=404)
+        if request.method == "HEAD":
+            return Response(status_code=204)
+        return await summary.response(name=f"{kind}/{prefix}", reconcile=reconcile)
 
     @app.get("/api/app/changes")
     async def stream_app_changes() -> StreamingResponse:

@@ -2,7 +2,8 @@ import asyncio
 import json
 import subprocess
 import sys
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import AsyncGenerator, Callable
 from concurrent.futures import Future
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from starlette.requests import Request
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, open_readonly_db
@@ -368,6 +370,142 @@ def test_an_unreadable_forecast_keeps_the_other_topics_live(database: Path, wher
             unreadable = False
             assert (await observer.response(name="forecast")).status_code == 200
         finally:
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+async def _detail_revision(changes: AsyncGenerator[str, None], topic: str) -> int:
+    async with asyncio.timeout(3):
+        async for line in changes:
+            if line.startswith("data: "):
+                event = json.loads(line.removeprefix("data: "))
+                if event["topic"] == topic:
+                    return int(event["revision"])
+    raise AssertionError(f"No change for {topic}")
+
+
+def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
+    window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from threading import Event
+
+    from mediaforce.web import app as web_app
+    from mediaforce.web.runtime.app_samples import SamplePreparations
+
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    preparations = SamplePreparations()
+    monkeypatch.setattr(web_app, "SamplePreparations", lambda: preparations)
+    prefix = "tv/Show/Season 1"
+    topic = f"sample/{prefix}"
+    with open_db(window_config.paths.db_path) as writer:
+        _item(writer, f"{prefix}/Show.S01E01.mkv")
+    clips = window_config.paths.review_dir / "saved" / "clips"
+    clips.mkdir(parents=True)
+    original, sample = clips / "original.mp4", clips / "sample.mp4"
+    for clip in (original, sample):
+        clip.touch()
+    web_app._save_calibration_state(window_config, prefix, {
+        "mode": "sample",
+        "review_pairs": [{
+            "source_clip": {"path": "/review-media/saved/clips/original.mp4"},
+            "preview_clip": {"path": "/review-media/saved/clips/sample.mp4"},
+        }],
+    })
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+    started, finish = Event(), Event()
+
+    def prepare() -> dict[str, Any]:
+        started.set()
+        assert finish.wait(10)
+        return {"ok": True}
+
+    async def check() -> None:
+        changes = observer.changes()
+        pending = None
+        try:
+            initial = await read("sample", prefix, request)
+            assert (json.loads(initial.body)["facts"]["moments"])
+            await anext(changes)
+            assert await read("sample", prefix, request) is initial
+            head = await read("sample", prefix, Request({"type": "http", "method": "HEAD"}))
+            assert head.status_code == 204
+            assert await read("sample", prefix, request) is initial
+            pending = asyncio.create_task(asyncio.to_thread(preparations.run, prefix, prepare))
+            assert await asyncio.to_thread(started.wait, 5)
+            revision = await _detail_revision(changes, topic)
+            preparing = json.loads((await read("sample", prefix, request)).body)
+            assert preparing["revision"] == revision
+            assert preparing["facts"]["state"] == "preparing_sample"
+            finish.set()
+            await pending
+            await _detail_revision(changes, topic)
+            assert json.loads((await read("sample", prefix, request)).body)["facts"]["state"] != "preparing_sample"
+            sample.unlink()
+            await _detail_revision(changes, topic)
+            assert not json.loads((await read("sample", prefix, request)).body)["facts"]["moments"]
+            sample.touch()
+            await _detail_revision(changes, topic)
+            assert json.loads((await read("sample", prefix, request)).body)["facts"]["moments"]
+        finally:
+            finish.set()
+            if pending is not None:
+                await pending
+            await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())
+
+
+def test_completed_picture_check_is_announced_without_a_write(
+    window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mediaforce.library import picture_damage
+
+    class Check:
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        @staticmethod
+        def communicate() -> tuple[bytes, None]:
+            return b'{"state":"damaged"}', None
+
+    process = Check()
+    monkeypatch.setattr(picture_damage, "_pending", {})
+    monkeypatch.setattr(picture_damage, "_results", OrderedDict())
+    monkeypatch.setattr(picture_damage.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    prefix = "tv/Show/Season 1"
+    path = f"{prefix}/Show.S01E01.mkv"
+    with open_db(window_config.paths.db_path) as writer:
+        _item(writer, path)
+        _encode_job(writer, path, status="needs_attention", host_key="studio")
+        writer.execute(encode_jobs.update().values(progress_json=json.dumps({
+            "failure_analysis": {"kind": "no_quality_safe_candidate", "item_rel_path": path},
+        })))
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+
+    async def check() -> None:
+        changes = observer.changes()
+        try:
+            initial = json.loads((await read("item", prefix, request)).body)
+            assert initial["facts"]["files"][0]["picture_check"]["state"] == "checking"
+            await anext(changes)
+            process.returncode = 0
+            revision = await _detail_revision(changes, f"item/{prefix}")
+            updated = json.loads((await read("item", prefix, request)).body)
+            assert updated["revision"] == revision
+            assert updated["facts"]["files"][0]["picture_check"]["state"] == "damaged"
+        finally:
+            await changes.aclose()
             await observer.finish()
 
     asyncio.run(check())

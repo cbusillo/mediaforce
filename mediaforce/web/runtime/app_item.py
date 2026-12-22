@@ -50,6 +50,7 @@ def item_payload(
         sound: Callable[[str], dict[str, Any] | None],
         load_calibration_state: LoadCalibrationState | None = None,
         computers: Callable[[DBClient, MediaforceConfig], list[dict[str, Any]]] | None = None,
+        watch_file: Callable[[Path], None] = lambda _: None,
 ) -> dict[str, Any] | None:
     """Everything the item page shows for this prefix, or None when it names nothing in the library."""
     with open_readonly_db(config.paths.db_path) as connection:
@@ -156,6 +157,8 @@ def item_payload(
                           and (wait_reason or {}).get("code") == NO_QUALITY_SAFE_CANDIDATE
                           and not episode.get("additional_wait_reasons"))
         source = sources[item.item_id]
+        if check_original:
+            watch_file(Path(source.source_path))
         picture = (current_picture_check(Path(source.source_path), source.duration_seconds or 0, source.stat_fingerprint, fingerprint)
                    if check_original else None)
         files.append({
@@ -185,7 +188,7 @@ def item_payload(
             "picture_check": asdict(picture) if picture else None,
             "original_bytes": int(stage.get("source_size_bytes") or 0) if replaced else None,
             "original_backup": replaced and bool(stage.get("archived_source_path")) and item.item_id not in removed,
-            "held_copy": _held_copy_facts(config, stage),
+            "held_copy": _held_copy_facts(config, stage, watch_file),
         })
     files.sort(key=lambda row: (row["episode"] is None, row["season"] or 0, row["episode"] or 0, row["name"]))
     return {
@@ -297,12 +300,16 @@ def _inside_staging_root(config: MediaforceConfig, path: Path) -> bool:
     return any(resolved.is_relative_to(root) for root in roots)
 
 
-def _held_copy_facts(config: MediaforceConfig, stage: Mapping[Any, Any]) -> dict[str, Any] | None:
+def _held_copy_facts(
+    config: MediaforceConfig, stage: Mapping[Any, Any], watch_file: Callable[[Path], None],
+) -> dict[str, Any] | None:
     """For a held file, its unpublished copy's size and whether the player can still show it."""
     if not _waits_on_held_copy(stage):
         return None
     size = stage.get("staging_size_bytes")
     path = _scoped_held_copy(config, stage)
+    if path is not None:
+        watch_file(path)
     probe = probe_media_path(path) if path is not None else None
     problem = probe.problem if probe is not None else None
     return {"bytes": None if size is None else int_value(size), "present": probe is not None and probe.is_file,

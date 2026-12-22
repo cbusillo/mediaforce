@@ -412,6 +412,57 @@ final class MainWindowModelTests: XCTestCase {
         XCTAssertEqual(requests.withLock { $0 }, [path, path])
     }
 
+    func testDetailsFollowTheirOwnRevisionsAndShareReadsAcrossPages() async throws {
+        let prefix = "tv/Show/Season 1"
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
+        let revision = OSAllocatedUnfairLock(initialState: 1)
+        let model = model { request in
+            let path = request.url!.path
+            requests.withLock { $0.append(path) }
+            let current = revision.withLock { $0 }
+            let payload: String
+            switch path {
+            case "/api/app/facts/item/\(prefix)":
+                let state = current == 1 ? "checking" : "damaged"
+                payload = #"{"prefix":"\#(prefix)","domain":"tv","kind":"tv_season","title":"Show","files":[{"library_item_id":1,"rel_path":"Show.mkv","name":"Show","stage":"needs_you","picture_check":{"state":"\#(state)"},"bytes":100,"original_backup":false}]}"#
+            case "/api/app/facts/sample/\(prefix)":
+                payload = SampleTests.facts(state: current == 1 ? "preparing_sample" : "ready_to_compare")
+            default: return (404, Data())
+            }
+            return (200, Data(RenderFixtureServer.topic(payload, revision: current).utf8))
+        }
+
+        let item = model.item(prefix)
+        let sample = model.sample(prefix)
+        let title = Task { await model.follow(item) }
+        let comparison = Task { await model.follow(sample) }
+        let needsYou = Task {
+            async let files: Void = model.follow(model.item(prefix))
+            async let samples: Void = model.follow(model.sample(prefix))
+            _ = await (files, samples)
+        }
+        defer { title.cancel(); comparison.cancel(); needsYou.cancel() }
+
+        for _ in 0..<50 where item.facts == nil || sample.facts == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(model.items[prefix] === item)
+        XCTAssertTrue(model.samples[prefix] === sample)
+        XCTAssertEqual(item.facts?.files.first?.pictureCheck?.state, "checking")
+        XCTAssertEqual(sample.facts?.state, "preparing_sample")
+        XCTAssertEqual(requests.withLock { $0.count }, 2)
+
+        revision.withLock { $0 = 2 }
+        model.receiveChanges(.init(instance: "fixture", topic: item.name, revision: 2, revisions: nil))
+        for _ in 0..<50 where item.facts?.files.first?.pictureCheck?.state != "damaged" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.items[prefix]?.facts?.files.first?.pictureCheck?.state, "damaged")
+        XCTAssertEqual(sample.facts?.state, "preparing_sample")
+        XCTAssertEqual(requests.withLock { $0.count }, 3)
+
+        model.receiveChanges(.init(instance: "fixture", topic: sample.name, revision: 2, revisions: nil))
+        for _ in 0..<50 where sample.facts?.state != "ready_to_compare" { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.samples[prefix]?.facts?.state, "ready_to_compare")
+        XCTAssertEqual(requests.withLock { $0.count }, 4)
+    }
+
     func testKindsRetainVisibleFactsUntilAnActionRefreshSucceeds() async {
         let fixture = #"{"kinds":[],"left_out":[{"season":"tv/Old/Season 1","kind":"unmeasured","waiting_bytes":1}]}"#
         let model = model { _ in (200, Data(RenderFixtureServer.topic(fixture).utf8)) }

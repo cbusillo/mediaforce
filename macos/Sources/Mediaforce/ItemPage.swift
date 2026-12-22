@@ -11,12 +11,15 @@ struct ItemPage: View {
     // The file in the player; one named when the page opens plays first.
     @State var selected: ItemFacts.File.ID?
     @State private var requestedOriginal: ItemFacts.File.ID?
-    @State private var facts: ItemFacts?
-    @State private var work: SampleFacts?
+    private var facts: ItemFacts? {
+        var result = model.items[prefix]?.facts
+        result?.markShowPage()
+        return result
+    }
+    private var work: SampleFacts? { facts?.kind == "tv_series" ? nil : model.samples[prefix]?.facts }
     private var show: TVShowsFacts.Show? {
         model.titles[.tv]?.facts?.shows?.first { $0.showPrefix == prefix }
     }
-    @State private var refreshFailed = false
     @State private var notice: ActionNotice?
     @State private var replacement: (file: ItemFacts.File, target: String, confirmation: String)?
     @State private var confirming: WorkAction?
@@ -32,10 +35,14 @@ struct ItemPage: View {
             .onChange(of: title, initial: true) { _, title in namePage(title) }
             // A season names its show; a show's own page is already named by it.
             .navigationSubtitle(facts.flatMap { $0.kind == "tv_series" ? nil : $0.show } ?? "")
-            .task(id: prefix) { await watch() }
+            .task(id: prefix) { await model.follow(model.item(prefix), reconcile: true) }
+            .task(id: facts?.kind) {
+                if let facts, facts.kind != "tv_series" { await model.follow(model.sample(prefix), reconcile: true) }
+            }
             .task(id: facts?.kind) {
                 if facts?.kind == "tv_series", let tv = model.titles[.tv] { await model.follow(tv) }
             }
+            .onChange(of: model.items[prefix]?.lastHeard) { selected = facts?.selectedFile(selected)?.id }
             .alert(item: $notice) { notice in
                 Alert(title: Text(notice.title), message: Text(notice.message))
             }
@@ -238,7 +245,7 @@ struct ItemPage: View {
                     ))
                         .frame(width: 330)
                 }
-            } else if refreshFailed {
+            } else if model.items[prefix]?.failed == true {
                 Text(Words.staleNotice(.failing, lastHeard: nil))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -270,7 +277,7 @@ struct ItemPage: View {
             let result = try await model.client.keepCurrentEpisode(prefix, file: file)
             if !result.ok { notice = ActionNotice(title: title, message: result.message ?? ActionNotice.unanswered.message) }
         } catch { notice = .unanswered }
-        await refresh()
+        await model.refreshAfterAction()
     }
 
     private func changeRedo(_ action: MediaforceClient.SeasonRedoAction) async {
@@ -281,7 +288,7 @@ struct ItemPage: View {
             if let message = result.message { notice = ActionNotice(title: title, message: message) }
             else if !result.ok { notice = .unanswered }
         } catch { notice = .unanswered }
-        await refresh()
+        await model.refreshAfterAction()
     }
 
     private func run(_ action: WorkAction) async {
@@ -295,7 +302,7 @@ struct ItemPage: View {
         } catch {
             notice = .unanswered
         }
-        await refresh()
+        await model.refreshAfterAction()
     }
 
     private func send(_ action: WorkAction) async throws -> ItemActionResult {
@@ -312,28 +319,6 @@ struct ItemPage: View {
         }
     }
 
-    private func watch() async {
-        while !Task.isCancelled {
-            await refresh()
-            let checking = facts?.files.contains(where: \.checkingPicture) == true
-            try? await Task.sleep(for: checking ? .seconds(5) : .seconds(30))
-        }
-    }
-
-    private func refresh() async {
-        do {
-            let latest = try await model.client.item(prefix)
-            selected = latest.selectedFile(selected)?.id
-            facts = latest
-            refreshFailed = false
-        } catch {
-            refreshFailed = true
-        }
-        // The season's own next step, read the same way the sample page reads it; none for a plain folder.
-        // A show is sampled season by season, so its page leaves each season's step to its row.
-        work = facts?.kind == "tv_series" ? nil : try? await model.client.sample(prefix)
-    }
-
     private func decideMotion(_ facts: ItemFacts, compress: Bool) async {
         do {
             let result = try await model.client.answerMotion(facts, compress: compress)
@@ -341,7 +326,7 @@ struct ItemPage: View {
         } catch {
             notice = .unanswered
         }
-        await refresh()
+        await model.refreshAfterAction()
     }
 
     private func act(_ action: ItemAction, _ file: ItemFacts.File) async {
@@ -357,7 +342,7 @@ struct ItemPage: View {
                 }
             }
             if result.ok {
-                facts = model.afterFileAnswer(action, file, in: facts)
+                model.afterFileAnswer(action, file, in: prefix)
                 if action == .keepOriginal || action == .allowLarger || action == .addBeside { await model.refreshAfterAction() }
             } else {
                 notice = ActionNotice(title: Words.actionRefused(action), message: Words.actionRefusal(result.code, result.message))
@@ -365,7 +350,7 @@ struct ItemPage: View {
         } catch {
             notice = .unanswered
         }
-        await refresh()
+        await model.refreshAfterAction()
     }
 
     private func save(_ change: ShowChoice) async {
@@ -379,7 +364,7 @@ struct ItemPage: View {
         } catch {
             notice = .unanswered
         }
-        await refresh()
+        await model.refreshAfterAction()
     }
 }
 

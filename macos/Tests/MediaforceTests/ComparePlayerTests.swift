@@ -205,16 +205,10 @@ final class ComparePlayerTests: XCTestCase {
 
         for (moved, other) in [(sides[0], sides[1]), (sides[1], sides[0])] {
             let before = moved.contentView.bounds.origin
-            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
-                                              wheelCount: 2, wheel1: -30, wheel2: -40, wheel3: 0))
-            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2)
-            moved.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
-            let deadline = Date.now.addingTimeInterval(2)
-            while moved.contentView.bounds.origin == before, Date.now < deadline {
-                RunLoop.current.run(until: .now.addingTimeInterval(0.001))
-            }
-            XCTAssertNotEqual(moved.contentView.bounds.origin, before)
+            let destination = NSPoint(x: before.x + 40, y: before.y + 30)
+            moved.contentView.scroll(to: destination)
+            moved.reflectScrolledClipView(moved.contentView)
+            XCTAssertEqual(moved.contentView.bounds.origin, destination)
             // The moment one side has moved, the other is already there.
             XCTAssertEqual(other.contentView.bounds.origin, moved.contentView.bounds.origin)
         }

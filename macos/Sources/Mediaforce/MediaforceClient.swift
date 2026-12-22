@@ -41,6 +41,7 @@ struct CleanupResult: Decodable, Sendable {
 }
 
 struct LibraryReadInProgress: Error {}
+struct FactsMissing: Error {}
 
 struct SummaryRevision: Decodable, Equatable, Sendable {
     let instance: String
@@ -83,6 +84,13 @@ struct MediaforceClient: Sendable {
         return try await decode(AppFacts<Facts>.self, from: request)
     }
 
+    func renewDetail(_ topic: String) async {
+        var request = URLRequest(url: baseURL.appending(path: "api/app/facts/\(topic)"))
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = Self.factsTimeout
+        _ = try? await session.data(for: request)
+    }
+
     @MainActor
     func appChanges(receive: (AppChange?) -> Void) async throws {
         var request = URLRequest(url: baseURL.appending(path: "api/app/changes"))
@@ -116,12 +124,6 @@ struct MediaforceClient: Sendable {
             return nil
         }
         return NSImage(data: data)
-    }
-
-    func sample(_ prefix: String) async throws -> SampleFacts {
-        var request = URLRequest(url: samplePath(prefix))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(SampleFacts.self, from: request)
     }
 
     func approveSample(_ prefix: String, confirm: [String], draftHash: String, scope: String = "season") async throws -> SampleActionResult {
@@ -292,6 +294,7 @@ struct MediaforceClient: Sendable {
             if (path == "/api/app/summary" || path.hasPrefix("/api/app/facts/")), (response as? HTTPURLResponse)?.statusCode == 503 {
                 throw LibraryReadInProgress()
             }
+            if path.hasPrefix("/api/app/facts/"), (response as? HTTPURLResponse)?.statusCode == 404 { throw FactsMissing() }
             try Self.requireSuccess(response)
             let value = try JSONDecoder.mediaforce.decode(type, from: data)
             await renderLoads?.finish(path)
