@@ -62,7 +62,7 @@ def sample_facts(
     page_state = object_dict(status.get("page_state"))
     if review_dir is not None:
         result = object_dict(object_dict(status.get("exact_calibration_job")).get("result"))
-        for pair in (*object_list(calibration.get("review_pairs")), *object_list(result.get("comparison_pairs"))):
+        for pair in object_list(result.get("comparison_pairs")):
             for side in ("source_clip", "preview_clip"):
                 url = str(object_dict(object_dict(pair).get(side)).get("path") or "")
                 if (path := review_file_from_url(review_dir, url)) is not None:

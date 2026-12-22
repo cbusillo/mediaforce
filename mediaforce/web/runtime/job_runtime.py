@@ -69,7 +69,6 @@ class JobRuntimeDeps:
     scan_retry_cooldown: timedelta
     scan_interrupted_error: str
     save_catalog_signature: Any
-    reset_folder_card_cache: Any
     start_scan_job_thread: Callable[..., None] | None = None
     list_scan_job_files: Callable[[MediaforceConfig], Iterable[Any]] | None = None
 
@@ -866,8 +865,6 @@ def _run_scan_job_pass(
         process_controller.throw_if_cancelled()
         if prefix is None:
             deps.save_catalog_signature(config)
-        process_controller.throw_if_cancelled()
-        deps.reset_folder_card_cache()
         process_controller.throw_if_cancelled()
         _save_worker_scan_job_state(
             config,

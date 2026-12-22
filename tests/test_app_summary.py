@@ -16,7 +16,7 @@ from starlette.requests import Request
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_db, open_readonly_db
 from mediaforce.core.db_migrations import run_migrations
-from mediaforce.core.db_tables import encode_jobs, library_item_evidence_state
+from mediaforce.core.db_tables import encode_jobs, library_item_evidence_state, staged_artifacts
 from mediaforce.hosts.types import HostStatus
 from mediaforce.library.background_work import set_background_work_paused
 from mediaforce.library.calculation_reuse import LibraryCalculations
@@ -26,7 +26,7 @@ from mediaforce.web.routes import app_summary
 from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs
 from mediaforce.web.runtime import app_activity, app_computers, host_status
 from mediaforce.web.runtime.app_window import app_window_payload
-from test_app_window import LIBRARY_TYPES, READY_STORAGE, _computer, _encode_job, _item, window_config
+from test_app_window import LIBRARY_TYPES, NOW, READY_STORAGE, _computer, _encode_job, _item, window_config
 from test_web_route_security import _route_endpoint
 
 
@@ -393,6 +393,11 @@ def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
     from mediaforce.web import app as web_app
     from mediaforce.web.runtime.app_samples import SamplePreparations
 
+    monotonic = app_summary.monotonic
+    offset = 0.0
+    monkeypatch.setattr(app_summary, "monotonic", lambda: monotonic() + offset)
+    monkeypatch.setattr(app_summary, "DETAIL_RETENTION", 30)
+    monkeypatch.setattr(app_summary, "DETAIL_PROBE_INTERVAL", 0)
     monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
     preparations = SamplePreparations()
     monkeypatch.setattr(web_app, "SamplePreparations", lambda: preparations)
@@ -424,15 +429,19 @@ def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
         return {"ok": True}
 
     async def check() -> None:
+        nonlocal offset
         changes = observer.changes()
         pending = None
         try:
             initial = await read("sample", prefix, request)
             assert (json.loads(initial.body)["facts"]["moments"])
-            await anext(changes)
             assert await read("sample", prefix, request) is initial
+            offset = 20.0
             head = await read("sample", prefix, Request({"type": "http", "method": "HEAD"}))
             assert head.status_code == 204
+            offset = 40.0
+            opening = json.loads((await anext(changes)).removeprefix("data: "))
+            assert opening["revisions"][topic] == json.loads(initial.body)["revision"]
             assert await read("sample", prefix, request) is initial
             pending = asyncio.create_task(asyncio.to_thread(preparations.run, prefix, prepare))
             assert await asyncio.to_thread(started.wait, 5)
@@ -504,6 +513,43 @@ def test_completed_picture_check_is_announced_without_a_write(
             updated = json.loads((await read("item", prefix, request)).body)
             assert updated["revision"] == revision
             assert updated["facts"]["files"][0]["picture_check"]["state"] == "damaged"
+        finally:
+            await changes.aclose()
+            await observer.finish()
+
+    asyncio.run(check())
+
+def test_sample_rechecks_a_staged_file_when_storage_returns(
+    window_config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_summary, "DETAIL_PROBE_INTERVAL", 0)
+    monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
+    prefix = "tv/Show/Season 1"
+    rel_path = f"{prefix}/Show.S01E01.mkv"
+    stage = window_config.staging_root_for_host(None) / rel_path
+    stage.parent.mkdir(parents=True)
+    with open_db(window_config.paths.db_path) as writer:
+        item_id = _item(writer, rel_path, status="validated")
+        writer.execute(staged_artifacts.insert().values(
+            library_item_id=item_id, staging_path=str(stage), updated_at=NOW,
+            validation_json='{"passed":true}', validated_at=NOW,
+        ))
+    app = create_app(window_config.paths.config_path)
+    observer = app.state.summary_read
+    read = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    request = Request({"type": "http", "method": "GET"})
+
+    async def check() -> None:
+        changes = observer.changes()
+        try:
+            before = json.loads((await read("sample", prefix, request)).body)
+            assert before["facts"]["state"] == "finish_blocked"
+            await anext(changes)
+            stage.write_bytes(b"finished")
+            revision = await _detail_revision(changes, f"sample/{prefix}")
+            after = json.loads((await read("sample", prefix, request)).body)
+            assert after["revision"] == revision
+            assert after["facts"]["action"] == "promote_outputs"
         finally:
             await changes.aclose()
             await observer.finish()

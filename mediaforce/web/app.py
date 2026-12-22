@@ -23,7 +23,7 @@ from uvicorn.main import STARTUP_FAILURE
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import case, func, or_
+from sqlalchemy import Integer, case, cast, func, or_
 from sqlalchemy import literal_column
 from sqlalchemy import select
 
@@ -112,7 +112,7 @@ from mediaforce.tuning.compression_intent import compression_intent_options
 from mediaforce.tuning.size_goals import guided_size_goal_options, operator_intent_from_policy, tallest_picture
 from mediaforce.tuning.target_provenance import exact_item_target_provenance_blocker, target_size_provenance
 from mediaforce.core.type_defs import JSONValue, float_value, int_value, mapping_dict, object_dict, object_list
-from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs, file_inputs, register_app_summary_routes, watch_detail_file
+from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs, file_inputs, probe_detail_file, register_app_summary_routes, watch_detail_file
 from mediaforce.web.routes import register_app_window_routes, \
     register_compression_settings_routes, register_computer_settings_routes, register_dashboard_routes, \
     register_folder_routes, register_host_routes, register_library_settings_routes, \
@@ -308,8 +308,6 @@ class VideoGeometry(NamedTuple):
 
 MIN_RECOMMENDED_SAVINGS_BYTES = 100 * 1024 * 1024
 SETTINGS_SNAPSHOT_ATTEMPTS = 3
-REPRESENTATIVE_SELECTION_CACHE_LIMIT = 32
-REPRESENTATIVE_SELECTION_CACHE_TTL_SECONDS = 60.0
 FULL_SCAN_STALE_AFTER = timedelta(minutes=15)
 CATALOG_STALE_AFTER_WITHOUT_AUTOMATIC_REFRESH = timedelta(days=1)
 CATALOG_REFRESH_POLL_SECONDS = 60.0
@@ -337,10 +335,6 @@ ENCODE_JOB_MAX_ATTEMPTS = 3
 HOST_LIFECYCLE_COMMAND_TIMEOUT_SECONDS = 30
 HOST_LIFECYCLE_POLL_SECONDS = 2.0
 ENCODE_HOST_COOLDOWN_SECONDS = 10 * 60
-_REPRESENTATIVE_SELECTION_CACHE_LOCK = threading.Lock()
-_REPRESENTATIVE_SELECTION_CACHE: dict[
-    tuple[str, str, int], tuple[float, RepresentativeSelection | None]
-] = {}
 CALIBRATION_STAGED_ARTIFACT_COLUMNS = (
     "library_item_id",
     "manifest_run_id",
@@ -878,6 +872,7 @@ def create_app(
         return folder_status_payload(
             config,
             normalized_prefix,
+            probe_path=probe_detail_file,
             load_exact_job_state=_load_job_state,
             load_overlapping_job_state=_load_overlapping_job_state,
             load_retryable_sample_job_state=_load_retryable_sample_job_state,
@@ -969,7 +964,6 @@ def create_app(
         config = load_config(config.paths.config_path)
         app.state.config = config
         if catalog_refresh_needed:
-            _reset_folder_card_cache()
             with open_db(config.paths.db_path) as connection:
                 _maybe_schedule_scan(connection, config, prefix=None, force=True)
         _refresh_host_status_cache(config, requested=True)
@@ -1278,17 +1272,19 @@ def create_app(
             _summary_storage_inputs(),
         )
 
-    def _library_inputs() -> object:
-        state = config.paths.web_state_dir
+    def _library_file_inputs(snapshot: MediaforceConfig) -> object:
+        state = snapshot.paths.web_state_dir
         return (
-            file_inputs(config.paths.config_path),
-            file_inputs(config.paths.runtime_settings_path),
+            file_inputs(snapshot.paths.config_path),
+            file_inputs(snapshot.paths.runtime_settings_path),
             directory_inputs(confirmation_directory(), ".json", ".dismissed"),
             directory_inputs(state / "kinds", ".json"),
             directory_inputs(state, ".json", exclude=(".job.json",)),
-            file_inputs(config.paths.review_dir),
-            tuple(sorted(sample_start_waits.items())),
+            file_inputs(snapshot.paths.review_dir),
         )
+
+    def _library_inputs() -> object:
+        return _library_file_inputs(config), tuple(sorted(sample_start_waits.items()))
 
     def _summary_inputs() -> object:
         return _host_inputs(), _library_inputs(), directory_inputs(config.paths.web_state_dir / "original-previews", ".json")
@@ -1461,7 +1457,7 @@ def create_app(
             summary = inspect_prefix(connection, config, normalized_prefix)
             if not summary.get("item_count"):
                 return None
-            representative_selection = _cached_representative_selection(connection, config, normalized_prefix)
+            representative_selection = load_representative_selection(connection, config, normalized_prefix)
             if representative_selection is None:
                 return None
             sample_item = representative_selection.primary_item()
@@ -1918,30 +1914,22 @@ def create_app(
         blocker = production_action_blocker(config, normalized_prefix)
         if blocker is not None:
             return blocker
-        result = accept_ambiguous_motion_action(
+        return accept_ambiguous_motion_action(
             config, normalized_prefix, library_item_ids=library_item_ids, reconsider_kept=reconsider_kept,
             now_iso=_now_iso(), current_approval=_held_files_current_approval,
         )
-        _reset_folder_card_cache()
-        return result
 
     def _keep_motion_held_originals_action(normalized_prefix: str, library_item_ids: list[int]) -> ActionPayload:
         blocker = production_action_blocker(config, normalized_prefix)
         if blocker is not None:
             return blocker
-        result = keep_motion_held_originals(config, normalized_prefix, library_item_ids, now_iso=_now_iso())
-        # Library cards count kept files as settled, so they must not show the old count.
-        _reset_folder_card_cache()
-        return result
+        return keep_motion_held_originals(config, normalized_prefix, library_item_ids, now_iso=_now_iso())
 
     def _put_original_back_action(normalized_prefix: str, library_item_id: int, check_cancelled: Callable[[], None]) -> ActionPayload:
         blocker = production_action_blocker(config, normalized_prefix)
         if blocker is not None:
             return blocker
-        result = put_original_back_action(config, normalized_prefix, library_item_id, check_cancelled)
-        # Library cards and space saved count this file again as an original.
-        _reset_folder_card_cache()
-        return result
+        return put_original_back_action(config, normalized_prefix, library_item_id, check_cancelled)
 
     def _validate_folder_outputs_action(
             normalized_prefix: str,
@@ -2206,7 +2194,6 @@ def create_app(
             lifecycle = scope_lifecycle_payload_from_decisions(
                 normalized_prefix, decisions, queue_motion_holds(connection, decisions),
             )
-        _reset_folder_card_cache()
         return {
             "ok": True,
             "message": f"Series lifecycle mode set to {normalized_mode}.",
@@ -2229,7 +2216,6 @@ def create_app(
         saved = update_runtime_settings(config.paths.runtime_settings_path, decide)
         config = load_config(config.paths.config_path)
         app.state.config = config
-        _reset_folder_card_cache()
         return {"ok": saved[SPEECH_GENRE_SETTING] is enabled}
 
     def _save_audio_preset_action(normalized_prefix: str, preset_key: str) -> dict[str, Any]:
@@ -2248,7 +2234,6 @@ def create_app(
         )
         config = load_config(config.paths.config_path)
         app.state.config = config
-        _reset_folder_card_cache()
         return {
             "ok": True,
             "message": (
@@ -2501,11 +2486,10 @@ def create_app(
         snapshot = _fresh_app_config()
         now = datetime.now(UTC)
         window = controller_work_schedule(snapshot, now=now)
-        state = snapshot.paths.web_state_dir
         return (
-            library_calculations.committed_inputs(connection, exclude={"library_item_evidence_state"}),
-            file_inputs(snapshot.paths.config_path), file_inputs(snapshot.paths.runtime_settings_path),
-            directory_inputs(state / "kinds", ".json"), directory_inputs(state, ".json"),
+            library_calculations.committed_inputs(connection, exclude=library_exclusions),
+            _library_file_inputs(snapshot),
+            file_inputs(_scan_job_file(snapshot, None)), _summary_storage_inputs(),
             window.is_open, window.next_opens_at, _library_deadline(connection, now, []),
         )
 
@@ -2518,13 +2502,19 @@ def create_app(
         is_sample = kind == "sample"
         jobs = calibration_jobs_table if is_sample else encode_jobs
         scope = or_(jobs.c.prefix.in_([prefix, *scope_ancestor_prefixes(prefix)]), scope_descendant_filter(jobs.c.prefix, prefix))
-        progress = select(jobs.c.job_id, jobs.c.progress_json).where(scope, jobs.c.status.in_(
+        body = jobs.c.progress_json
+        progress_fields = [body] if is_sample else [
+            case((func.json_valid(body), func.json_extract(body, "$.progress_state"))),
+            case((func.json_valid(body), cast(func.json_extract(body, "$.percent_complete"), Integer) // 5)),
+        ]
+        progress = select(jobs.c.job_id, *progress_fields).where(scope, jobs.c.status.in_(
             ("starting", "running") if is_sample else ("running",),
         )).order_by(jobs.c.job_id)
 
         def inputs(connection: DBClient) -> object:
             return (
                 tuple(connection.execute(progress)),
+                file_inputs(_scan_job_file(config, prefix)) if is_sample else None,
                 (prefix in sample_preparations, tuple(wait for wait in sample_start_waits.values() if wait.prefix == prefix)) if is_sample else None,
             )
 
@@ -2782,11 +2772,6 @@ def _cached_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
 
 def _folder_card_cache_key(config: MediaforceConfig) -> tuple[str, int, int]:
     return folder_card_cache_key(config)
-
-
-def _reset_folder_card_cache() -> None:
-    with _REPRESENTATIVE_SELECTION_CACHE_LOCK:
-        _REPRESENTATIVE_SELECTION_CACHE.clear()
 
 
 def _list_library_detail_cards(
@@ -3318,44 +3303,6 @@ def _representative_selection(
     return load_representative_selection(connection, config, prefix)
 
 
-def _cache_path_mtime_ns(path: Path) -> int:
-    try:
-        return path.stat().st_mtime_ns
-    except FileNotFoundError:
-        return -1
-
-
-def _cached_representative_selection(
-        connection: DBClient,
-        config: MediaforceConfig,
-        prefix: str,
-) -> RepresentativeSelection | None:
-    cache_key = (
-        str(config.paths.db_path),
-        prefix,
-        max(
-            _cache_path_mtime_ns(config.paths.config_path),
-            _cache_path_mtime_ns(config.paths.runtime_settings_path),
-        ),
-    )
-    now = monotonic()
-    with _REPRESENTATIVE_SELECTION_CACHE_LOCK:
-        cached = _REPRESENTATIVE_SELECTION_CACHE.get(cache_key)
-        if cached is not None and now - cached[0] < REPRESENTATIVE_SELECTION_CACHE_TTL_SECONDS:
-            return cached[1]
-
-    selection = load_representative_selection(connection, config, prefix)
-    with _REPRESENTATIVE_SELECTION_CACHE_LOCK:
-        if len(_REPRESENTATIVE_SELECTION_CACHE) >= REPRESENTATIVE_SELECTION_CACHE_LIMIT:
-            oldest_key = min(
-                _REPRESENTATIVE_SELECTION_CACHE,
-                key=lambda key: _REPRESENTATIVE_SELECTION_CACHE[key][0],
-            )
-            _REPRESENTATIVE_SELECTION_CACHE.pop(oldest_key, None)
-        _REPRESENTATIVE_SELECTION_CACHE[cache_key] = (now, selection)
-    return selection
-
-
 def _load_folder_staged_items(
         connection: DBClient,
         config: MediaforceConfig,
@@ -3761,7 +3708,6 @@ def _job_runtime_deps() -> JobRuntimeDeps:
         scan_retry_cooldown=SCAN_RETRY_COOLDOWN,
         scan_interrupted_error=SCAN_INTERRUPTED_ERROR,
         save_catalog_signature=_save_catalog_signature,
-        reset_folder_card_cache=_reset_folder_card_cache,
         start_scan_job_thread=_start_scan_job_thread,
         list_scan_job_files=_scan_job_files,
     )

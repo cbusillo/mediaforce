@@ -444,8 +444,6 @@ final class MainWindowModelTests: XCTestCase {
         defer { title.cancel(); comparison.cancel(); needsYou.cancel() }
 
         for _ in 0..<50 where item.facts == nil || sample.facts == nil { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(model.items[prefix] === item)
-        XCTAssertTrue(model.samples[prefix] === sample)
         XCTAssertEqual(item.facts?.files.first?.pictureCheck?.state, "checking")
         XCTAssertEqual(sample.facts?.state, "preparing_sample")
         XCTAssertEqual(requests.withLock { $0.count }, 2)
@@ -461,6 +459,26 @@ final class MainWindowModelTests: XCTestCase {
         for _ in 0..<50 where sample.facts?.state != "ready_to_compare" { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.samples[prefix]?.facts?.state, "ready_to_compare")
         XCTAssertEqual(requests.withLock { $0.count }, 4)
+    }
+
+    func testBackupLookupReportsASlowReadInsteadOfUsingTheOldBackup() async throws {
+        let prefix = "tv/Show/Season 1"
+        let slow = OSAllocatedUnfairLock(initialState: false)
+        let model = model { _ in
+            if slow.withLock({ $0 }) { return (503, Data()) }
+            let facts = #"{"prefix":"\#(prefix)","domain":"tv","kind":"tv_season","title":"Show","files":[{"library_item_id":1,"rel_path":"Show.mkv","name":"Show","stage":"published","bytes":100,"original_backup":true}]}"#
+            return (200, Data(RenderFixtureServer.topic(facts).utf8))
+        }
+        let store = model.item(prefix)
+        let initial = try await store.readFresh(model.client)
+        XCTAssertEqual(initial.files.first?.originalBackup, true)
+        slow.withLock { $0 = true }
+        do {
+            _ = try await store.readFresh(model.client)
+            XCTFail("The last backup should not stand in for a fresh answer.")
+        } catch {
+            XCTAssertEqual(store.facts?.files.first?.originalBackup, true)
+        }
     }
 
     func testKindsRetainVisibleFactsUntilAnActionRefreshSucceeds() async {

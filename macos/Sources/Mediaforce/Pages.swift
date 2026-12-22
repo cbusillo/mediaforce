@@ -131,6 +131,13 @@ final class TopicFacts<Facts: Decodable & Sendable> {
         return next
     }
 
+    func readFresh(_ client: MediaforceClient) async throws -> Facts {
+        let previousRead = lastHeard
+        await refresh(client, reconcile: true, retry: false).value
+        guard lastHeard != previousRead, let facts else { throw URLError(.badServerResponse) }
+        return facts
+    }
+
     func reconcile(_ client: MediaforceClient) {
         if readers > 0 { refresh(client, reconcile: true, retry: true) }
     }
