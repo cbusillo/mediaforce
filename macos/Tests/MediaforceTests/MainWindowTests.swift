@@ -1,4 +1,5 @@
 import Foundation
+import os
 import XCTest
 @testable import Mediaforce
 
@@ -130,8 +131,10 @@ final class MainWindowTests: XCTestCase {
     }
 
     func testEpisodeEventsNameTheEpisodeOnce() throws {
-        let facts = try JSONDecoder.mediaforce.decode(MainWindowFacts.self, from: Data(Self.facts.utf8))
-        XCTAssertEqual(Words.eventSentence(facts.events[0]), "Futurama S03E08 replaced. Saved 661 MB.")
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(Self.facts.utf8)) as? [String: Any])
+        payload["approved_not_started"] = []
+        let library = try JSONDecoder.mediaforce.decode(LibraryFacts.self, from: JSONSerialization.data(withJSONObject: payload))
+        XCTAssertEqual(Words.eventSentence(library.events[0]), "Futurama S03E08 replaced. Saved 661 MB.")
     }
 }
 
@@ -328,38 +331,55 @@ final class MainWindowModelTests: XCTestCase {
         XCTAssertEqual(observed, [45, 46])
     }
 
-    func testAFailedKindsReadWaitsBeforePollingAgainAndCanBeRetriedExplicitly() async {
+    func testVisibleLibraryReadersShareAReadAndFollowChanges() async throws {
+        let path = "/api/app/facts/library-tv"
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
+        let revision = OSAllocatedUnfairLock(initialState: 1)
         let model = model { request in
-            if request.url?.path == "/api/app/kinds" { return (500, Data()) }
-            return (200, Data(MainWindowTests.facts.utf8))
+            let route = request.url!.path
+            requests.withLock { $0.append(route) }
+            guard route == path else { return (404, Data()) }
+            let current = revision.withLock { $0 }
+            let facts = #"{"shows":[{"show_prefix":"tv/Show","show":"Show","season_count":0,"episode_count":0,"bytes":\#(current),"seasons":[]}]}"#
+            return (200, Data(RenderFixtureServer.topic(facts, revision: current).utf8))
         }
-        await model.refresh()
-        StubServer.respond = { request in
-            StubServer.body = request.url?.path == "/api/app/kinds"
-                ? Data("{\"kinds\": [], \"left_out\": [], \"mixed_seasons\": 0, \"unmeasured_seasons\": 0, \"folder_approved_seasons\": 0}".utf8)
-                : Data(MainWindowTests.facts.utf8)
-            return HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-        }
-        await model.refresh()
-        XCTAssertNil(model.kinds)
-        XCTAssertEqual(model.connection, .reachable)
-        await model.refreshKinds()
-        XCTAssertNotNil(model.kinds)
+        let tv = try XCTUnwrap(model.titles[.tv])
+        model.receiveChanges(.init(instance: "fixture", topic: tv.name, revision: 1, revisions: nil))
+        XCTAssertTrue(requests.withLock { $0.isEmpty })
+        let library = Task { await MediaListing(model: model, kind: .tv).follow() }
+        let show = Task { await model.follow(tv) }
+        defer { library.cancel(); show.cancel() }
+
+        for _ in 0..<20 where tv.facts == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(tv.facts?.shows?.first?.bytes, 1)
+        XCTAssertEqual(requests.withLock { $0 }, [path])
+
+        revision.withLock { $0 = 2 }
+        model.receiveChanges(.init(instance: "fixture", topic: tv.name, revision: 2, revisions: nil))
+        for _ in 0..<20 where tv.facts?.shows?.first?.bytes != 2 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(tv.facts?.shows?.first?.bytes, 2)
+        XCTAssertEqual(requests.withLock { $0 }, [path, path])
     }
 
-    func testAnOlderKindsReplyCannotReplaceAnActionRefresh() async {
-        let older = Data("{\"kinds\": [], \"left_out\": [{\"season\": \"tv/Old/Season 1\", \"kind\": \"unmeasured\", \"waiting_bytes\": 1}]}".utf8)
-        let newer = Data("{\"kinds\": [], \"left_out\": []}".utf8)
-        let model = model { _ in (200, newer) }
-        let held = StubServer.holdNext("/api/app/kinds")
-        let first = Task { await model.refreshKinds() }
-        for await finish in held {
-            await model.refreshKinds(unlessLoading: true)
-            XCTAssertNil(model.kinds)
-            await model.refreshKinds()
-            finish(older)
+    func testKindsRetainVisibleFactsUntilAnActionRefreshSucceeds() async {
+        let fixture = #"{"kinds":[],"left_out":[{"season":"tv/Old/Season 1","kind":"unmeasured","waiting_bytes":1}]}"#
+        let model = model { _ in (200, Data(RenderFixtureServer.topic(fixture).utf8)) }
+        await model.refreshKinds().value
+        XCTAssertEqual(model.kinds?.leftOut.count, 1)
+        StubServer.respond = { request in
+            HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
         }
-        await first.value
+        await model.refreshKinds().value
+        XCTAssertTrue(model.kindFacts.failed)
+        XCTAssertEqual(model.kinds?.leftOut.count, 1)
+
+        let newer = RenderFixtureServer.topic(#"{"kinds":[],"left_out":[]}"#, revision: 2)
+        StubServer.respond = { request in
+            StubServer.body = Data(newer.utf8)
+            return HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        }
+        await model.refreshKinds().value
+        XCTAssertFalse(model.kindFacts.failed)
         XCTAssertEqual(model.kinds?.leftOut.count, 0)
     }
 

@@ -131,12 +131,9 @@ def app_window_payload(
         library_questions: Callable[[list[_Item], set[str]], LibraryQuestionRows] | None = None,
         sample_retries: Callable[[list[Mapping[str, Any]]], Collection[str]] | None = None,
         file_sample_cards: Callable[[set[str]], list[dict[str, Any]]] | None = None,
-        summary: bool = False,
+        library: bool = False,
 ) -> dict[str, Any]:
     items = _present_items(connection, library_types)
-    promotions = _promotions(connection)
-    kept = _kept_original_rows(connection, items, promotions)
-    seasons = _seasons(items)
     cards = [card for card in season_cards if card.get("prefix")]
     kinds = list(kinds)
     unfinished = [item for item in items if item.kind != "tv" and not item.promoted]
@@ -164,17 +161,28 @@ def app_window_payload(
     pending_kinds = [kind for kind in pending_kinds if _kind_asks_the_director(kind)]
     kind_samples = {kind["sample_season"] for kind in pending_kinds
                     if kind["sample_season"] and (kind.get("sample_ready", True) or kind.get("sample_status") in {"failed", "stopped", "needs_attention", "missing_clips", "choose_size"})}
-    samples = _samples(sample_cards, include_approved=not summary)
+    samples = _samples(sample_cards, include_approved=library)
     waiting_samples = {sample["prefix"] for sample in samples["waiting_on_you"]}
     season_decisions = (_season_decision(card) for card in cards if card["prefix"] not in waiting_samples)
     samples["waiting_on_you"] = [sample for sample in samples["waiting_on_you"]
                                  if sample["prefix"] not in kind_samples and sample["prefix"] not in remaking_samples]
-    finished = _finished_seasons(items, promotions, seasons, kept)
     events = _events(connection, library_types, file_name)
+    promotions = _promotions(connection)
+    kept = _kept_original_rows(connection, items, promotions)
+    if library:
+        return {
+            "library": _library_totals(items),
+            "events": events,
+            "approved_not_started": samples["approved_not_started"],
+            "biggest_not_started": _biggest_not_started(
+                connection, items, kept, samples["waiting_on_you"], library_types.keys() if production_roots is None else production_roots,
+            ),
+        }
+    finished = _finished_seasons(items, promotions, _seasons(items), kept)
     computers = list(computers)
     deadlines: list[datetime] = []
     short_windows = _computers_whose_window_fits_no_waiting_file(
-        connection, computers, now=observed_at, deadlines=deadlines if summary else None,
+        connection, computers, now=observed_at, deadlines=deadlines,
     )
     computer_states = [_computer(row, window_too_short=row.get("key") in short_windows) for row in computers]
     payload = {
@@ -189,7 +197,7 @@ def app_window_payload(
                                   for title in group.get("animation_titles", []) if title.get("error")],
             "seasons_needing_you": [decision for decision in season_decisions if decision is not None],
         },
-        "space_saved": _space_saved(items, promotions, finished, observed_at, kept, include_history=not summary),
+        "space_saved": _space_saved(items, promotions, finished, observed_at, kept, include_history=False),
         "recently_finished_seasons": finished[:RECENT_SEASON_LIMIT],
         "recently_finished": _recently_finished(items, finished, promotions, kept, file_name),
         "samples": samples,
@@ -198,23 +206,26 @@ def app_window_payload(
         "original_backups": _original_backups(connection, promotions),
         "kept_original": _kept_original(kept, [*cards, *title_cards]),
     }
-    if summary:
-        for row in computers:
-            for key in ("schedule_closes_at", "schedule_next_opens_at", "cooldown_until"):
-                deadline = parse_schedule_close_deadline(row.get(key))
-                if deadline is not None and deadline > observed_at:
-                    deadlines.append(deadline)
-        payload["valid_until"] = min(deadlines).isoformat() if deadlines else None
-    else:
-        payload.update({
-            "library": _library_totals(items),
-            "events": events,
-            "biggest_not_started": _biggest_not_started(
-                connection, items, kept, samples["waiting_on_you"], library_types.keys() if production_roots is None else production_roots,
-            ),
-        })
+    for row in computers:
+        for key in ("schedule_closes_at", "schedule_next_opens_at", "cooldown_until"):
+            deadline = parse_schedule_close_deadline(row.get(key))
+            if deadline is not None and deadline > observed_at:
+                deadlines.append(deadline)
+    payload["valid_until"] = min(deadlines).isoformat() if deadlines else None
     payload["work"]["titles_needing_you"] = titles_needing_you(payload, (_title_row(row) for row in title_rows if row["prefix"] not in remaking_samples))
     return payload
+
+
+def space_saved_facts(connection: DBClient, library_types: Mapping[str, str], observed_at: datetime) -> dict[str, Any]:
+    items = _present_items(connection, library_types)
+    promotions = _promotions(connection)
+    kept = _kept_original_rows(connection, items, promotions)
+    finished = _finished_seasons(items, promotions, _seasons(items), kept)
+    return {
+        "observed_at": observed_at.isoformat(timespec="seconds"),
+        "space_saved": _space_saved(items, promotions, finished, observed_at, kept, include_history=True),
+        "original_backups": _original_backups(connection, promotions),
+    }
 
 
 def _season_decision(card: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -338,7 +349,7 @@ def sample_remake_state() -> dict[str, Any]:
     return {"key": "sample_waiting", "tone": "active", "needs_you": False, "wait_detail": "Mediaforce will make its sample again."}
 
 
-def tv_shows_payload(
+def tv_title_facts(
         connection: DBClient,
         *,
         library_types: Mapping[str, str],
@@ -506,16 +517,11 @@ def _title_row(title: Mapping[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _title_rows(titles: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    return sorted((_title_row(title) for title in titles if title.get("prefix")), key=lambda row: (-row["bytes"], row["title"]))
-
-
-def movies_payload(titles: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    return {"movies": _title_rows(titles)}
-
-
-def other_media_payload(library: Mapping[str, Any]) -> dict[str, Any]:
-    return {"items": _title_rows(library.get("work_units") or []), "truncated": bool(library.get("catalog_truncated"))}
+def catalog_title_facts(titles: Iterable[Mapping[str, Any]], *, truncated: bool = False) -> dict[str, Any]:
+    return {
+        "items": sorted((_title_row(title) for title in titles if title.get("prefix")), key=lambda row: (-row["bytes"], row["title"])),
+        "truncated": truncated,
+    }
 
 
 def _library_totals(items: list[_Item]) -> dict[str, Any]:

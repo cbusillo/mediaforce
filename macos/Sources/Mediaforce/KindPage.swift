@@ -115,7 +115,7 @@ struct KindPage: View {
             asking = true
             Task {
                 if await model.makeSample(prefix)?.ok != true { openSample(prefix) }
-                await model.refreshKinds()
+                model.refreshKinds()
                 asking = false
             }
         }
@@ -132,7 +132,7 @@ struct KindPage: View {
             } catch {
                 model.notice = .unanswered
             }
-            await model.refreshKinds()
+            model.refreshKinds()
             asking = false
         }
     }
@@ -149,11 +149,16 @@ struct KindDestination: View {
                 KindPage(kind: kind, leftOut: facts.leftOut.count, model: model,
                          openItem: { open(.item($0)) }, openSample: { open(.sample($0)) },
                          openLeftOut: { open(.notMeasured) })
-            } else if model.kindsReadFailed && !model.loadingKinds {
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if model.kindFacts.failed {
+                            StaleNotice(connection: .failing, lastHeard: model.kindFacts.lastHeard)
+                        }
+                    }
+            } else if model.kindFacts.failed {
                 ContentUnavailableView {
                     Text("Couldn’t load this look.")
                 } actions: {
-                    Button("Try again") { Task { await model.refreshKinds(unlessLoading: true) } }
+                    Button("Try again") { model.refreshKinds() }
                 }
             } else if model.kinds != nil {
                 Text("This look is unavailable.").foregroundStyle(.secondary)
@@ -162,7 +167,7 @@ struct KindDestination: View {
             }
         }
         .navigationTitle(Words.kindName(code))
-        .onChange(of: code, initial: true) { Task { await model.refreshKinds(unlessLoading: true) } }
+        .task { await model.follow(model.kindFacts) }
     }
 }
 
@@ -256,7 +261,7 @@ struct KindDecision: View {
             } catch {
                 model.notice = .unanswered
             }
-            await model.refreshKinds()
+            model.refreshKinds()
             working = false
         }
     }
@@ -399,7 +404,6 @@ private struct AnimationResults: View {
             } catch {
                 model.notice = .unanswered
             }
-            await model.refreshKinds()
             await model.refreshAfterAction()
         }
     }

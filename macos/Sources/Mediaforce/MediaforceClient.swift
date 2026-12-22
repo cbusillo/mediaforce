@@ -67,10 +67,10 @@ struct MediaforceClient: Sendable {
     var session: URLSession = .shared
     var renderLoads: RenderLoads?
 
-    func facts() async throws -> MainWindowFacts {
+    func facts() async throws -> SavingsFacts {
         var request = URLRequest(url: baseURL.appending(path: "api/app/main-window"))
         request.timeoutInterval = Self.factsTimeout
-        return try await decode(MainWindowFacts.self, from: request)
+        return try await decode(SavingsFacts.self, from: request)
     }
 
     func readFacts<Facts: Decodable & Sendable>(
@@ -103,24 +103,6 @@ struct MediaforceClient: Sendable {
                 receive(nil)
             }
         }
-    }
-
-    func tvShows() async throws -> TVShowsFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/tv-shows"))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(TVShowsFacts.self, from: request)
-    }
-
-    func movies() async throws -> MoviesFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/movies"))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(MoviesFacts.self, from: request)
-    }
-
-    func otherMedia() async throws -> OtherMediaFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/other"))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(OtherMediaFacts.self, from: request)
     }
 
     func poster(titlePrefix: String) async -> NSImage? {

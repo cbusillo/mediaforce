@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, Request
 from starlette.routing import Route
 
+from mediaforce.core.db import open_db
 from mediaforce.core.config import load_config
 from mediaforce.library.library_settings import normalize_library_definition
 from mediaforce.web import app as web_app
@@ -128,10 +129,13 @@ def _facts_body(app: FastAPI) -> dict[str, Any]:
 @pytest.mark.parametrize("enabled", [True, False])
 def test_genre_sound_remembers_the_first_answer(library_app: tuple[FastAPI, Path], enabled: bool) -> None:
     app, _path = library_app
+    with open_db(app.state.config.paths.db_path):
+        pass
+
     def needs_answer() -> bool:
         with patch.object(web_app, "_host_runtime_rows", return_value=[]):
-            window = asyncio.run(_endpoint(app, "GET", "/api/app/main-window")())
-        return json.loads(window.body)["work"]["needs_genre_sound_decision"]
+            window = asyncio.run(_endpoint(app, "GET", "/api/app/summary")())
+        return json.loads(window.body)["facts"]["work"]["needs_genre_sound_decision"]
 
     assert needs_answer()
     decide = _endpoint(app, "POST", "/api/app/sound/reality-and-talk")

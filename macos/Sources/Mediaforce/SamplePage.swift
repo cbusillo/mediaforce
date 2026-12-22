@@ -19,7 +19,7 @@ struct SamplePage: View {
     /// The season names the page and its show is the subtitle, as on the season's own page.
     private var names: (season: String, show: String) {
         if let facts { return Words.seasonTitle(facts.show, facts.season) }
-        let samples = (model.facts?.samples.waitingOnYou ?? []) + (model.facts?.samples.approvedNotStarted ?? [])
+        let samples = (model.summary?.samples.waitingOnYou ?? []) + (model.library.facts?.approvedNotStarted ?? [])
         if let sample = samples.first(where: { $0.prefix == prefix }) { return Words.seasonTitle(sample.show, sample.season) }
         // Until its facts arrive, the page is named by its folders.
         let folders = prefix.split(separator: "/").map(String.init)
@@ -133,6 +133,7 @@ struct SampleWork: View {
                 Text("Loading sample…").foregroundStyle(.secondary)
             }
         }
+        .task { await model.follow(model.library) }
         .task(id: refreshes) { await watch() }
         .onDisappear { players.pause() }
         .confirmationDialog(
@@ -229,7 +230,6 @@ struct SampleWork: View {
             working = false
             refreshes += 1
             await model.refreshAfterAction()
-            await model.refreshKinds()
             await acted()
         }
     }

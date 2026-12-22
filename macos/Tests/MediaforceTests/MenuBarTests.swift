@@ -67,8 +67,9 @@ final class MenuBarTests: XCTestCase {
         json["work"] = try JSONSerialization.jsonObject(with: Data(work().utf8))
         let idle = try JSONDecoder.mediaforce.decode(MainWindowFacts.self, from: JSONSerialization.data(withJSONObject: json))
 
-        XCTAssertEqual(Words.waitingReason(paused.samples.approvedNotStarted[0], paused),
-                       Words.waitingReason(idle.samples.approvedNotStarted[0], idle))
+        let approved = try JSONDecoder.mediaforce.decode(MainWindowFacts.Sample.self, from: JSONSerialization.data(withJSONObject: sample))
+        XCTAssertEqual(Words.waitingReason(approved, paused),
+                       Words.waitingReason(approved, idle))
     }
 
     func testTheStatusLineOpensWhatItNames() throws {

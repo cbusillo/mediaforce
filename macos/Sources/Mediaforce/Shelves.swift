@@ -133,15 +133,15 @@ struct FinishedShelf: View {
 
 struct SampleShelf: View {
     let facts: MainWindowFacts
-    private var samples: MainWindowFacts.Samples { facts.samples }
+    let samples: [MainWindowFacts.Sample]
     let posters: PosterStore
     let openSample: (String) -> Void
 
     var body: some View {
-        DisclosureGroup("Approved samples (\(samples.approvedNotStarted.count.formatted()))") {
+        DisclosureGroup("Approved samples (\(samples.count.formatted()))") {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 10) {
-                    ForEach(Array(samples.approvedNotStarted.enumerated()), id: \.element.id) { index, sample in
+                    ForEach(Array(samples.enumerated()), id: \.element.id) { index, sample in
                         VStack(alignment: .leading, spacing: 7) {
                             Button { openSample(sample.prefix) } label: {
                                 PosterView(

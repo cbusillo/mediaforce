@@ -186,7 +186,7 @@ app.
       tried under the same approval with the same waiting files; attempts are
       kept beside the kind approvals, and a refused season is retried after
       six hours
-    - the Mac app's kind facts (`GET /api/app/kinds`): what each kind covers,
+    - the Mac app's kind facts (`GET /api/app/facts/kinds`): what each kind covers,
       by show with the show's biggest season where its sample would be made,
       its approval, the shows already approved on a season of the kind with
       an episode to compare, the season whose sample is being made or waits

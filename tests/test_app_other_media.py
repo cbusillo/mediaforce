@@ -1,11 +1,7 @@
-import json
 from typing import Any
 
-from fastapi import FastAPI
-from starlette.routing import Route
 
-from mediaforce.web.routes.app_window import register_app_window_routes
-from mediaforce.web.runtime.app_window import other_media_payload
+from mediaforce.web.runtime.app_window import catalog_title_facts
 
 
 def _unit(prefix: str, *, readiness: str = "ready", lane: str | None = "encode", size: int = 1000,
@@ -24,12 +20,8 @@ def _unit(prefix: str, *, readiness: str = "ready", lane: str | None = "encode",
     } | extra
 
 
-def _library(*units: dict[str, Any], truncated: bool = False) -> dict[str, Any]:
-    return {"work_units": list(units), "catalog_truncated": truncated}
-
-
 def test_other_media_list_biggest_first_with_their_estimates() -> None:
-    payload = other_media_payload(_library(
+    payload = catalog_title_facts((
         _unit("other/Trips", size=3000, reclaim=2000),
         _unit("other/Wedding.mkv", size=9000, reclaim=None),
         _unit("other/Recitals", size=500, loading=True),
@@ -43,30 +35,16 @@ def test_other_media_list_biggest_first_with_their_estimates() -> None:
 
 
 def test_a_capped_library_says_so() -> None:
-    assert other_media_payload(_library(_unit("other/a"), truncated=True))["truncated"] is True
+    assert catalog_title_facts((_unit("other/a"),), truncated=True)["truncated"] is True
 
 
 def test_other_media_with_unestimated_files_has_no_complete_estimate() -> None:
-    payload = other_media_payload(_library(_unit("other/Trips", estimate_unavailable_count=1)))
+    payload = catalog_title_facts((_unit("other/Trips", estimate_unavailable_count=1),))
     assert payload["items"][0]["estimated_saved_bytes"] is None
 
 
 def test_finished_other_files_need_no_estimate_but_incomplete_membership_stays_unknown() -> None:
     finished = _unit("other/Trips", lane=None, reclaim=None, statuses={"promoted": 3})
-    assert other_media_payload(_library(finished))["items"][0]["estimated_saved_bytes"] == 0
+    assert catalog_title_facts((finished,))["items"][0]["estimated_saved_bytes"] == 0
     capped = finished | {"statuses": {"promoted": 2}}
-    assert other_media_payload(_library(capped))["items"][0]["estimated_saved_bytes"] is None
-
-
-def test_the_route_serves_the_other_media() -> None:
-    app = FastAPI()
-    register_app_window_routes(
-        app, main_window_payload=dict, tv_shows_payload=dict, movies_payload=dict,
-        other_media_payload=lambda: other_media_payload(_library(_unit("other/Trips"), truncated=True)),
-        sample_payload=lambda _prefix: None, approve_sample_action=lambda *_args: {}, make_sample_action=lambda *_args: {},
-        compress_season_action=lambda _prefix: {},
-    )
-    endpoint = next(route.endpoint for route in app.routes if isinstance(route, Route) and route.path == "/api/app/other")
-    body = json.loads(endpoint().body)
-    assert [item["prefix"] for item in body["items"]] == ["other/Trips"]
-    assert body["truncated"] is True
+    assert catalog_title_facts((capped,))["items"][0]["estimated_saved_bytes"] is None

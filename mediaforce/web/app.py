@@ -10,7 +10,7 @@ import socket
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache, partial
@@ -23,7 +23,7 @@ from uvicorn.main import STARTUP_FAILURE
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy import literal_column
 from sqlalchemy import select
 
@@ -132,8 +132,8 @@ from mediaforce.reviewing.clips import review_file_from_url
 from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, SamplePreparations, SampleStartWait, approve_sample, make_sample, sample_facts, \
     prepare_waiting_samples, samples_to_remake, start_compressing, with_first_sample_question
 from mediaforce.web.runtime.app_window import (
-    app_window_payload, catalog_title_cards, library_file_sample_cards, library_questions, movies_payload,
-    other_media_payload, sample_remake_state, tv_shows_payload,
+    app_window_payload, catalog_title_cards, catalog_title_facts, library_file_sample_cards, library_questions,
+    sample_remake_state, space_saved_facts, tv_title_facts,
 )
 from mediaforce.web.runtime.release_work import ReleaseWorkSnapshot, release_work_payload
 from mediaforce.web.runtime.title_choice import set_title_choice
@@ -165,7 +165,7 @@ from mediaforce.web.runtime import FolderCard, cached_host_statuses, dashboard_s
     load_latest_failed_target_size_job_state, load_retryable_sample_job_state
 from mediaforce.web.runtime.folder_actions import ActionPayload, FolderItem, production_action_blocker
 from mediaforce.web.runtime.folder_cards import list_folder_cards
-from mediaforce.web.runtime.page_state import PageStateSources, card_page_states, folder_page_state
+from mediaforce.web.runtime.page_state import PageStateSources, SAMPLE_WAITING_STATUSES, card_page_states, folder_page_state
 from mediaforce.library.workflow_state import build_folder_workflow_state, encode_job_attention_counts
 from mediaforce.web.runtime.calibration_runtime import CalibrationRunDeps, \
     restore_staged_artifact as runtime_restore_staged_artifact, \
@@ -878,16 +878,6 @@ def create_app(
             library["work_units"] = catalog_title_cards(connection, library_config, _page_state_sources(), library["work_units"])
             return library
 
-    def _mac_movies() -> dict[str, Any]:
-        with open_db(config.paths.db_path) as connection, kind_snapshot(connection, config, _load_calibration_state):
-            return movies_payload(_catalog_sample_status(connection, _movie_library(connection)["titles"]))
-
-    def _mac_other() -> dict[str, Any]:
-        with open_db(config.paths.db_path) as connection:
-            library = _other_library(connection)
-            library["work_units"] = _catalog_sample_status(connection, library["work_units"])
-            return other_media_payload(library)
-
     def _dashboard_api_payload(preview_limit: int | None = None) -> dict[str, Any]:
         metric_support = _metric_support()
         return {
@@ -1300,16 +1290,44 @@ def create_app(
             _summary_storage_inputs(),
         )
 
-    def _summary_inputs() -> object:
+    def _library_inputs() -> object:
         state = config.paths.web_state_dir
         return (
-            _host_inputs(),
+            file_inputs(config.paths.config_path),
+            file_inputs(config.paths.runtime_settings_path),
             directory_inputs(confirmation_directory(), ".json", ".dismissed"),
-            directory_inputs(state / "original-previews", ".json"),
             directory_inputs(state / "kinds", ".json"),
             directory_inputs(state, ".json", exclude=(".job.json",)),
+            file_inputs(config.paths.review_dir),
             tuple(sorted(sample_start_waits.items())),
         )
+
+    def _summary_inputs() -> object:
+        return _host_inputs(), _library_inputs(), directory_inputs(config.paths.web_state_dir / "original-previews", ".json")
+
+    library_exclusions = {"library_item_evidence_state", "background_work_state", "evidence_queue_state"}
+    kinds_lock = threading.Lock()
+
+    @contextmanager
+    def _app_kind_snapshot(connection: DBClient, snapshot: MediaforceConfig) -> Iterator[object]:
+        inputs = snapshot.raw, snapshot.paths, _kind_inputs(connection), app_summary.reconciled_at
+        with ExitStack() as stack:
+            with kinds_lock:
+                stack.enter_context(kind_snapshot(connection, snapshot, _load_calibration_state, inputs=inputs))
+            yield inputs
+
+    def _kind_inputs(connection: DBClient) -> object:
+        return library_calculations.committed_inputs(connection, exclude=library_exclusions | {
+            "summary_encode_jobs", "encode_queue_state", "production_holds", "season_redos",
+        }), _library_inputs()
+
+    def _kind_facts(connection: DBClient, snapshot: MediaforceConfig, inputs: object) -> dict[str, Any]:
+        with kinds_lock:
+            return reuse_library_calculation(
+                connection, "app_kinds", (), inputs,
+                lambda: kinds_payload(connection, snapshot, load_calibration_state=_load_calibration_state),
+                copy_result=lambda result: {**result, "kinds": _sample_start_status(result["kinds"])},
+            )
 
     def _summary_storage_inputs() -> object:
         storage = controller_storage_recovery_snapshot(config)
@@ -1340,43 +1358,65 @@ def create_app(
         return cards
 
     def _main_window_payload() -> dict[str, Any]:
-        return _window_facts(config, summary=False)
+        snapshot = _fresh_app_config()
+        with open_readonly_db(snapshot.paths.db_path) as connection, library_calculations.request(connection):
+            return space_saved_facts(connection, snapshot.library_type_map, datetime.now(UTC))
 
-    def _window_facts(window_config: MediaforceConfig, *, summary: bool) -> dict[str, Any]:
+    def _window_facts(*, library: bool = False) -> dict[str, Any]:
+        snapshot = _fresh_app_config()
         observed_at = datetime.now(UTC)
-        database = open_readonly_db if summary else open_db
-        with (database(window_config.paths.db_path) as connection, library_calculations.request(connection),
-              file_name_snapshot(connection, window_config.library_type_map), kind_snapshot(connection, window_config, _load_calibration_state)):
-            cards = [{"prefix": card.prefix, "page_state": card.page_state, "lifecycle": card.lifecycle,
-                      "item_count": card.item_count, "total_size_bytes": card.total_size_bytes}
-                     for card in _list_library_detail_cards(window_config, connection, window_summary=True)]
+        with (open_readonly_db(snapshot.paths.db_path) as connection, library_calculations.request(connection),
+              file_name_snapshot(connection, snapshot.library_type_map), _app_kind_snapshot(connection, snapshot) as kind_inputs):
+            deadlines: list[datetime] = []
+            cards = _list_library_detail_cards(snapshot, connection, window_summary=True, deadlines=deadlines, now=observed_at)
             payload = app_window_payload(
                 connection,
-                production_roots=window_config.source_root_map.keys(),
-                library_types=window_config.library_type_map,
-                season_cards=cards,
-                library_questions=partial(library_questions, connection, window_config, file_calculations, partial(_catalog_title_rows, connection, window_config)),
-                file_sample_cards=partial(library_file_sample_cards, connection, window_config, _page_state_sources()),
+                production_roots=snapshot.source_root_map.keys(),
+                library_types=snapshot.library_type_map,
+                season_cards=[asdict(card) for card in cards],
+                library_questions=partial(library_questions, connection, snapshot, file_calculations, partial(_catalog_title_rows, connection, snapshot)),
+                file_sample_cards=partial(library_file_sample_cards, connection, snapshot, _page_state_sources()),
                 sample_retries=partial(_remaking_samples, connection),
-                computers=(
-                    _app_computer_rows(connection, window_config, observed_at, include_windows=False)
-                    if summary else _cached_computers(connection, window_config)
-                ),
-                controller_storage=controller_storage_recovery_snapshot(window_config),
-                storage_admits_work=controller_storage_admission_issue(window_config, None) is None,
+                computers=[] if library else _app_computer_rows(connection, snapshot, observed_at, include_windows=False),
+                controller_storage={} if library else controller_storage_recovery_snapshot(snapshot),
+                storage_admits_work=not library and controller_storage_admission_issue(snapshot, None) is None,
                 observed_at=observed_at,
-                kinds=_sample_start_status(kinds_payload(connection, window_config, load_calibration_state=_load_calibration_state)["kinds"]),
-                summary=summary,
+                kinds=_kind_facts(connection, snapshot, kind_inputs)["kinds"],
+                library=library,
             )
-            payload["work"]["needs_genre_sound_decision"] = window_config.needs_genre_sound_decision
-            payload["original_previews"] = list_original_previews(window_config, snapshot=connection) if summary else list_original_previews(window_config)
+            if isinstance(previous_deadline := payload.get("valid_until"), str):
+                deadlines.append(datetime.fromisoformat(previous_deadline))
+            payload["valid_until"] = _library_deadline(connection, observed_at, deadlines)
+            if not library:
+                payload["work"]["needs_genre_sound_decision"] = snapshot.needs_genre_sound_decision
+                payload["original_previews"] = list_original_previews(snapshot, snapshot=connection)
             return payload
 
-    def _tv_shows_payload() -> dict[str, Any]:
-        with open_db(config.paths.db_path) as connection, library_calculations.request(connection), kind_snapshot(connection, config, _load_calibration_state):
-            cards = [asdict(card) for card in _list_library_detail_cards(config, connection)]
-            return tv_shows_payload(connection, library_types=config.library_type_map, season_cards=cards,
-                                    remaking_samples=_remaking_samples(connection, cards))
+    def _library_deadline(connection: DBClient, now: datetime, deadlines: list[datetime]) -> str | None:
+        progress = calibration_jobs_table.c.progress_json
+        retry_at = case((func.json_valid(progress), func.json_extract(progress, "$.retry_not_before")))
+        deadline = connection.scalar(select(func.min(func.unixepoch(retry_at))).where(
+            calibration_jobs_table.c.status.in_(SAMPLE_WAITING_STATUSES), func.unixepoch(retry_at) > now.timestamp(),
+        ))
+        if isinstance(deadline, int):
+            deadlines.append(datetime.fromtimestamp(deadline, UTC))
+        return min(deadlines).isoformat() if deadlines else None
+
+    def _library_titles(kind: str) -> dict[str, Any]:
+        snapshot = _fresh_app_config()
+        with (open_readonly_db(snapshot.paths.db_path) as connection, library_calculations.request(connection),
+              _app_kind_snapshot(connection, snapshot)):
+            now = datetime.now(UTC)
+            deadlines: list[datetime] = []
+            if kind == "tv":
+                cards = [asdict(card) for card in _list_library_detail_cards(snapshot, connection, deadlines=deadlines, now=now)]
+                facts = tv_title_facts(connection, library_types=snapshot.library_type_map, season_cards=cards,
+                                       remaking_samples=_remaking_samples(connection, cards))
+            else:
+                catalog = _movie_library(connection, window_config=snapshot) if kind == "movies" else _other_library(connection, window_config=snapshot)
+                titles = catalog["titles" if kind == "movies" else "work_units"]
+                facts = catalog_title_facts(_catalog_sample_status(connection, titles), truncated=bool(catalog.get("catalog_truncated")))
+            return {**facts, "valid_until": _library_deadline(connection, now, deadlines)}
 
     register_dashboard_routes(
         app,
@@ -2015,10 +2055,10 @@ def create_app(
                 return False
 
     def _kinds_payload() -> dict[str, Any]:
-        with open_readonly_db(config.paths.db_path) as connection, library_calculations.request(connection):
-            payload = kinds_payload(connection, config, load_calibration_state=_load_calibration_state)
-        payload["kinds"] = _sample_start_status(payload["kinds"])
-        return payload
+        snapshot = _fresh_app_config()
+        with (open_readonly_db(snapshot.paths.db_path) as connection, library_calculations.request(connection),
+              _app_kind_snapshot(connection, snapshot) as inputs):
+            return _kind_facts(connection, snapshot, inputs)
 
     def _sample_start_status(kinds: list[dict[str, Any]]) -> list[dict[str, Any]]:
         waits = sample_start_waits
@@ -2512,9 +2552,6 @@ def create_app(
     window_read = register_app_window_routes(
         app,
         main_window_payload=_main_window_payload,
-        tv_shows_payload=_tv_shows_payload,
-        movies_payload=_mac_movies,
-        other_media_payload=_mac_other,
         sample_payload=_app_sample_payload,
         approve_sample_action=lambda prefix, confirm, draft_hash, scope: approve_sample(
             prefix, confirm, draft_hash,
@@ -2527,7 +2564,6 @@ def create_app(
         item_payload=lambda prefix: item_payload(config, prefix, sound=_audio_preset_payload, load_calibration_state=_load_calibration_state,
                                                  computers=_cached_computers),
         player_source=lambda library_item_id, side: player_source(config, library_item_id, side),
-        kinds_payload=_kinds_payload,
         approve_kind_action=_approve_app_kind,
         stop_kind_action=lambda kind: {"ok": True, "stopped": stop_kind_approval(config, kind)},
         retry_animation=_retry_animation,
@@ -2564,9 +2600,6 @@ def create_app(
     def _fresh_app_config() -> MediaforceConfig:
         snapshot = load_config(config.paths.config_path)
         return replace(snapshot, paths=replace(snapshot.paths, db_path=config.paths.db_path))
-
-    def _app_summary_payload() -> dict[str, Any]:
-        return _window_facts(_fresh_app_config(), summary=True)
 
     def _app_computer_rows(
             connection: DBClient, snapshot: MediaforceConfig, now: datetime, *, include_windows: bool = True,
@@ -2626,7 +2659,7 @@ def create_app(
         snapshot = _fresh_app_config()
         now = datetime.now(UTC)
         with (open_readonly_db(config.paths.db_path) as connection, library_calculations.request(connection),
-              kind_snapshot(connection, snapshot, _load_calibration_state)):
+              _app_kind_snapshot(connection, snapshot)):
             following = next_approved_season(connection, snapshot, load_calibration_state=_load_calibration_state, now=now.timestamp())
             forecast = work_forecast(
                 connection, snapshot, _app_computer_rows(connection, snapshot, now), observed_at=now,
@@ -2639,7 +2672,7 @@ def create_app(
                 forecast["valid_until"] = min(forecast.get("valid_until") or deadline, deadline)
             return forecast
 
-    app_summary = AppSummaryRead(config.paths.db_path, library_calculations, _summary_inputs, _app_summary_payload)
+    app_summary = AppSummaryRead(config.paths.db_path, library_calculations, _summary_inputs, _window_facts)
     app_summary.add_topic(
         "computers", _computer_facts,
         lambda _: (_host_inputs(include_last_answer=True), file_inputs(config.paths.db_path.parent / "runtime" / UPDATE_INTENT_NAME)),
@@ -2654,6 +2687,12 @@ def create_app(
         "forecast", _forecast_facts, _forecast_inputs,
         exclude={"library_item_evidence_state"},
     )
+    app_summary.add_topics(
+        {"library": partial(_window_facts, library=True),
+         **{f"library-{kind}": partial(_library_titles, kind) for kind in ("tv", "movies", "other")}},
+        lambda _: _library_inputs(), exclude=library_exclusions,
+    )
+    app_summary.add_topic("kinds", _kinds_payload, _kind_inputs, include=())
     register_app_summary_routes(app, app_summary)
     app.state.summary_read = app_summary
     register_child_recovery_routes(app, recover_children_action=_recover_children_action)
@@ -2904,7 +2943,10 @@ def _reset_folder_card_cache() -> None:
         _REPRESENTATIVE_SELECTION_CACHE.clear()
 
 
-def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient, *, window_summary: bool = False) -> list[FolderCard]:
+def _list_library_detail_cards(
+        config: MediaforceConfig, connection: DBClient, *, window_summary: bool = False,
+        deadlines: list[datetime] | None = None, now: datetime | None = None,
+) -> list[FolderCard]:
     tv_roots = {
         root
         for root, library_type in config.library_type_map.items()
@@ -2912,6 +2954,9 @@ def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient, *
     }
     if not tv_roots:
         return []
+    decisions = project_candidates(connection, config, prefixes=sorted(tv_roots), now=now)
+    if deadlines is not None:
+        deadlines.extend(hold.release_at for decision in decisions for hold in decision.hold_reasons if hold.release_at is not None)
     return _folder_cards_for_group(
         config,
         connection,
@@ -2919,7 +2964,7 @@ def _list_library_detail_cards(config: MediaforceConfig, connection: DBClient, *
         minimum_recommended_savings_bytes=None,
         media_roots=tv_roots,
         window_summary=window_summary,
-        candidate_decisions=project_candidates(connection, config, prefixes=sorted(tv_roots)),
+        candidate_decisions=decisions,
     )
 
 
