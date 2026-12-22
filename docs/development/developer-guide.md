@@ -113,7 +113,9 @@ Time-dependent facts expire even without a database write. The app checks
 the Cleanup folder again when Space Saved opens and, while it is open, on
 activation, reconnect and the bounded safety refresh so changes made outside Mediaforce eventually appear.
 
-The render command waits for the same facts as each page.
+The render command waits for the same facts as each page. For a read-only
+idle check, compare a topic's response revision and `X-Mediaforce-Built-At`
+header before and after observing the change stream.
 
 ## Configuration
 

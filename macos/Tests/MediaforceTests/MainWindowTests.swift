@@ -307,6 +307,40 @@ final class MainWindowModelTests: XCTestCase {
         XCTAssertEqual(model.cleanup.facts?.fileCount, 2)
     }
 
+    func testASlowCleanupReconciliationCollectsThePendingBuildOnRetry() async {
+        let model = model { request in
+            if request.url?.query == "reconcile=true" { return (503, Data()) }
+            return (200, Data(#"{"instance":"engine","revision":2,"facts":{"file_count":1,"total_size_bytes":20}}"#.utf8))
+        }
+        let ready = expectation(description: "the pending build arrives on a plain read")
+        let reading = model.cleanup.refresh(model.client, reconcile: true, retry: true, applied: { facts in
+            XCTAssertEqual(facts.fileCount, 1)
+            ready.fulfill()
+        })
+        defer { reading.cancel() }
+        await fulfillment(of: [ready], timeout: 5)
+    }
+
+    func testDeletingBackupsReturnsWithTheNewCleanupCount() async {
+        let model = model { request in
+            switch request.url?.path {
+            case "/api/archive-cleanup/clear":
+                return (200, Data(#"{"ok":true}"#.utf8))
+            case "/api/app/facts/cleanup":
+                let count = request.url?.query == "reconcile=true" ? 0 : 1
+                return (200, Data(#"{"instance":"engine","revision":\#(2 - count),"facts":{"file_count":\#(count),"total_size_bytes":0}}"#.utf8))
+            case "/api/app/facts/backup-deletion":
+                return (200, Data(#"{"instance":"engine","revision":2,"facts":{"deletion":null}}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        await model.cleanup.refresh(model.client, reconcile: false, retry: false).value
+        XCTAssertEqual(model.cleanup.facts?.fileCount, 1)
+        await model.deleteBackups()
+        XCTAssertEqual(model.cleanup.facts?.fileCount, 0)
+    }
+
     func testSummaryMakesTheServerReachableAndReachesTheListenerWithoutAWindowRead() async {
         var heard: MainWindowFacts?
         let model = model { request in

@@ -292,6 +292,7 @@ final class MainWindowModel {
         await backupDeletion.refresh(client, reconcile: true, retry: false).value
         if !answered, backupDeletion.failed || backupDeletion.facts?.deletion?.state != .failed { notice = .unanswered }
         await refreshAfterAction()
+        await cleanup.refresh(client, reconcile: true, retry: false).value
     }
 }
 

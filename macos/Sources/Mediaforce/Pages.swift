@@ -108,10 +108,11 @@ final class TopicFacts<Facts: Decodable & Sendable> {
                     reconcile = false
                 } catch {
                     guard !Task.isCancelled else { return }
-                    if !(error is LibraryReadInProgress) {
+                    if error is LibraryReadInProgress {
+                        reconcile = false
+                        if facts == nil { failed?(error) }
+                    } else {
                         self.failed = true
-                        failed?(error)
-                    } else if facts == nil {
                         failed?(error)
                     }
                     guard retry else { return }
