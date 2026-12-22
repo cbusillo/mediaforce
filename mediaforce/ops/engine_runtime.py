@@ -106,10 +106,8 @@ from mediaforce.tuning.folder_state import (
     save_pending_proposal,
 )
 from mediaforce.encoding.folder_actions import ActionPayload, FolderItem
-from mediaforce.tuning.calibration_runtime import CalibrationRunDeps, restore_staged_artifact as runtime_restore_staged_artifact, \
-    run_calibration_job as runtime_run_calibration_job, \
-    run_sampled_calibration as runtime_run_sampled_calibration, \
-    remove_path as runtime_remove_path, snapshot_staged_artifact as runtime_snapshot_staged_artifact
+from mediaforce.tuning.calibration_runtime import CalibrationRunDeps, run_calibration_job as runtime_run_calibration_job, \
+    run_sampled_calibration as runtime_run_sampled_calibration
 from mediaforce.encoding.encode_runtime import ControllerShutdownCancelledError, mark_host_cooldowns, \
     sweep_stopped_remote_encodes
 from mediaforce.hosts.host_runtime import lifecycle_command_error_detail as runtime_lifecycle_command_error_detail
@@ -124,8 +122,6 @@ from mediaforce.hosts.controller_storage_recovery import (
 from mediaforce.encoding.encode_runtime import EncodeQueueRuntimeDeps, \
     encode_job_manifest_totals as runtime_encode_job_manifest_totals, \
     encode_queue_worker_loop as runtime_encode_queue_worker_loop, \
-    load_next_runnable_encode_job as runtime_load_next_runnable_encode_job, \
-    process_encode_queue_once as runtime_process_encode_queue_once, \
     reconcile_encode_jobs as runtime_reconcile_encode_jobs, \
     recover_encode_queue as runtime_recover_encode_queue, \
     run_encode_job as runtime_run_encode_job, \
@@ -134,18 +130,15 @@ from mediaforce.encoding.encode_runtime import EncodeQueueRuntimeDeps, \
 from mediaforce.encoding.encode_scheduler import EncodeScheduleTransition, EncodeSchedulerDeps, \
     decorate_encode_queue_for_scheduler as runtime_decorate_encode_queue_for_scheduler, \
     encode_queue_schedule_profiles as runtime_encode_queue_schedule_profiles, \
-    encode_queue_scheduler_policy as runtime_encode_queue_scheduler_policy, \
     evaluate_encode_schedule_transition as runtime_evaluate_encode_schedule_transition, \
     format_eta_seconds as runtime_format_eta_seconds, \
     max_encode_schedule_window_seconds as runtime_max_encode_schedule_window_seconds, \
     schedule_profile_policy_for_host as runtime_schedule_profile_policy_for_host, \
     scheduler_allows_encode_run as runtime_scheduler_allows_encode_run
-from mediaforce.tuning.folder_tuning_advice import build_run_verdict_payload as runtime_build_run_verdict_payload, \
-    calibration_draft_hash as runtime_calibration_draft_hash, \
+from mediaforce.tuning.folder_tuning_advice import calibration_draft_hash as runtime_calibration_draft_hash, \
     job_seed_metadata as runtime_job_seed_metadata, \
     maybe_seed_baseline_policy as runtime_maybe_seed_baseline_policy, \
     operator_requested_experiment as runtime_operator_requested_experiment, \
-    parse_audio_bitrate_kbps as runtime_parse_audio_bitrate_kbps, \
     record_run_verdict as runtime_record_run_verdict, review_gate as runtime_review_gate, \
     seed_advice_payload as runtime_seed_advice_payload, \
     summarize_calibration_result as runtime_summarize_calibration_result, \
@@ -162,14 +155,12 @@ from mediaforce.library.catalog_signature import (
 )
 from mediaforce.ops.job_runtime import JobRuntimeDeps, CalibrationQueueRuntimeDeps, calibration_queue_worker_loop as runtime_calibration_queue_worker_loop, \
     calibration_job_compatibility_key as runtime_calibration_job_compatibility_key, \
-    dispatch_calibration_job as runtime_dispatch_calibration_job, \
     expire_calibration_job as runtime_expire_calibration_job, \
     load_job_state as runtime_load_job_state, \
     load_overlapping_job_state as runtime_load_overlapping_job_state, \
     load_scan_job_state as runtime_load_scan_job_state, \
     load_scan_status as runtime_load_scan_status, \
     maybe_schedule_scan as runtime_maybe_schedule_scan, \
-    process_calibration_queue_once as runtime_process_calibration_queue_once, \
     repair_stale_scan_runs as runtime_repair_stale_scan_runs, \
     run_scan_job as runtime_run_scan_job, save_job_state as runtime_save_job_state, \
     save_scan_job_state as runtime_save_scan_job_state, scan_is_stale as runtime_scan_is_stale, \
@@ -309,7 +300,6 @@ class BackgroundWorkerRuntime:
         self.lease.release()
 
 
-_parse_audio_bitrate_kbps = runtime_parse_audio_bitrate_kbps
 _operator_requested_experiment = runtime_operator_requested_experiment
 apply_policy_fragment = runtime_apply_policy_fragment
 
@@ -404,9 +394,6 @@ def merge_advice_state(config: MediaforceConfig, prefix: str, patch: ActionPaylo
             )
         save_advice_state(path, merged)
     return merged
-
-
-_build_run_verdict_payload = runtime_build_run_verdict_payload
 
 
 def _record_run_verdict(config: MediaforceConfig, prefix: str, calibration_payload: dict[str, Any]) -> None:
@@ -749,10 +736,6 @@ def _encode_scheduler_deps() -> EncodeSchedulerDeps:
         default_scheduler_policy=DEFAULT_SCHEDULER_POLICY,
         encode_job_manifest_totals=runtime_encode_job_manifest_totals,
     )
-
-
-def _encode_queue_scheduler_policy(config: MediaforceConfig) -> dict[str, Any]:
-    return runtime_encode_queue_scheduler_policy(config, _encode_scheduler_deps())
 
 
 def _encode_queue_schedule_profiles(config: MediaforceConfig) -> dict[str, dict[str, Any]]:
@@ -1237,10 +1220,6 @@ def _reconcile_encode_jobs(
     runtime_reconcile_encode_jobs(connection, config, encode_queue_runtime_deps(), restart_recovery=restart_recovery)
 
 
-def _encode_job_manifest_totals(job: dict[str, Any]) -> dict[str, Any]:
-    return runtime_encode_job_manifest_totals(job)
-
-
 def _transition_encode_job_failure(
         connection: DBClient,
         config: MediaforceConfig,
@@ -1262,10 +1241,6 @@ def _transition_encode_job_failure(
 def _select_encode_host(connection: DBClient, config: MediaforceConfig, job: dict[str, Any]) -> tuple[
     dict[str, Any] | None, str | None]:
     return runtime_select_encode_host(connection, config, job, encode_queue_runtime_deps())
-
-
-def _dispatch_calibration_job(config: MediaforceConfig, job_payload: dict[str, Any]) -> None:
-    runtime_dispatch_calibration_job(config, job_payload, _calibration_queue_runtime_deps())
 
 
 def _start_calibration_queue_worker(
@@ -1295,10 +1270,6 @@ def _calibration_queue_worker_loop(
         logger=LOGGER,
         stop_event=stop_event,
     )
-
-
-def _process_calibration_queue_once(*, config_path: Path) -> None:
-    runtime_process_calibration_queue_once(config_path=config_path, deps=_calibration_queue_runtime_deps())
 
 
 def _mark_calibration_submission_complete(job_id: str) -> None:
@@ -1727,16 +1698,6 @@ def _encode_queue_worker_loop(
     )
 
 
-def _process_encode_queue_once(*, config_path: Path) -> None:
-    runtime_process_encode_queue_once(config_path=config_path, deps=encode_queue_runtime_deps())
-
-
-def _load_next_runnable_encode_job(
-        connection: DBClient, config: MediaforceConfig
-) -> dict[str, Any] | None:
-    return runtime_load_next_runnable_encode_job(connection, config, encode_queue_runtime_deps())
-
-
 def _unregister_encode_process_controller(
         job_id: str,
         controller: ManagedProcessController,
@@ -1903,20 +1864,6 @@ def wait_for_periodic_cleanup_threads() -> None:
             if not PERIODIC_CLEANUP_THREADS:
                 return
             PERIODIC_CLEANUP_THREADS_CONDITION.wait()
-
-
-def _snapshot_staged_artifact(connection: DBClient, library_item_id: int) -> dict[str, Any] | None:
-    return runtime_snapshot_staged_artifact(connection, library_item_id, CALIBRATION_STAGED_ARTIFACT_COLUMNS)
-
-
-def _restore_staged_artifact(
-        connection: DBClient, library_item_id: int, snapshot: dict[str, Any] | None
-) -> None:
-    runtime_restore_staged_artifact(connection, library_item_id, snapshot, CALIBRATION_STAGED_ARTIFACT_COLUMNS)
-
-
-def _remove_path(path: Path | None) -> None:
-    runtime_remove_path(path)
 
 
 def _start_scan_job_thread(
@@ -2419,8 +2366,8 @@ def _folder_review_badge(
     if calibration is None:
         return {"label": None, "tone": None}
 
-    review_gate = review_gate(calibration)
-    if review_gate.get("status") == "accepted":
+    gate = review_gate(calibration)
+    if gate.get("status") == "accepted":
         return {"label": "Approved draft", "tone": "ok"}
 
     if bool(calibration.get("browser_review_ready")):

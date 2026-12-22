@@ -1728,7 +1728,6 @@ def _preferred_env(*names: str, default: str | None = None) -> str | None:
     return default
 
 
-# Reads each folder as saved; the approval resolver also finds kind approvals through it.
 def _request_triggers_periodic_cleanup(method: str, path: str = "") -> bool:
     return method.upper() not in {"GET", "HEAD", "OPTIONS"} and path.rstrip("/") not in {
         CHILD_RECOVERY_PREVIEW_PATH,

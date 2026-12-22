@@ -405,42 +405,7 @@ class EngineActions:
 
 
     def _recent_tuning_sessions(self, connection: DBClient, prefix: str, limit: int = 8) -> list[dict[str, Any]]:
-        return recent_tuning_sessions(connection, prefix, load_json_object_fn=self._load_json_object, limit=limit)
-
-
-    @staticmethod
-    def _proposal_signal_copy(
-            note: str,
-            operator_request: dict[str, Any] | None,
-            has_calibration: bool,
-            request_disposition: str | None = None,
-    ) -> str:
-        return proposal_signal_copy(note, operator_request, has_calibration, request_disposition)
-
-
-    @staticmethod
-    def _load_json_object(raw: str) -> dict[str, Any]:
-        return load_json_object(raw)
-
-
-    @staticmethod
-    def _proposal_alignment_issue(
-            *,
-            operator_request: dict[str, Any] | None,
-            request_disposition: str | None,
-            current_policy: dict[str, Any],
-            preview_policy: dict[str, Any],
-            allow_measured_size_quality_tradeoff: bool = False,
-            allow_measured_size_quality_increase: bool = False,
-    ) -> str | None:
-        return proposal_alignment_issue(
-            operator_request=operator_request,
-            request_disposition=request_disposition,
-            current_policy=current_policy,
-            preview_policy=preview_policy,
-            allow_measured_size_quality_tradeoff=allow_measured_size_quality_tradeoff,
-            allow_measured_size_quality_increase=allow_measured_size_quality_increase,
-        )
+        return recent_tuning_sessions(connection, prefix, load_json_object_fn=load_json_object, limit=limit)
 
 
     def _operator_requested_experiment_for_config(
@@ -475,9 +440,9 @@ class EngineActions:
             metric_support=engine_runtime.metric_support,
             maybe_seed_baseline_policy=engine_runtime.maybe_seed_baseline_policy,
             seed_advice_payload=engine_runtime.seed_advice_payload,
-            proposal_alignment_issue=self._proposal_alignment_issue,
+            proposal_alignment_issue=proposal_alignment_issue,
             now_iso=engine_runtime.now_iso,
-            proposal_signal_copy=self._proposal_signal_copy,
+            proposal_signal_copy=proposal_signal_copy,
             proposal_context_snapshot=engine_runtime.read_proposal_context,
             save_pending_proposal=engine_runtime.write_pending_proposal,
             pending_proposal_public_view=engine_runtime.pending_proposal_facts,
