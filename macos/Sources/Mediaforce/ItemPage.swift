@@ -13,7 +13,9 @@ struct ItemPage: View {
     @State private var requestedOriginal: ItemFacts.File.ID?
     @State private var facts: ItemFacts?
     @State private var work: SampleFacts?
-    @State private var show: TVShowsFacts.Show?
+    private var show: TVShowsFacts.Show? {
+        model.titles[.tv]?.facts?.shows?.first { $0.showPrefix == prefix }
+    }
     @State private var refreshFailed = false
     @State private var notice: ActionNotice?
     @State private var replacement: (file: ItemFacts.File, target: String, confirmation: String)?
@@ -31,6 +33,9 @@ struct ItemPage: View {
             // A season names its show; a show's own page is already named by it.
             .navigationSubtitle(facts.flatMap { $0.kind == "tv_series" ? nil : $0.show } ?? "")
             .task(id: prefix) { await watch() }
+            .task(id: facts?.kind) {
+                if facts?.kind == "tv_series", let tv = model.titles[.tv] { await model.follow(tv) }
+            }
             .alert(item: $notice) { notice in
                 Alert(title: Text(notice.title), message: Text(notice.message))
             }
@@ -327,10 +332,6 @@ struct ItemPage: View {
         // The season's own next step, read the same way the sample page reads it; none for a plain folder.
         // A show is sampled season by season, so its page leaves each season's step to its row.
         work = facts?.kind == "tv_series" ? nil : try? await model.client.sample(prefix)
-        // A whole show's page lists its seasons, each with its own next step.
-        if facts?.kind == "tv_series" {
-            show = (try? await model.client.tvShows())?.shows.first { $0.showPrefix == prefix } ?? show
-        }
     }
 
     private func decideMotion(_ facts: ItemFacts, compress: Bool) async {

@@ -83,6 +83,12 @@ class AppSummaryRead:
         self, name: str, payload: Callable[[], dict[str, Any]], external_inputs: Callable[[DBClient], object],
         *, include: Collection[str] | None = None, exclude: Collection[str] = (),
     ) -> None:
+        self.add_topics({name: payload}, external_inputs, include=include, exclude=exclude)
+
+    def add_topics(
+        self, builders: dict[str, Callable[[], dict[str, Any]]], external_inputs: Callable[[DBClient], object],
+        *, include: Collection[str] | None = None, exclude: Collection[str] = (),
+    ) -> None:
         def inputs(connection: DBClient) -> object:
             tokens = self._calculations.committed_inputs(connection, exclude=exclude)
             return (
@@ -90,7 +96,8 @@ class AppSummaryRead:
                 external_inputs(connection),
             )
 
-        self._topics[name] = FactTopic(MainWindowRead(payload, keep_current=True, serialize=self._serialize), inputs)
+        for name, payload in builders.items():
+            self._topics[name] = FactTopic(MainWindowRead(payload, keep_current=True, serialize=self._serialize), inputs)
 
     def _serialize(self, revision: int, facts: dict[str, Any]) -> JSONResponse:
         headers = {"Cache-Control": "no-store", "X-Mediaforce-Revision": str(revision)}
@@ -109,9 +116,12 @@ class AppSummaryRead:
         if clock_reversed:
             self.invalidate()
         topics = self._topics.items() if only is None else [(only, self._topics[only])]
+        observations: dict[Callable[[DBClient], object], object] = {}
         for name, topic in topics:
             try:
-                inputs = topic.inputs(connection)
+                if topic.inputs not in observations:
+                    observations[topic.inputs] = topic.inputs(connection)
+                inputs = observations[topic.inputs]
             except (OSError, SQLAlchemyError):
                 if not topic.unavailable:
                     LOGGER.exception("Unable to observe app facts for %s", name)

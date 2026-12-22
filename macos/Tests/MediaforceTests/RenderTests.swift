@@ -189,7 +189,7 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         let path = request.url!.path
         let body = path.hasPrefix("/api/app/posters/")
             ? StandInPoster.png(String(path.dropFirst("/api/app/posters/".count)))
-            : payload(path).map { Data($0.utf8) }
+            : payload(path).map { Self.librarySized(path, Data($0.utf8)) }
         let response = HTTPURLResponse(url: request.url!, statusCode: body == nil ? 404 : 200,
                                        httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -197,12 +197,46 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
 
+    private static func librarySized(_ path: String, _ body: Data) -> Data {
+        let catalog: [String: (String, Int, String, String)] = [
+            "/api/app/facts/library-tv": ("shows", 240, "show_prefix", "show"),
+            "/api/app/facts/library-movies": ("items", 1400, "prefix", "title"),
+            "/api/app/facts/library-other": ("items", 120, "prefix", "title"),
+        ]
+        guard let (key, count, prefixKey, nameKey) = catalog[path],
+              var reply = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              var payload = reply["facts"] as? [String: Any],
+              let rows = payload[key] as? [[String: Any]], let template = rows.first else { return body }
+        payload[key] = rows + (1...count).map { index in
+            let prefix = "fixture/Title \(index)"
+            var row = template
+            row[prefixKey] = prefix
+            row[nameKey] = "Title \(index)"
+            row["bytes"] = 100_000 + index
+            if let seasons = row["seasons"] as? [[String: Any]] {
+                row["seasons"] = (1...5).map { season in
+                    seasons[0].merging(["prefix": "\(prefix)/Season \(season)", "season": season]) { _, value in value }
+                }
+            }
+            return row
+        }
+        reply["facts"] = payload
+        return (try? JSONSerialization.data(withJSONObject: reply)) ?? body
+    }
+
     func payload(_ path: String) -> String? {
         switch path {
+        case "/api/app/facts/library":
+            var facts = try! JSONSerialization.jsonObject(with: Data(Self.busierDay.utf8)) as! [String: Any]
+            facts["approved_not_started"] = (facts["samples"] as? [String: Any])?["approved_not_started"]
+            facts = facts.filter { ["library", "approved_not_started", "biggest_not_started", "events"].contains($0.key) }
+            return Self.topic(String(decoding: try! JSONSerialization.data(withJSONObject: facts), as: UTF8.self))
+        case "/api/app/facts/kinds", "/api/app/facts/library-tv", "/api/app/facts/library-movies", "/api/app/facts/library-other":
+            return payload(String(path.split(separator: "/").last!)).map { Self.topic($0) }
         case "/api/app/summary":
-            payload("/api/app/main-window").map { #"{"instance":"render","revision":1,"facts":\#($0)}"# }
-        case "/api/app/main-window": Self.busierDay
-        case "/api/app/kinds": """
+            return payload("/api/app/main-window").map { #"{"instance":"render","revision":1,"facts":\#($0)}"# }
+        case "/api/app/main-window": return Self.busierDay
+        case "kinds": return """
             {"kinds": [{"kind": "cartoon", "one_time": true, "seasons": 1, "waiting_bytes": 1000,
                         "shows": [], "settings": [], "season_approved_shows": ["movies/Orbit (2026)"], "approval": null, "sample_season": null},
                        {"kind": "live_action", "one_time": false, "seasons": 41, "waiting_bytes": 684000000000,
@@ -214,36 +248,40 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
                                   {"prefix": "tv/Angel", "seasons": 5, "waiting_bytes": 20000000000, "sample_season": "tv/Angel/Season 1"}],
                         "settings": [], "approval": null, "sample_season": "tv/Futurama/Season 5"}], "left_out": []}
             """
-        case "/api/app/tv-shows": """
+        case "library-tv": return """
             {"shows": [{"show_prefix": "tv/Lucifer", "show": "Lucifer", "season_count": 1, "episode_count": 16,
                         "bytes": 60000000000, "estimated_saved_bytes": 50000000000, "seasons": [{"prefix": "tv/Lucifer/Season 2", "season": 2,
                         "episode_count": 16, "bytes": 60000000000, "needs_you": true, "state": "ready_to_compare"}]}]}
             """
-        case "/api/app/items/movies/Example": Self.extrasOnlyMovie
-        case "/api/app/samples/movies/Example": SampleTests.facts(state: "extras_only", action: nil)
-        case "/api/app/movies": """
-            {"movies": [{"prefix": "movies/Example", "title": "Example", "file_count": 1, "bytes": 10000000000, "estimated_saved_bytes": 6000000000, "state": "extras_only", "needs_you": true},
+        case "/api/app/items/movies/Example": return Self.extrasOnlyMovie
+        case "/api/app/samples/movies/Example": return SampleTests.facts(state: "extras_only", action: nil)
+        case "library-movies": return """
+            {"items": [{"prefix": "movies/Example", "title": "Example", "file_count": 1, "bytes": 10000000000, "estimated_saved_bytes": 6000000000, "state": "extras_only", "needs_you": true},
                         {"prefix":"movies/Orbit", "title":"Orbit", "file_count":1, "bytes":2000, "state":"ready"}]}
             """
-        case "/api/app/other": """
+        case "library-other": return """
             {"items": [{"prefix": "other/Example", "title": "Example", "file_count": 1, "bytes": 1000, "estimated_saved_bytes": 400, "state": "ready"}], "truncated": false}
             """
-        case "/api/app/facts/computers": #"{"instance":"fixture","revision":1,"facts":\#(ComputerFixTests.payload)}"#
-        case "/api/app/facts/forecast": #"{"instance":"fixture","revision":1,"facts":\#(ActivityTests.payload)}"#
-        case "/api/app/facts/running": #"{"instance":"fixture","revision":1,"facts":\#(ComputerFixTests.running)}"#
-        case "/api/completed": "{\"folders\": []}"
-        case "/api/archive-cleanup": "{\"file_count\": 12, \"total_size_bytes\": 53000000000}"
-        case "/api/app/settings/library": SettingsTests.serverFacts
-        case "/api/app/settings/computers": SettingsTests.computerFacts
-        case "/api/app/settings/metadata": SettingsTests.metadataFacts
-        case "/api/app/settings/metadata/connections": SettingsTests.metadataConnections
-        case "/api/app/settings/compression": SettingsTests.compressionFacts
-        case "/api/app/samples/tv/Lucifer/Season 2": Self.missingClips
-        case let path where path.hasPrefix("/api/app/samples/"): SampleTests.facts()
+        case "/api/app/facts/computers": return #"{"instance":"fixture","revision":1,"facts":\#(ComputerFixTests.payload)}"#
+        case "/api/app/facts/forecast": return #"{"instance":"fixture","revision":1,"facts":\#(ActivityTests.payload)}"#
+        case "/api/app/facts/running": return #"{"instance":"fixture","revision":1,"facts":\#(ComputerFixTests.running)}"#
+        case "/api/completed": return "{\"folders\": []}"
+        case "/api/archive-cleanup": return "{\"file_count\": 12, \"total_size_bytes\": 53000000000}"
+        case "/api/app/settings/library": return SettingsTests.serverFacts
+        case "/api/app/settings/computers": return SettingsTests.computerFacts
+        case "/api/app/settings/metadata": return SettingsTests.metadataFacts
+        case "/api/app/settings/metadata/connections": return SettingsTests.metadataConnections
+        case "/api/app/settings/compression": return SettingsTests.compressionFacts
+        case "/api/app/samples/tv/Lucifer/Season 2": return Self.missingClips
+        case let path where path.hasPrefix("/api/app/samples/"): return SampleTests.facts()
         case let path where path.hasPrefix("/api/app/items/"):
-            item(String(path.dropFirst("/api/app/items/".count)))
-        default: nil
+            return item(String(path.dropFirst("/api/app/items/".count)))
+        default: return nil
         }
+    }
+
+    static func topic(_ json: String, revision: Int = 1) -> String {
+        #"{"instance":"fixture","revision":\#(revision),"facts":\#(json)}"#
     }
 
     static let extrasOnlyMovie = """
@@ -385,7 +423,7 @@ private final class BrokenRenderServer: RenderFixtureServer, @unchecked Sendable
 
 private final class MissingOptionalRenderServer: RenderFixtureServer, @unchecked Sendable {
     override func payload(_ path: String) -> String? {
-        path.hasPrefix("/api/app/samples/") || ["/api/app/kinds", "/api/app/tv-shows", "/api/app/facts/computers"].contains(path)
+        path.hasPrefix("/api/app/samples/") || ["/api/app/facts/kinds", "/api/app/facts/library", "/api/app/facts/library-tv", "/api/app/facts/computers"].contains(path)
             ? nil : super.payload(path)
     }
 }

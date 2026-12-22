@@ -1,13 +1,13 @@
 import SwiftUI
 
 struct SpaceSavedPage: View {
-    let facts: MainWindowFacts
+    let facts: SavingsFacts
     let model: MainWindowModel
     let revealBackups: Bool
     let openItem: (String) -> Void
     @State private var highlighted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var listing = MediaListing()
+    private var listing: MediaListing { MediaListing(model: model) }
     @State private var cleanup: CleanupFolder?
     @State private var shows: [SpaceSavedFacts.Show]?
     @State private var refreshFailed = false
@@ -24,7 +24,7 @@ struct SpaceSavedPage: View {
                         StaleNotice(connection: .failing, lastHeard: lastHeard)
                             .padding(.horizontal, -34)
                     }
-                    SavingsSummary(facts: facts, listing: listing, machines: model.computers, posters: model.posters,
+                    SavingsSummary(facts: facts, totals: model.library.facts?.library ?? .empty, listing: listing, machines: model.computers, posters: model.posters,
                                    backupBytes: backupFolder.totalSizeBytes)
                     VStack(alignment: .leading, spacing: 18) {
                         DeleteBackups(status: BackupsStatus(cleanup: backupFolder, asking: asking), model: model,
@@ -53,7 +53,8 @@ struct SpaceSavedPage: View {
                 }
             }
         }
-        .task { await listing.watch(model.client, kind: .everything) }
+        .task { await listing.follow() }
+        .task { await model.follow(model.library) }
         .task { await model.follow(model.computers) }
         .task(id: facts.originalBackups.count) { await watch() }
         .task(id: deleting) { await followDeletion() }

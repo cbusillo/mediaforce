@@ -1,11 +1,7 @@
-import json
 from typing import Any
 
-from fastapi import FastAPI
-from starlette.routing import Route
 
-from mediaforce.web.routes.app_window import register_app_window_routes
-from mediaforce.web.runtime.app_window import movies_payload
+from mediaforce.web.runtime.app_window import catalog_title_facts
 
 
 def _title(prefix: str, *, lane: str | None = "encode", state: str | None = "encode_candidates", size: int = 1000,
@@ -27,12 +23,12 @@ def _title(prefix: str, *, lane: str | None = "encode", state: str | None = "enc
 
 
 def test_movies_list_biggest_first_with_their_estimates() -> None:
-    movies = movies_payload([
+    movies = catalog_title_facts([
         _title("movies/Alien (1979)", size=3000, reclaim=2000),
         _title("movies/Heat (1995)", size=9000, reclaim=None),
         _title("movies/Up (2009)", size=500, loading=True),
         {"prefix": ""},
-    ])["movies"]
+    ])["items"]
 
     assert [movie["prefix"] for movie in movies] == ["movies/Heat (1995)", "movies/Alien (1979)", "movies/Up (2009)"]
     assert [movie["estimated_saved_bytes"] for movie in movies] == [None, 2000, None]
@@ -40,18 +36,5 @@ def test_movies_list_biggest_first_with_their_estimates() -> None:
 
 def test_a_finished_movie_has_no_remaining_savings_to_estimate() -> None:
     title = _title("movies/Alien (1979)", state="complete", lane="complete", reclaim=None)
-    assert movies_payload([title])["movies"][0]["estimated_saved_bytes"] == 0
-    assert movies_payload([title | {"details_loading": True}])["movies"][0]["estimated_saved_bytes"] is None
-
-
-def test_the_route_serves_the_movies() -> None:
-    app = FastAPI()
-    register_app_window_routes(
-        app, main_window_payload=dict, tv_shows_payload=dict,
-        movies_payload=lambda: movies_payload([_title("movies/Heat (1995)")]), other_media_payload=dict,
-        sample_payload=lambda _prefix: None, approve_sample_action=lambda *_args: {}, make_sample_action=lambda *_args: {},
-        compress_season_action=lambda _prefix: {},
-    )
-    endpoint = next(route.endpoint for route in app.routes if isinstance(route, Route) and route.path == "/api/app/movies")
-    response = endpoint()
-    assert [movie["prefix"] for movie in json.loads(response.body)["movies"]] == ["movies/Heat (1995)"]
+    assert catalog_title_facts([title])["items"][0]["estimated_saved_bytes"] == 0
+    assert catalog_title_facts([title | {"details_loading": True}])["items"][0]["estimated_saved_bytes"] is None

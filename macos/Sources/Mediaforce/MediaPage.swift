@@ -32,7 +32,7 @@ struct MediaPage: View {
     var showEverything: () -> Void = {}
     @AppStorage("mediaPageView") private var view = MediaView.table
     @State private var search = ""
-    @State private var listing = MediaListing()
+    private var listing: MediaListing { MediaListing(model: model, kind: scope.kind) }
     @State var stateGroup: LibraryStateGroup?
     let openItem: (String) -> Void
 
@@ -42,8 +42,8 @@ struct MediaPage: View {
         PageFrame(title: scope.title,
                   subtitle: listing.hasLoaded || !rows.isEmpty ? Words.shown(visible.count, of: rows.count, "item") : "",
                   scrolls: view != .table) {
-            if case .library(let kind) = scope, kind != .everything, let facts = model.facts {
-                StorageBar(facts: facts, kind: kind, listing: listing)
+            if case .library(let kind) = scope, kind != .everything, let library = model.library.facts?.library {
+                StorageBar(library: library, saved: model.summary?.spaceSaved.bytes ?? 0, kind: kind, listing: listing)
             }
             if rows.contains(where: { $0.state == .cannotCompressYet }) {
                 Text(Words.cannotCompressVRYet).foregroundStyle(.secondary)
@@ -89,7 +89,9 @@ struct MediaPage: View {
                 MediaTable(rows: visible, posters: model.posters, open: openItem)
             }
         }
-        .task(id: scope.kind) { await listing.watch(model.client, kind: scope.kind) }
+        .task(id: scope.kind) { await listing.follow() }
+        .task(id: scope.kind) { if scope.kind != .everything { await model.follow(model.library) } }
+        .task { if case .unmeasured = scope { await model.follow(model.kindFacts) } }
     }
 
     private func visibleRows(_ rows: [MediaRow]) -> [MediaRow] {
@@ -123,6 +125,8 @@ enum MediaKind: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    static let libraries: [Self] = [.tv, .movies, .other]
+
     static func libraries(in library: MainWindowFacts.Library) -> [MediaKind] {
         [.tv, .movies] + (library.other.itemCount > 0 ? [.other] : [])
     }
@@ -151,20 +155,19 @@ enum MediaKind: String, CaseIterable, Identifiable, Sendable {
 }
 
 @MainActor
-@Observable
-final class MediaListing {
-    private static let libraryKinds = MediaKind.allCases.filter { $0 != .everything }
-    private var snapshots: [MediaKind: MediaRow.Loaded] = [:]
-    // The libraries this listing reads; an estimate is partial until each has answered.
-    private var expected = libraryKinds
-    private(set) var unavailable: [MediaKind] = []
-    private(set) var loading = true
-
+struct MediaListing {
+    let model: MainWindowModel
+    var kind: MediaKind = .everything
+    private var expected: [MediaKind] { kind == .everything ? MediaKind.libraries : [kind] }
+    private var snapshots: [CatalogFacts] { expected.compactMap { model.titles[$0]?.facts } }
+    var unavailable: [MediaKind] { expected.filter { model.titles[$0]?.failed == true } }
+    var loading: Bool { expected.contains { !hasLoaded($0) && !unavailable.contains($0) } }
     var hasLoaded: Bool { !snapshots.isEmpty }
-    func hasLoaded(_ kind: MediaKind) -> Bool { snapshots[kind] != nil }
-    var truncated: Bool { snapshots.values.contains(where: \.truncated) }
+    func hasLoaded(_ kind: MediaKind) -> Bool { model.titles[kind]?.facts != nil }
+    var truncated: Bool { snapshots.contains { $0.truncated == true } }
     var rows: [MediaRow] {
-        snapshots.values.flatMap(\.rows).sorted { ($0.stateRank, -$0.bytes, $0.id) < ($1.stateRank, -$1.bytes, $1.id) }
+        expected.flatMap { model.titles[$0]?.facts?.rows(for: $0) ?? [] }
+            .sorted { ($0.stateRank, -$0.bytes, $0.id) < ($1.stateRank, -$1.bytes, $1.id) }
     }
 
     // What Mediaforce can't compress yet saves nothing and needs no estimate.
@@ -176,10 +179,10 @@ final class MediaListing {
     }
 
     func savingsEstimate(for kinds: [MediaKind]) -> SavingsEstimate {
-        let selected = kinds.compactMap { snapshots[$0] }
-        let rows = selected.flatMap(\.rows).filter { $0.state != .cannotCompressYet }
+        let selected = kinds.compactMap { model.titles[$0]?.facts }
+        let rows = kinds.flatMap { model.titles[$0]?.facts?.rows(for: $0) ?? [] }.filter { $0.state != .cannotCompressYet }
         let partial = selected.count < kinds.count || unavailable.contains(where: kinds.contains)
-            || selected.contains(where: \.truncated) || rows.contains { !$0.estimateKnown }
+            || selected.contains { $0.truncated == true } || rows.contains { !$0.estimateKnown }
         let sum = rows.reduce(Int64.zero) { $0 + $1.savedBytes }
         return SavingsEstimate(bytes: sum > 0 || !partial ? sum : nil, partial: partial)
     }
@@ -191,38 +194,45 @@ final class MediaListing {
         estimatedSavedBytes.map { savedSoFar + $0 }
     }
 
-    func watch(_ client: MediaforceClient, kind: MediaKind) async {
-        while !Task.isCancelled {
-            await refresh(client, kind: kind)
-            try? await Task.sleep(for: MainWindowModel.refreshInterval)
-        }
-    }
-
-    func refresh(_ client: MediaforceClient, kind: MediaKind) async {
-        let kinds: [MediaKind] = kind == .everything ? Self.libraryKinds : [kind]
-        expected = kinds
-        let results = await withTaskGroup(of: Read.self) { group in
-            for kind in kinds {
-                group.addTask {
-                    do { return Read(kind: kind, loaded: try await MediaRow.load(client, kind: kind)) }
-                    catch { return Read(kind: kind, loaded: nil) }
-                }
+    func follow() async {
+        await withTaskGroup(of: Void.self) { group in
+            for store in expected.compactMap({ model.titles[$0] }) {
+                group.addTask { await model.follow(store) }
             }
-            var results: [Read] = []
-            for await result in group { results.append(result) }
-            return results
         }
-        guard !Task.isCancelled else { return }
-        unavailable = kinds.filter { kind in results.contains { $0.kind == kind && $0.loaded == nil } }
-        for result in results {
-            if let loaded = result.loaded { snapshots[result.kind] = loaded }
-        }
-        loading = false
+    }
+}
+
+struct CatalogFacts: Decodable, Sendable {
+    let shows: [TVShowsFacts.Show]?
+    let items: [Title]?
+    let truncated: Bool?
+
+    struct Title: Decodable, Sendable {
+        let prefix: String
+        let title: String
+        let fileCount: Int
+        let bytes: Int64
+        let estimatedSavedBytes: Int64?
+        let state: String
+        let needsYou: Bool?
+        let tone: String?
     }
 
-    private struct Read: Sendable {
-        let kind: MediaKind
-        let loaded: MediaRow.Loaded?
+    func rows(for kind: MediaKind) -> [MediaRow] {
+        if kind == .tv {
+            return (shows ?? []).map {
+                MediaRow(id: $0.showPrefix, name: $0.show, kind: .tv, detail: Words.count($0.seasonCount, "season"),
+                         bytes: $0.bytes, saved: $0.estimatedSavedBytes, state: $0.stateGroup, seasons: $0.seasons, looseFiles: $0.looseFiles)
+            }
+        }
+        return (items ?? []).map {
+            MediaRow(id: $0.prefix, name: $0.title, kind: kind, detail: Words.count($0.fileCount, "file"),
+                     bytes: $0.bytes, saved: $0.estimatedSavedBytes,
+                     state: LibraryStateGroup(state: $0.state, tone: $0.tone, needsYou: $0.needsYou,
+                                              viewOnly: kind == .other ? .cannotCompressYet : .noActiveWork),
+                     isFinished: $0.state == "finished")
+        }
     }
 }
 
@@ -261,30 +271,6 @@ struct MediaRow: Identifiable, Sendable {
         .sorted { $0.bytes == $1.bytes ? $0.id < $1.id : $0.bytes > $1.bytes }
     }
 
-    struct Loaded: Sendable {
-        let rows: [MediaRow]
-        let truncated: Bool
-    }
-
-    @MainActor
-    static func load(_ client: MediaforceClient, kind: MediaKind = .everything) async throws -> Loaded {
-        async let tv: TVShowsFacts? = kind == .everything || kind == .tv ? client.tvShows() : nil
-        async let movies: MoviesFacts? = kind == .everything || kind == .movies ? client.movies() : nil
-        async let other: OtherMediaFacts? = kind == .everything || kind == .other ? client.otherMedia() : nil
-        let (shows, films, others) = try await (tv, movies, other)
-        let rows = (shows?.shows ?? []).map {
-            MediaRow(id: $0.showPrefix, name: $0.show, kind: .tv, detail: Words.count($0.seasonCount, "season"),
-                     bytes: $0.bytes, saved: $0.estimatedSavedBytes, state: $0.stateGroup, seasons: $0.seasons, looseFiles: $0.looseFiles)
-        } + (films?.movies ?? []).map {
-            MediaRow(id: $0.prefix, name: $0.title, kind: .movies, detail: Words.count($0.fileCount, "file"),
-                     bytes: $0.bytes, saved: $0.estimatedSavedBytes, state: $0.stateGroup, isFinished: $0.state == "finished")
-        } + (others?.items ?? []).map {
-            MediaRow(id: $0.prefix, name: $0.title, kind: .other, detail: Words.count($0.fileCount, "file"),
-                     bytes: $0.bytes, saved: $0.estimatedSavedBytes, state: $0.stateGroup, isFinished: $0.state == "finished")
-        }
-        // What needs the Director comes first, then the biggest.
-        return Loaded(rows: rows.sorted { ($0.stateRank, -$0.bytes) < ($1.stateRank, -$1.bytes) }, truncated: others?.truncated ?? false)
-    }
 }
 
 struct MediaPoster: View {

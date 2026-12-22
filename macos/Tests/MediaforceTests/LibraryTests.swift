@@ -9,7 +9,9 @@ final class LibraryTests: XCTestCase {
         let (client, session) = Self.client(renderLoads: loads)
         defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
         PartialLibraryServer.mode = .complete
-        let rows = try await MediaRow.load(client).rows
+        let listing = MediaListing(model: MainWindowModel(client: client))
+        await listing.refresh()
+        let rows = listing.rows
         let posters = PosterStore(client: client)
         let finished = rows.map { row in
             MainWindowFacts.FinishedSeason(prefix: row.id, showPrefix: row.id, show: row.name, season: row.kind == .tv ? 2 : nil,
@@ -61,7 +63,9 @@ final class LibraryTests: XCTestCase {
           {"season": "tv/Example/Season 1", "media_type": "tv", "waiting_bytes": 50}]}
         """.utf8)).leftOut
         let scope = MediaPage.Scope.unmeasured(items)
-        let library = try await MediaRow.load(client, kind: scope.kind).rows
+        let listing = MediaListing(model: MainWindowModel(client: client), kind: scope.kind)
+        await listing.refresh()
+        let library = listing.rows
         let rows = scope.rows(in: library)
         XCTAssertEqual(rows.map(\.id), items.map(\.prefix))
         XCTAssertEqual(rows.map(\.kind), [.movies, .tv])
@@ -80,7 +84,9 @@ final class LibraryTests: XCTestCase {
         let (client, session) = Self.client()
         defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
         PartialLibraryServer.mode = .complete
-        let rows = try await MediaRow.load(client).rows
+        let listing = MediaListing(model: MainWindowModel(client: client))
+        await listing.refresh()
+        let rows = listing.rows
         let library = SavingsLibrary(rows: rows, sizes: [:])
         let movies = try XCTUnwrap(library.groups.first { $0.unit == .movie })
         XCTAssertEqual(movies.slices.map(\.id), ["films/Example"])
@@ -102,17 +108,17 @@ final class LibraryTests: XCTestCase {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
         let client = MediaforceClient(baseURL: URL(string: "http://mediaforce.invalid")!, session: session)
-        let listing = MediaListing()
+        let listing = MediaListing(model: MainWindowModel(client: client))
         XCTAssertNil(listing.estimatedTotalSavedBytes(savedSoFar: 10))
 
         PartialLibraryServer.mode = .complete
-        await listing.refresh(client, kind: .everything)
+        await listing.refresh()
         XCTAssertEqual(listing.estimatedTotalSavedBytes(savedSoFar: 10), 160)
         XCTAssertFalse(listing.estimateIsPartial)
         let complete = Self.estimateValue(listing)
 
         PartialLibraryServer.mode = .partial
-        await listing.refresh(client, kind: .everything)
+        await listing.refresh()
         XCTAssertEqual(listing.estimatedTotalSavedBytes(savedSoFar: 10), 140)
         XCTAssertTrue(listing.estimateIsPartial)
         let partial = Self.estimateValue(listing)
@@ -124,18 +130,18 @@ final class LibraryTests: XCTestCase {
         )
 
         PartialLibraryServer.mode = .truncated
-        await listing.refresh(client, kind: .everything)
+        await listing.refresh()
         XCTAssertEqual(listing.estimatedTotalSavedBytes(savedSoFar: 10), 140)
         XCTAssertTrue(listing.estimateIsPartial)
         XCTAssertTrue(listing.truncated)
 
         PartialLibraryServer.mode = .failing
-        await listing.refresh(client, kind: .everything)
+        await listing.refresh()
         XCTAssertEqual(listing.estimatedTotalSavedBytes(savedSoFar: 10), 140)
         XCTAssertTrue(listing.estimateIsPartial)
 
         PartialLibraryServer.mode = .empty
-        await listing.refresh(client, kind: .everything)
+        await listing.refresh()
         XCTAssertEqual(listing.estimatedTotalSavedBytes(savedSoFar: 10), 10)
         XCTAssertFalse(listing.estimateIsPartial)
         XCTAssertEqual(
@@ -153,15 +159,15 @@ final class LibraryTests: XCTestCase {
     func testOneLibrarysListTotalsItsOwnEstimatesAndSaysWhenSomeAreMissing() async throws {
         let (client, session) = Self.client()
         defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
-        let listing = MediaListing()
+        let listing = MediaListing(model: MainWindowModel(client: client), kind: .movies)
 
         PartialLibraryServer.mode = .complete
-        await listing.refresh(client, kind: .movies)
+        await listing.refresh()
         XCTAssertEqual(listing.estimatedSavedBytes, 30)
         XCTAssertFalse(listing.estimateIsPartial, "Every movie has an estimate, so the Movies total is complete")
 
         PartialLibraryServer.mode = .populated
-        await listing.refresh(client, kind: .movies)
+        await listing.refresh()
         XCTAssertNil(listing.estimatedSavedBytes, "A movie with no estimate leaves the Movies total unknown")
         XCTAssertTrue(listing.estimateIsPartial)
         XCTAssertEqual(Words.canSave(try XCTUnwrap(listing.rows.first)), Words.notKnownYet)
@@ -172,15 +178,15 @@ final class LibraryTests: XCTestCase {
         let (client, session) = Self.client()
         defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
         PartialLibraryServer.mode = .viewOnlyOther
-        let listing = MediaListing()
-        await listing.refresh(client, kind: .everything)
+        let listing = MediaListing(model: MainWindowModel(client: client))
+        await listing.refresh()
         XCTAssertEqual(listing.rows.filter { $0.kind == .other }.map(\.state), [.cannotCompressYet])
         XCTAssertFalse(listing.rows.contains { $0.kind == .other && $0.state == .readyToCompress })
         XCTAssertFalse(listing.estimateIsPartial, "Files Mediaforce can't compress yet need no estimate")
         XCTAssertEqual(listing.estimatedTotalSavedBytes(savedSoFar: 10), 140)
 
-        let vr = MediaListing()
-        await vr.refresh(client, kind: .other)
+        let vr = MediaListing(model: listing.model, kind: .other)
+        await vr.refresh()
         XCTAssertFalse(vr.canCompressAny, "VR & 3D shows no Can save total rather than a zero")
         XCTAssertEqual(Words.canSave(try XCTUnwrap(vr.rows.first)), "")
     }
@@ -200,8 +206,8 @@ final class LibraryTests: XCTestCase {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let client = MediaforceClient(baseURL: URL(string: "http://mediaforce.invalid")!, session: session)
-        let listing = MediaListing()
-        await listing.refresh(client, kind: .everything)
+        let listing = MediaListing(model: MainWindowModel(client: client))
+        await listing.refresh()
         XCTAssertEqual(listing.unavailable, [.tv])
         XCTAssertFalse(listing.hasLoaded(.tv))
         XCTAssertTrue(listing.hasLoaded(.movies))
@@ -217,17 +223,17 @@ final class LibraryTests: XCTestCase {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel(); PartialLibraryServer.mode = .populated }
         let client = MediaforceClient(baseURL: URL(string: "http://mediaforce.invalid")!, session: session)
-        let listing = MediaListing()
-        await listing.refresh(client, kind: .movies)
+        let listing = MediaListing(model: MainWindowModel(client: client), kind: .movies)
+        await listing.refresh()
         let previous = listing.rows.map(\.id)
         XCTAssertFalse(previous.isEmpty)
         PartialLibraryServer.mode = .failing
-        await listing.refresh(client, kind: .movies)
+        await listing.refresh()
         XCTAssertEqual(listing.rows.map(\.id), previous)
         XCTAssertEqual(listing.unavailable, [.movies])
         XCTAssertTrue(listing.hasLoaded(.movies))
         PartialLibraryServer.mode = .empty
-        await listing.refresh(client, kind: .movies)
+        await listing.refresh()
         XCTAssertTrue(listing.rows.isEmpty)
         XCTAssertTrue(listing.unavailable.isEmpty)
         XCTAssertTrue(listing.hasLoaded(.movies))
@@ -244,48 +250,58 @@ private final class PartialLibraryServer: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let body: String
         switch request.url?.path {
-        case "/api/app/tv-shows" where Self.mode == .empty:
+        case "/api/app/facts/library-tv" where Self.mode == .empty:
             body = "{\"shows\": []}"
-        case "/api/app/tv-shows" where [.complete, .partial, .truncated, .viewOnlyOther].contains(Self.mode):
+        case "/api/app/facts/library-tv" where [.complete, .partial, .truncated, .viewOnlyOther].contains(Self.mode):
             body = """
             {"shows": [{"show_prefix": "tv/Example", "show": "A show", "season_count": 1, "episode_count": 1,
                         "bytes": 150, "estimated_saved_bytes": 100, "seasons": [{"prefix": "tv/Example/Season 1", "season": 1, "episode_count": 1, "bytes": 150, "needs_you": true}]}]}
             """
-        case "/api/app/movies":
+        case "/api/app/facts/library-movies":
             if Self.mode == .failing {
                 client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
                 return
             }
             if Self.mode == .empty {
-                body = "{\"movies\": []}"
+                body = "{\"items\": []}"
                 break
             }
             let estimate = Self.mode == .populated ? "null" : "30"
             body = """
-            {"movies": [{"prefix": "films/Example", "title": "A movie", "file_count": 1,
+            {"items": [{"prefix": "films/Example", "title": "A movie", "file_count": 1,
                          "bytes": 70, "state": "ready", "estimated_saved_bytes": \(estimate)}]}
             """
-        case "/api/app/other" where [.complete, .partial].contains(Self.mode):
+        case "/api/app/facts/library-other" where [.complete, .partial].contains(Self.mode):
             body = """
             {"items": [{"prefix": "other/Example", "title": "A folder", "file_count": 1,
                         "bytes": 50, "state": "ready", "estimated_saved_bytes": \(Self.mode == .partial ? "null" : "20")}], "truncated": false}
             """
-        case "/api/app/other" where Self.mode == .truncated: body = "{\"items\": [], \"truncated\": true}"
-        case "/api/app/other" where Self.mode == .viewOnlyOther:
+        case "/api/app/facts/library-other" where Self.mode == .truncated: body = "{\"items\": [], \"truncated\": true}"
+        case "/api/app/facts/library-other" where Self.mode == .viewOnlyOther:
             body = """
             {"items": [{"prefix": "other/VR", "title": "A VR folder", "file_count": 3,
                         "bytes": 90, "state": "view_only", "estimated_saved_bytes": null}], "truncated": false}
             """
-        case "/api/app/other": body = "{\"items\": [], \"truncated\": false}"
+        case "/api/app/facts/library-other": body = "{\"items\": [], \"truncated\": false}"
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocol(self, didLoad: Data(RenderFixtureServer.topic(body).utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 
     override func stopLoading() {}
+}
+
+
+@MainActor
+extension MediaListing {
+    func refresh() async {
+        for kind in (kind == .everything ? MediaKind.libraries : [kind]) {
+            await model.titles[kind]?.refresh(model.client, reconcile: false, retry: false).value
+        }
+    }
 }

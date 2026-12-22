@@ -50,7 +50,8 @@ struct SavingsHistory: Decodable, Sendable {
 }
 
 struct SavingsSummary: View {
-    let facts: MainWindowFacts
+    let facts: SavingsFacts
+    let totals: MainWindowFacts.Library
     let listing: MediaListing
     let machines: TopicFacts<ComputersFacts>
     let posters: PosterStore
@@ -58,7 +59,6 @@ struct SavingsSummary: View {
 
     var body: some View {
         let saved = facts.spaceSaved.bytes
-        let totals = facts.library
         let after = totals.tv.totalBytes - totals.tv.originalBytes + totals.movies.totalBytes - totals.movies.originalBytes
             + totals.other.totalBytes - totals.other.originalBytes
         VStack(alignment: .leading, spacing: 30) {
@@ -102,17 +102,17 @@ struct SavingsSummary: View {
         let saved = facts.spaceSaved.bytes
         let tv = listing.savingsEstimate(for: [.tv]).bytes
         let movies = listing.savingsEstimate(for: [.movies]).bytes
-        let compressedOther = facts.library.other.totalBytes - facts.library.other.originalBytes
-        let current = facts.library.tv.totalBytes + facts.library.movies.totalBytes + compressedOther
+        let compressedOther = totals.other.totalBytes - totals.other.originalBytes
+        let current = totals.tv.totalBytes + totals.movies.totalBytes + compressedOther
         let kept = max(0, current - (tv ?? 0) - (movies ?? 0))
         let reclaimed = max(0, saved - backupBytes)
         var segments = [
             Segment(label: backupBytes > 0 ? "Space back" : "Saved", bytes: reclaimed, color: .green,
                     tip: "\(Words.size(saved)) saved by compression, with \(Words.size(backupBytes)) still in original backups"),
             Segment(label: "TV shows to go", bytes: tv, color: .blue,
-                    tip: "At least \(tv.map(Words.size) ?? "—") still to get back from \(Words.count(facts.library.tv.showCount, "show"))"),
+                    tip: "At least \(tv.map(Words.size) ?? "—") still to get back from \(Words.count(totals.tv.showCount, "show"))"),
             Segment(label: "Movies to go", bytes: movies, color: .purple,
-                    tip: "At least \(movies.map(Words.size) ?? "—") still to get back from \(Words.count(facts.library.movies.titleCount, "movie"))")
+                    tip: "At least \(movies.map(Words.size) ?? "—") still to get back from \(Words.count(totals.movies.titleCount, "movie"))")
         ]
         if backupBytes > 0 {
             segments.append(Segment(label: Words.originalBackups, bytes: backupBytes, color: Color(nsColor: .systemPink),

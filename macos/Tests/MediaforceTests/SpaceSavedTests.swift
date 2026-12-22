@@ -12,10 +12,11 @@ final class SpaceSavedTests: XCTestCase {
         let client = MediaforceClient(baseURL: URL(string: "https://mediaforce.invalid")!, session: session)
         let model = MainWindowModel(client: client)
         let facts = try await client.facts()
-        let listing = MediaListing()
-        await listing.refresh(client, kind: .everything)
+        let listing = MediaListing(model: model)
+        await listing.refresh()
+        let library = try await client.readFacts(LibraryFacts.self, topic: "library", reconcile: false).facts.library
         func segments(_ bytes: Int64) -> [SavingsSummary.Segment] {
-            SavingsSummary(facts: facts, listing: listing, machines: model.computers, posters: model.posters,
+            SavingsSummary(facts: facts, totals: library, listing: listing, machines: model.computers, posters: model.posters,
                            backupBytes: bytes).segments
         }
         let waiting = segments(500)

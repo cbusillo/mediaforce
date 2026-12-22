@@ -264,7 +264,7 @@ class KindAwareLoader:
         snapshot = _request_kind_contents.get()
         contents = snapshot[1] if snapshot is not None and snapshot[0] is config else None
         saved = contents.kind_approvals if contents else {kind: load_kind_approval(config, kind) for kind in APPROVABLE_KINDS}
-        load = contents.load_calibration if contents else self._load
+        load = snapshot[3] if contents and snapshot is not None else self._load
         approved = [kind for kind, approval in saved.items() if holds_approval(approval)]
         season = season_prefix_of(config, rel_path) if approved else None
         if season is None:
@@ -674,15 +674,21 @@ class _KindContents:
     title_samples: dict[str, dict[str, Any]]
     failed_seasons: set[str]
     kind_approvals: dict[str, dict[str, Any] | None]
-    load_calibration: LoadCalibrationState
 
 
-_request_kind_contents: ContextVar[tuple[MediaforceConfig, _KindContents, DBClient] | None] = ContextVar("kind_contents", default=None)
+_request_kind_contents: ContextVar[tuple[MediaforceConfig, _KindContents, DBClient, LoadCalibrationState] | None] = ContextVar("kind_contents", default=None)
 
 
 @contextmanager
-def kind_snapshot(connection: DBClient, config: MediaforceConfig, load: LoadCalibrationState) -> Iterator[None]:
-    token = _request_kind_contents.set((config, _kind_contents(connection, config, load), connection))
+def kind_snapshot(
+        connection: DBClient, config: MediaforceConfig, load: LoadCalibrationState, *, inputs: object | None = None,
+) -> Iterator[None]:
+    load = cached_calibration_loader(load)
+    build = lambda: _kind_contents(connection, config, load)
+    contents = build() if inputs is None else reuse_library_calculation(
+        connection, "app_kind_contents", (), inputs, build, copy_result=lambda result: result,
+    )
+    token = _request_kind_contents.set((config, contents, connection, load))
     try:
         yield
     finally:
@@ -697,7 +703,6 @@ def _kind_contents(connection: DBClient, config: MediaforceConfig, load_calibrat
     def folders_only(loader_config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
         return load_calibration_state(loader_config, prefix)
 
-    load_calibration_state = cached_calibration_loader(load_calibration_state)
     library_types = offered_library_types(config)
     episodes = _tv_episodes(connection, config)
     seasons = {season for files in episodes.values() for path, _ in files if (season := look_group(library_types, path)) is not None}
@@ -734,7 +739,7 @@ def _kind_contents(connection: DBClient, config: MediaforceConfig, load_calibrat
     measured_kinds.update(kinds_by_season)
     return _KindContents(episodes, approvals_by_show, report, {**fallback, **newest}, measured_kinds,
                          {job["prefix"]: job for job in samples}, failed,
-                         kind_approvals, load_calibration_state)
+                         kind_approvals)
 
 
 def kinds_payload(
@@ -750,7 +755,9 @@ def kinds_payload(
     Such a show's own seasons follow its approval, so it is never among the shows the kind covers.
     """
 
-    contents = _kind_contents(connection, config, load_calibration_state)
+    snapshot = _request_kind_contents.get()
+    load = snapshot[3] if snapshot is not None and snapshot[0] is config else cached_calibration_loader(load_calibration_state)
+    contents = _kind_contents(connection, config, load)
     episodes, approvals_by_show, report = contents.episodes, contents.approvals, contents.report
     kinds_by_season = object_dict(report.get("kinds_by_season"))
     seasons: dict[str, dict[str, list[tuple[int, str]]]] = {kind: {} for kind in APPROVABLE_KINDS}
@@ -805,13 +812,13 @@ def kinds_payload(
                                                    and any(kinds_by_season.get(item.sample_season) == CARTOON for item in found))
         entry["sample_ready"] = False
         if season and entry["sample_status"] in {"pending_review", "completed"}:
-            calibration = contents.load_calibration(config, season)
+            calibration = load(config, season)
             if sample_moments(object_dict(calibration)):
                 entry["sample_ready"] = sample_approval_kind(
                     config, payload, season, calibration, kind_of=lambda _config, prefix: kinds_by_season.get(prefix),
                 ) == entry["kind"]
             else:
-                approval = effective_production_approval(config, season, contents.load_calibration)
+                approval = effective_production_approval(config, season, load)
                 entry["sample_status"] = "choose_another_show" if approval is not None and approval.current else "missing_clips"
         entry["needs_you"] = entry["needs_you"] or (approvals[entry["kind"]] is None and entry["sample_ready"])
     return payload

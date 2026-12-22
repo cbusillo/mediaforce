@@ -93,18 +93,24 @@ revision. It retries failed reads and discards replies from an older
 engine instance or older than the revision already on screen. It reconciles on activation, reconnect and
 every ten minutes for inputs that can change outside Mediaforce.
 
-Computers and Activity show current work and computer status from the summary
-while the window’s other pages still refresh their main-window facts. The
-first window read supplies the Library and kinds entries in the sidebar.
+The stream announces the following reads under `GET /api/app/facts/{topic}`.
 
-The same stream announces three more reads under `GET /api/app/facts/{topic}`.
-`computers` supplies computer details and totals to Computers and Space Saved.
-`running` supplies progress, finish estimates and run identities to Computers,
-Activity and Stop confirmation. `forecast` supplies Activity’s work windows
-and lined-up files. Each view requests only the facts it uses. The engine
-shares job and schedule calculations, and progress can advance independently
-of computer totals or the summary. Expiry advances facts that depend on time,
-such as the trailing seven-day totals, without a database write.
+- `computers` supplies computer details and totals to Computers and Space Saved.
+- `running` supplies progress, finish estimates and run identities to Computers,
+  Activity and Stop confirmation. `forecast` supplies Activity’s work windows
+  and lined-up files.
+- `library` supplies storage totals, recent changes, largest untouched titles
+  and approved samples. `library-tv`, `library-movies` and `library-other`
+  supply the registers, savings estimates and show-season lists. The registers
+  can load and report failures independently.
+- `kinds` supplies the sidebar, look decisions and unmeasured titles. Its
+  report is reused by the Library and summary.
+
+Views subscribe to the facts they use. For open subscriptions the engine builds
+once per revision, and progress-only writes refresh running files independently.
+Time-dependent facts expire even without a database write. Space Saved is the
+sole reader of `GET /api/app/main-window`, which serves savings totals, history
+and backup totals on that page’s existing refresh schedule.
 
 The render command waits for the same facts as each page.
 

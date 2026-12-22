@@ -62,7 +62,7 @@ final class TopicFacts<Facts: Decodable & Sendable> {
             readers -= 1
             if readers == 0 { cancelRead() }
         }
-        if client.renderLoads != nil || (readers == 1 && !isCurrent) { _ = refresh(client, reconcile: false, retry: live) }
+        if readers == 1 && !isCurrent { _ = refresh(client, reconcile: false, retry: live) }
         let (lifetime, _) = AsyncStream<Void>.makeStream()
         for await _ in lifetime {}
     }

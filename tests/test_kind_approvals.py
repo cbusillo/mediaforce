@@ -764,15 +764,14 @@ def test_the_kind_routes_report_refusals_as_conflicts() -> None:
     app = FastAPI()
     calls: list[tuple[str, ...]] = []
     register_app_window_routes(
-        app, main_window_payload=dict, tv_shows_payload=dict, movies_payload=dict, other_media_payload=dict,
+        app, main_window_payload=dict,
         sample_payload=lambda _prefix: None, approve_sample_action=lambda *_args: {}, make_sample_action=lambda *_args: {},
-        compress_season_action=lambda _prefix: {}, kinds_payload=lambda: {"kinds": []},
+        compress_season_action=lambda _prefix: {},
         approve_kind_action=lambda kind, prefix: calls.append((kind, prefix)) or {"ok": kind == LIVE_ACTION, "code": "x"},
         stop_kind_action=lambda kind: calls.append((kind,)) or {"ok": True},
     )
     approve = _route_endpoint(app, "/api/app/kinds/{kind}/approve", "POST")
 
-    assert json.loads(_route_endpoint(app, "/api/app/kinds", "GET")().body) == {"kinds": []}
     assert asyncio.run(approve(LIVE_ACTION, _json_request({"from_prefix": "/tv/Drama/"}))).status_code == 200
     assert asyncio.run(approve("cartoon", _json_request({"from_prefix": "tv/Toon"}))).status_code == 409
     assert _route_endpoint(app, "/api/app/kinds/{kind}/stop", "POST")(LIVE_ACTION).status_code == 200
@@ -1620,22 +1619,29 @@ def test_library_reads_reuse_the_main_windows_calculations_and_the_next_read_see
     with patch("mediaforce.web.app.load_config", return_value=config):
         app = web_app.create_app(config.paths.config_path)
 
-    def read(path: str) -> dict[str, Any]:
-        response = _get_response(app, path)
+    async def read(topic: str) -> dict[str, Any]:
+        with patch.object(web_app, "load_config", return_value=config):
+            response = await app.state.summary_read.response(name=topic)
         assert response.status_code == 200
-        return json.loads(response.body)
+        return json.loads(response.body)["facts"]
 
     def seasons(shows: dict[str, Any]) -> set[str]:
         return {season["prefix"] for show in shows["shows"] for season in show["seasons"]}
 
-    read("/api/app/main-window")
-    with patch("mediaforce.library.candidate_selection._prepare_candidates", side_effect=AssertionError("planned again")), \
-            patch("mediaforce.library.content_kinds.load_source_evidence_context", side_effect=AssertionError("measured again")):
-        read("/api/app/main-window")
-        assert seasons(read("/api/app/tv-shows")) == {APPROVED_SEASON, SEASON}
-        read("/api/app/kinds")
-    _waiting_episode(config, f"{OTHER_SEASON}/Sitcom.S01E01.mkv", 1_000)
-    assert seasons(read("/api/app/tv-shows")) == {APPROVED_SEASON, SEASON, OTHER_SEASON}
+    async def check() -> None:
+        try:
+            await read("summary")
+            with (patch("mediaforce.library.candidate_selection._prepare_candidates", side_effect=AssertionError("planned again")),
+                  patch("mediaforce.library.content_kinds.load_source_evidence_context", side_effect=AssertionError("measured again"))):
+                await read("summary")
+                assert seasons(await read("library-tv")) == {APPROVED_SEASON, SEASON}
+                await read("kinds")
+            _waiting_episode(config, f"{OTHER_SEASON}/Sitcom.S01E01.mkv", 1_000)
+            assert seasons(await read("library-tv")) == {APPROVED_SEASON, SEASON, OTHER_SEASON}
+        finally:
+            await app.state.summary_read.finish()
+
+    asyncio.run(check())
 
 
 def test_activity_names_next_approved_season_while_production_waits_for_current_work(tmp_path: Path) -> None:
@@ -1850,18 +1856,18 @@ def test_library_lists_an_approved_non_tv_sample_until_its_file_is_finished(tmp_
     approval["sample_item"]["rel_path"] = path
     sources = PageStateSources(_loader({path: approval}, {}), lambda _config, _prefix: None)
     with open_db(config.paths.db_path) as connection:
-        def window() -> dict[str, Any]:
-            return app_window_payload(connection, library_types=config.library_type_map, season_cards=[], computers=[],
+        def window(*, library: bool = False) -> dict[str, Any]:
+            return app_window_payload(connection, library_types=config.library_type_map, season_cards=[], computers=[], library=library,
                                       controller_storage={}, storage_admits_work=True, observed_at=datetime.now(UTC),
                                       file_sample_cards=lambda titles: library_file_sample_cards(connection, config, sources, titles))
 
-        listed = window()["samples"]["approved_not_started"]
+        listed = window(library=True)["approved_not_started"]
         title = "River, Coast" if kind == "movie" else "Coast"
         assert [(entry["prefix"], entry["show"], entry.get("season")) for entry in listed] == [(path, title, None)]
         sources = PageStateSources(_loader({path: _review_ready()}, {}), lambda _config, _prefix: None)
         pending = window()
         assert [entry["prefix"] for entry in pending["samples"]["waiting_on_you"]] == [path]
-        assert [row["waiting_sample_prefix"] for row in pending["biggest_not_started"]] == ([path] if kind == "movie" else [])
+        assert [row["waiting_sample_prefix"] for row in window(library=True)["biggest_not_started"]] == ([path] if kind == "movie" else [])
 
         config.raw["media"]["libraries"][-1]["availability"] = "browse_only"
         assert not window()["samples"]["waiting_on_you"]
@@ -1869,7 +1875,7 @@ def test_library_lists_an_approved_non_tv_sample_until_its_file_is_finished(tmp_
         assert [entry["prefix"] for entry in window()["samples"]["waiting_on_you"]] == [path]
 
         connection.execute(calibration_jobs.update().where(calibration_jobs.c.prefix == path).values(status="running"))
-        assert [row["show"] for row in window()["biggest_not_started"]] == (["River"] if kind == "movie" else [])
+        assert [row["show"] for row in window(library=True)["biggest_not_started"]] == (["River"] if kind == "movie" else [])
 
         connection.execute(library_items.update().where(library_items.c.rel_path == path).values(status="promoted"))
         assert not window()["samples"]["waiting_on_you"]

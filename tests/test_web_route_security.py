@@ -29,7 +29,10 @@ def _route_endpoint(app: FastAPI, path: str, method: str) -> Any:
 
 
 def _get_response(app: FastAPI, path: str) -> Response:
-    response = _route_endpoint(app, path, "GET")()
+    if path.startswith("/api/app/facts/"):
+        response = _route_endpoint(app, "/api/app/facts/{topic}", "GET")(path.rsplit("/", 1)[-1])
+    else:
+        response = _route_endpoint(app, path, "GET")()
     return asyncio.run(response) if iscoroutine(response) else response
 
 
