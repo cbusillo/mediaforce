@@ -25,7 +25,8 @@ from mediaforce.library import original_registration
 from mediaforce.web.app import DETAIL_PROGRESS_INTERVAL, create_app
 from mediaforce.web.routes import app_summary
 from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs
-from mediaforce.web.runtime import app_activity, app_computers, host_status
+from mediaforce.hosts import host_status
+from mediaforce.web.runtime import app_activity, app_computers
 from mediaforce.web.runtime.app_window import app_window_payload
 from test_app_window import LIBRARY_TYPES, NOW, READY_STORAGE, _computer, _encode_job, _item, window_config
 from test_web_route_security import _route_endpoint
@@ -391,8 +392,8 @@ def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
 ) -> None:
     from threading import Event
 
-    from mediaforce.web.app import _save_calibration_state
-    from mediaforce.web.runtime.app_samples import SamplePreparations
+    from mediaforce.ops.engine_runtime import _save_calibration_state
+    from mediaforce.tuning.samples import SamplePreparations
 
     offset = 0.0
     monkeypatch.setattr("mediaforce.web.routes.app_summary.monotonic", lambda: monotonic() + offset)

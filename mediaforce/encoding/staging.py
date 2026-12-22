@@ -717,7 +717,7 @@ def promote_one_item(
         library_items, scope_descendant_filter(library_items.c.rel_path, season_redos.c.prefix)
     ).where(season_redos.c.state == "running", library_items.c.id == item["library_item_id"])).scalar_one_or_none()
     if redo_prefix is not None:
-        from mediaforce.web.runtime.season_redo import approved_redo_item
+        from mediaforce.encoding.redo_actions import approved_redo_item
 
         saved = approved_redo_item(config, str(redo_prefix), stage_row)
         if saved is None:

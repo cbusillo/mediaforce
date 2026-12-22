@@ -18,8 +18,8 @@ from mediaforce.library.content_kinds import current_animation_title, season_gro
 from mediaforce.library.calculation_reuse import LibraryCalculations
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, append_measurement, append_version, json_text, \
     load_source_evidence, load_source_evidence_bulk
-from mediaforce.web.runtime.folder_state import state_slug
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
+from mediaforce.tuning.folder_state import state_slug
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
 
 
 @pytest.fixture

@@ -15,8 +15,8 @@ from mediaforce.library.representatives import (
     public_representative_item,
     select_representatives,
 )
-from mediaforce.web.runtime.calibration_runtime import _stored_sample_item_payload
-from mediaforce.web.runtime.folder_ai_tuning import _job_sample_item_payload
+from mediaforce.tuning.calibration_runtime import _stored_sample_item_payload
+from mediaforce.advising.folder_ai_tuning import _job_sample_item_payload
 
 
 class RepresentativeSelectionTests(unittest.TestCase):

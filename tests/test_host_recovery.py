@@ -21,9 +21,10 @@ from mediaforce.hosts import status_helpers, status_runtime
 from mediaforce.hosts.transport import REQUEST_FULL_WAKE_SHELL_LINE
 from mediaforce import remote
 from mediaforce.remote import HostReadinessError, HostStatus
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
 from test_app_computers import computer_facts
-from mediaforce.web.runtime import host_recovery as recovery, host_runtime, host_status, recovery_alerts as alerts
+from mediaforce.hosts import host_recovery as recovery, host_runtime, host_status, recovery_alerts as alerts
 
 NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
 
@@ -255,20 +256,20 @@ def test_controller_card_follows_its_storage_after_a_restart(
     ]):
         host_status.refresh_host_status_cache(config)
     assert not _host_cards(config)["user@localhost"]["available"]
-    with patch_attr(web_app, "load_config", return_value=config), patch_attr(
+    with patch_attr(engine_runtime, "load_config", return_value=config), patch_attr(
         host_status, "controller_storage_recovery_snapshot", return_value=storage("ready"),
     ) as snapshot, patch_attr(
         host_status, "probe_host_status", return_value=controller(available=True),
     ) as probe:
-        web_app._controller_host_status_pass(config.paths.config_path)
+        engine_runtime._controller_host_status_pass(config.paths.config_path)
         cards = _host_cards(config)
         assert cards["user@localhost"]["available"]
         assert cards["user@worker"]["available"]
-        web_app._controller_host_status_pass(config.paths.config_path)
+        engine_runtime._controller_host_status_pass(config.paths.config_path)
         assert probe.call_count == 1, "unchanged storage needs no second check"
         snapshot.return_value = storage("retrying")
         probe.return_value = controller(available=False)
-        web_app._controller_host_status_pass(config.paths.config_path)
+        engine_runtime._controller_host_status_pass(config.paths.config_path)
         assert not _host_cards(config)["user@localhost"]["available"]
         assert {call.args[1]["host"] for call in probe.call_args_list} == {"user@localhost"}
 
@@ -351,7 +352,7 @@ def test_prolonged_outage_backoff_is_capped(config: MediaforceConfig) -> None:
 
 
 def test_slow_remote_probe_does_not_hold_controller_readiness(config: MediaforceConfig) -> None:
-    from mediaforce.web.runtime import controller_storage_recovery as controller
+    from mediaforce.hosts import controller_storage_recovery as controller
 
     started = threading.Event()
     release = threading.Event()
@@ -587,7 +588,7 @@ def test_two_computer_outage_keeps_work_on_the_other_and_readmits_after_a_fresh_
 ) -> None:
     """Worker loses its storage while Den keeps encoding; nothing waits on the Director (#943)."""
     from mediaforce.core.db_tables import encode_jobs
-    from mediaforce.web.runtime import controller_storage_recovery as controller
+    from mediaforce.hosts import controller_storage_recovery as controller
 
     config.raw["remote_hosts"] = [
         {**config.raw["remote_hosts"][0], "capabilities": ["encode_queue"]},
@@ -627,7 +628,7 @@ def test_two_computer_outage_keeps_work_on_the_other_and_readmits_after_a_fresh_
 
     def chosen() -> str:
         with open_db(config.paths.db_path) as connection:
-            host, reason = web_app._select_encode_host(connection, config, {})
+            host, reason = engine_runtime._select_encode_host(connection, config, {})
         assert host is not None, reason
         return str(host["key"])
 
@@ -1079,7 +1080,7 @@ def test_work_that_needs_a_computer_reconnects_its_storage_without_a_dialog(
     # work for hours (#1344). Work uses the background no-dialog pass instead, each time.
     host = config.raw["remote_hosts"][0]
     leftover = NoUiMountResult(ok=False, uncertain=True, action="Worker is still waiting on an earlier request.")
-    with patch("mediaforce.web.runtime.host_runtime.collect_host_statuses", return_value=[status()]), patch_attr(
+    with patch("mediaforce.hosts.host_runtime.collect_host_statuses", return_value=[status()]), patch_attr(
         recovery, "probe_host_status", return_value=status(),
     ), patch_attr(recovery, "recover_remote_host_mounts_no_ui", return_value=leftover) as mount, patch(
         "mediaforce.remote.mount_smb_shares", side_effect=AssertionError("Finder dialog"),

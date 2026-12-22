@@ -13,7 +13,7 @@ from mediaforce.core.process_control import ManagedProcessController, ProcessCan
     ProcessDeadlineEnforcementError
 from mediaforce.encoding.runner import _ProgressCallbackFailure, _join_process_threads, run_encode_command, \
     run_streamed_remote_encode_command, run_tracked_process
-from mediaforce.web.runtime import encode_runtime
+from mediaforce.encoding import encode_runtime
 
 
 _PIPE_FILL_BYTES = 2 * 1024 * 1024

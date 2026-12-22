@@ -58,11 +58,11 @@ from mediaforce.core.db_tables import staged_artifacts
 from mediaforce.core.evidence import stable_policy_hash, stable_source_id
 from mediaforce.hosts.status_helpers import FOLDERS_MISSING_MESSAGE, SOURCE_ROOT_UNREADABLE_MESSAGE, \
     STAGING_ROOT_UNWRITABLE_MESSAGE, computer_check_failure_copy
-from mediaforce.web.runtime.size_exception import decide_size_exception
-from mediaforce.web.runtime.size_search_retry import prepare_changed_search, retry_changed_size_searches
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
-from mediaforce.web.runtime.folder_tuning_advice import review_gate
-from mediaforce.web.runtime.production_approval import effective_production_approval, production_approval_contract, \
+from mediaforce.encoding.size_exception import decide_size_exception
+from mediaforce.encoding.size_search_retry import prepare_changed_search, retry_changed_size_searches
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
+from mediaforce.tuning.folder_tuning_advice import review_gate
+from mediaforce.tuning.production_approval import effective_production_approval, production_approval_contract, \
     production_approval_identity, production_approval_matches
 from mediaforce.core.models import ProbeSummary
 from mediaforce.core.process_control import ManagedProcessController, ProcessCancelledError, StartOverCancelledError, \
@@ -108,28 +108,31 @@ from mediaforce.tuning import target_size_search
 from mediaforce.tuning.target_size_search import QUALITY_SAFE_BRACKET_MISS_REASON, TargetSizeSearchError
 from mediaforce.review import BrowserReviewClip, CompareClip, EncodedPreviewClip
 from mediaforce.reviewing.helpers import ReviewMoment
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
-from mediaforce.web import runtime_lock as runtime_lock_module
-from mediaforce.web import settings_runtime
-from mediaforce.web.runtime import dashboard_payloads, encode_runtime, \
-    folder_actions as folder_actions_runtime, \
-    host_runtime as host_runtime_module, job_runtime, calibration_runtime
-from mediaforce.web.runtime import folder_cards as folder_cards_runtime
-from mediaforce.web.runtime import ambiguous_motion as ambiguous_motion_runtime
-from mediaforce.web.runtime import production_holds as production_holds_runtime
-from mediaforce.web.runtime import motion_keep as motion_keep_runtime
-from mediaforce.web.runtime import host_status as web_host_status_runtime
+from mediaforce.core import runtime_lock as runtime_lock_module
+from mediaforce.ops import settings_runtime
+from mediaforce.encoding import encode_runtime, folder_actions as folder_actions_runtime
+from mediaforce.hosts import host_runtime as host_runtime_module
+from mediaforce.ops import job_runtime
+from mediaforce.tuning import calibration_runtime
+from mediaforce.web.runtime import dashboard_payloads
+from mediaforce.library import folder_cards as folder_cards_runtime
+from mediaforce.library import ambiguous_motion as ambiguous_motion_runtime
+from mediaforce.encoding import production_holds as production_holds_runtime
+from mediaforce.library import motion_keep as motion_keep_runtime
+from mediaforce.hosts import host_status as web_host_status_runtime
 from mediaforce.library import workflow_state as workflow_state_runtime
-from mediaforce.web.runtime.episode_progress import load_season_episode_progress
-from mediaforce.web.runtime.app_item import item_payload
+from mediaforce.encoding.episode_progress import load_season_episode_progress
+from mediaforce.library.item_facts import item_payload
 from mediaforce.library.workflow_state import build_folder_workflow_state
-from mediaforce.web.runtime.decision_evidence import CadenceQueuePartition, motion_hold_files_payload
-from mediaforce.library.motion_holds import queue_motion_holds
+from mediaforce.library.decision_evidence import CadenceQueuePartition
+from mediaforce.library.motion_holds import read_motion_holds
 from mediaforce.library.evidence_state import library_item_source_fingerprint, sync_library_item_evidence_state
 from mediaforce.library.evidence_queue import claim_next_evidence_work, resume_evidence_queue, start_evidence_work
-from mediaforce.web.runtime.page_state import PageStateSources, folder_page_state
-from mediaforce.web.runtime.queue_actions import stop_running_file_action
-from mediaforce.web.runtime.worker_leadership import WorkerLeadershipLease
+from mediaforce.library.page_state import PageStateSources, folder_page_state
+from mediaforce.encoding.queue_actions import stop_running_file_action
+from mediaforce.ops.worker_leadership import WorkerLeadershipLease
 
 
 def _quality_toolchain_not_probed(**_kwargs: object) -> dict[str, object]:
@@ -239,16 +242,16 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             self.database_template.backup(connection)
         # Queue fixtures are local storage; mount policy has its own dedicated tests.
         for target in (
-                "mediaforce.web.runtime.controller_storage_recovery.finder_mount_roots_for_paths",
-                "mediaforce.web.runtime.encode_runtime.finder_mount_roots_for_paths",
+                "mediaforce.hosts.controller_storage_recovery.finder_mount_roots_for_paths",
+                "mediaforce.encoding.encode_runtime.finder_mount_roots_for_paths",
         ):
             mount_roots = patch(target, return_value=[])
             mount_roots.start()
             self.addCleanup(mount_roots.stop)
-        web_app._reset_background_worker_leadership_for_tests()
+        engine_runtime._reset_background_worker_leadership_for_tests()
 
     def tearDown(self) -> None:
-        web_app._reset_background_worker_leadership_for_tests()
+        engine_runtime._reset_background_worker_leadership_for_tests()
         binaries.media_binary.cache_clear()
         self.tempdir.cleanup()
 
@@ -321,7 +324,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "job_id": "accepted-sample",
             "accepted_sample_job_id": "accepted-sample",
             "accepted_policy_hash": "accepted-policy",
-            "accepted_at": web_app._now_iso(),
+            "accepted_at": engine_runtime._now_iso(),
         }
 
     @staticmethod
@@ -367,7 +370,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "job_id": sample_job_id,
             "accepted_sample_job_id": sample_job_id,
             "accepted_policy_hash": f"policy-{sample_job_id}-{default_grain}",
-            "accepted_at": web_app._now_iso(),
+            "accepted_at": engine_runtime._now_iso(),
             "policy": policy,
             "sample_item": {
                 "compression_intent": {
@@ -432,10 +435,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         encode_runtime.prepare_terminal_encode_job_for_requeue(
             connection,
             job,
-            deps=web_app._encode_queue_runtime_deps(),
+            deps=engine_runtime._encode_queue_runtime_deps(),
         )
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds)
     def test_restart_recovery_preserves_completed_output_and_cleans_transients(self) -> None:
         source_path = self._create_source_file("episode-a.mkv")
         staging_path = self._staging_path("episode-a.mkv")
@@ -461,10 +464,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 lease_expires_at="2026-03-25T00:00:00+00:00",
             )
             state = load_queue_state(connection)
-            state.update({"active_job_id": "job-restart", "stop_requested": True, "updated_at": web_app._now_iso()})
+            state.update({"active_job_id": "job-restart", "stop_requested": True, "updated_at": engine_runtime._now_iso()})
             save_queue_state(connection, state)
 
-            web_app._recover_encode_queue(connection, self.config)
+            engine_runtime._recover_encode_queue(connection, self.config)
 
             job = load_encode_job(connection, "job-restart")
             assert job is not None
@@ -503,7 +506,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 lease_expires_at="2000-01-01T00:00:00+00:00",
             )
 
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-stale")
             assert job is not None
@@ -538,8 +541,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         with open_db(self.config.paths.db_path) as connection:
             self._running_job_with_expired_lease(connection, progress_age=timedelta(seconds=5))
 
-            with patch.object(web_app, "_live_encode_job_controller", return_value=controller):
-                web_app._reconcile_encode_jobs(connection, self.config)
+            with patch.object(engine_runtime, "_live_encode_job_controller", return_value=controller):
+                engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-live")
         assert job is not None
@@ -558,8 +561,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             save_encode_job(connection, job)
             connection.commit()
 
-            with patch.object(web_app, "_live_encode_job_controller", return_value=controller):
-                web_app._reconcile_encode_jobs(connection, self.config)
+            with patch.object(engine_runtime, "_live_encode_job_controller", return_value=controller):
+                engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-live")
         assert job is not None
@@ -580,8 +583,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             save_encode_job(connection, job)
             connection.commit()
 
-            with patch.object(web_app, "_live_encode_job_controller", return_value=controller):
-                web_app._reconcile_encode_jobs(connection, self.config)
+            with patch.object(engine_runtime, "_live_encode_job_controller", return_value=controller):
+                engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-live")
         assert job is not None
@@ -592,7 +595,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertGreater(str(job["lease_expires_at"]), "2026")
 
     def test_heartbeat_survives_an_unexpected_error_and_keeps_renewing(self) -> None:
-        from mediaforce.web.runtime import encode_runtime
+        from mediaforce.encoding import encode_runtime
 
         stop_event = threading.Event()
         calls: list[int] = []
@@ -612,7 +615,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             save_encode_job(connection, job)
             connection.commit()
         deps = replace(
-            web_app._encode_queue_runtime_deps(),
+            engine_runtime._encode_queue_runtime_deps(),
             load_config=load_config_failing_once,
             encode_job_heartbeat_seconds=0.01,
             logger=Mock(),
@@ -630,7 +633,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertGreater(str(job["lease_expires_at"]), "2026")
 
     def test_progress_write_does_not_put_back_a_lease_a_heartbeat_renewed_meanwhile(self) -> None:
-        from mediaforce.web.runtime import encode_runtime
+        from mediaforce.encoding import encode_runtime
 
         with open_db(self.config.paths.db_path) as fixture_connection:
             self._running_job_with_expired_lease(fixture_connection, progress_age=timedelta(seconds=5))
@@ -639,7 +642,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             job["worker_id"] = "worker-a"
             save_encode_job(fixture_connection, job)
             fixture_connection.commit()
-        deps = replace(web_app._encode_queue_runtime_deps(), load_config=Mock(return_value=self.config), logger=Mock())
+        deps = replace(engine_runtime._encode_queue_runtime_deps(), load_config=Mock(return_value=self.config), logger=Mock())
         heartbeat_stop = Mock()
         heartbeat_stop.wait.side_effect = [False, True]
         heartbeat = threading.Thread(
@@ -709,19 +712,19 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     assert refreshed is not None
                     refreshed.update(
                         {
-                            "heartbeat_at": web_app._now_iso(),
+                            "heartbeat_at": engine_runtime._now_iso(),
                             "lease_expires_at": future_lease,
-                            "updated_at": web_app._now_iso(),
+                            "updated_at": engine_runtime._now_iso(),
                         }
                     )
                     save_encode_job(heartbeat_connection, refreshed)
             return payload
 
         with open_db(self.config.paths.db_path) as fixture_connection, patch(
-            "mediaforce.web.runtime.encode_runtime.load_encode_job",
+            "mediaforce.encoding.encode_runtime.load_encode_job",
             side_effect=load_with_interleaved_heartbeat,
         ):
-            web_app._reconcile_encode_jobs(fixture_connection, self.config)
+            engine_runtime._reconcile_encode_jobs(fixture_connection, self.config)
 
         with open_db(self.config.paths.db_path) as fixture_connection:
             job = real_load_encode_job(fixture_connection, "job-fresh-heartbeat")
@@ -750,7 +753,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 waiting_reason="retrying",
             )
 
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-backoff")
             assert job is not None
@@ -784,7 +787,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 waiting_reason="retrying",
             )
 
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-backoff-cleanup")
             item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
@@ -812,7 +815,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
 
             self.assertFalse(manifest_path.exists())
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-missing-manifest")
 
@@ -849,13 +852,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             save_encode_job(connection, {**job, "manifest_indexes": [5]})
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.run_remote_command",
+                    "mediaforce.encoding.encode_runtime.run_remote_command",
                     side_effect=_remote_cleanup_succeeds,
             ) as remote_command, patch(
-                "mediaforce.web.runtime.encode_runtime.clear_stale_encoding_items_when_idle",
+                "mediaforce.encoding.encode_runtime.clear_stale_encoding_items_when_idle",
                 return_value=0,
             ):
-                web_app._reconcile_encode_jobs(connection, self.config)
+                engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-replaced-manifest")
 
@@ -880,7 +883,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 waiting_reason="retrying",
             )
 
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-corrupt-manifest")
 
@@ -924,13 +927,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
 
             with patch(
-                "mediaforce.web.runtime.encode_runtime.run_remote_command",
+                "mediaforce.encoding.encode_runtime.run_remote_command",
                 side_effect=OSError("remote unavailable"),
             ), patch(
-                "mediaforce.web.runtime.encode_runtime.clear_stale_encoding_items_when_idle",
+                "mediaforce.encoding.encode_runtime.clear_stale_encoding_items_when_idle",
                 return_value=0,
             ):
-                web_app._reconcile_encode_jobs(connection, self.config)
+                engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-remote-cleanup")
             staged_row = self._staged_artifact_value(connection, item_id, staged_artifacts.c.staging_path)
@@ -968,14 +971,14 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             delays: list[float] = []
             for _ in range(6):
                 with patch(
-                        "mediaforce.web.runtime.encode_runtime.run_remote_command",
+                        "mediaforce.encoding.encode_runtime.run_remote_command",
                         side_effect=OSError("ssh: connect to host m2 port 22: Host is down"),
                 ), patch(
-                    "mediaforce.web.runtime.encode_runtime.clear_stale_encoding_items_when_idle",
+                    "mediaforce.encoding.encode_runtime.clear_stale_encoding_items_when_idle",
                     return_value=0,
                 ):
                     before = datetime.now(tz=UTC)
-                    web_app._reconcile_encode_jobs(connection, self.config)
+                    engine_runtime._reconcile_encode_jobs(connection, self.config)
                 job = load_encode_job(connection, "job-offline-cleanup")
                 assert job is not None
                 delays.append((datetime.fromisoformat(str(job["retry_not_before"])) - before).total_seconds())
@@ -984,20 +987,20 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
         self.assertEqual(job["status"], "retry_backoff")
         self.assertIn("M2 MBP", str(job["waiting_reason"]))
-        base = web_app.ENCODE_JOB_RETRY_BASE_DELAY_SECONDS
-        cap = web_app.ENCODE_JOB_RETRY_MAX_DELAY_SECONDS
+        base = engine_runtime.ENCODE_JOB_RETRY_BASE_DELAY_SECONDS
+        cap = engine_runtime.ENCODE_JOB_RETRY_MAX_DELAY_SECONDS
         expected = [min(base * 2 ** step, cap) for step in range(6)]
         for delay, want in zip(delays, expected, strict=True):
             self.assertAlmostEqual(delay, want, delta=5)
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.runtime.encode_runtime.run_remote_command",
+                "mediaforce.encoding.encode_runtime.run_remote_command",
                 side_effect=_remote_cleanup_succeeds,
         ), patch(
-            "mediaforce.web.runtime.encode_runtime.clear_stale_encoding_items_when_idle",
+            "mediaforce.encoding.encode_runtime.clear_stale_encoding_items_when_idle",
             return_value=0,
         ):
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
             cleaned = load_encode_job(connection, "job-offline-cleanup")
 
         assert cleaned is not None
@@ -1035,7 +1038,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 waiting_reason="retrying",
             )
 
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-local-cleanup")
             staged_row = self._staged_artifact_value(connection, item_id, staged_artifacts.c.staging_path)
@@ -1084,13 +1087,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
 
             with patch(
-                "mediaforce.web.runtime.encode_runtime.run_remote_command",
+                "mediaforce.encoding.encode_runtime.run_remote_command",
                 side_effect=lambda host, command, **kwargs: (
                     _remote_cleanup_succeeds(host, command, **kwargs) if not (command[:2] == ["sh", "-lc"] and command[2].startswith("rm -f "))
                     else subprocess.CompletedProcess(["ssh"], 1, stdout="", stderr="permission denied")
                 ),
             ):
-                web_app._reconcile_encode_jobs(connection, self.config)
+                engine_runtime._reconcile_encode_jobs(connection, self.config)
 
             job = load_encode_job(connection, "job-remote-rm-rejection")
             staged_row = self._staged_artifact_value(connection, item_id, staged_artifacts.c.staging_path)
@@ -1106,7 +1109,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         assert staged_row is not None
         self.assertEqual(staged_row["staging_path"], str(staging_path))
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_startup_cleanup_is_scoped_and_keeps_the_database_writable(self) -> None:
         source_path = self._create_source_file("episode-restart-sweep.mkv")
         staging_path = self._staging_path("episode-restart-sweep.mkv")
@@ -1137,10 +1140,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     writer.exec_driver_sql("ROLLBACK")
 
             with patch(
-                "mediaforce.web.runtime.encode_runtime.end_remote_output_writers",
+                "mediaforce.encoding.encode_runtime.end_remote_output_writers",
                 side_effect=sweep_with_concurrent_writer,
             ) as sweep_mock:
-                web_app._recover_encode_queue(connection, self.config)
+                engine_runtime._recover_encode_queue(connection, self.config)
 
             job = load_encode_job(connection, "job-restart-sweep")
 
@@ -1163,7 +1166,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             item_id = self._insert_library_item(connection, source_path, status="encoding")
             self._insert_staged_artifact(connection, item_id, staging_path)
 
-            web_app._recover_encode_queue(connection, self.config)
+            engine_runtime._recover_encode_queue(connection, self.config)
 
             item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
             assert item_status_row is not None
@@ -1201,7 +1204,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     cleared_count = encode_runtime.clear_stale_encoding_items_when_idle(
                         connection,
                         self.config,
-                        web_app._encode_queue_runtime_deps(),
+                        engine_runtime._encode_queue_runtime_deps(),
                     )
 
                     item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
@@ -1230,7 +1233,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 attempt_count=0,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
 
             selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -1252,7 +1255,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             connection.execute(
                 item_events.insert().values(
                     library_item_id=item_id,
-                    created_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
                     event_type="encoding_started",
                     details_json=json.dumps(
                         {
@@ -1265,7 +1268,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
 
             with patch.object(encode_runtime, "_process_is_running", return_value=True):
-                web_app._recover_encode_queue(connection, self.config)
+                engine_runtime._recover_encode_queue(connection, self.config)
 
             item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
             assert item_status_row is not None
@@ -1284,13 +1287,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             connection.execute(
                 update(staged_artifacts)
                 .where(staged_artifacts.c.library_item_id == item_id)
-                .values(promoted_at=web_app._now_iso())
+                .values(promoted_at=engine_runtime._now_iso())
             )
 
             cleared_count = encode_runtime.clear_stale_encoding_items_when_idle(
                 connection,
                 self.config,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
             )
 
             item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
@@ -1320,8 +1323,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     raise OSError("blocked")
                 target_path.unlink(missing_ok=True)
 
-            with patch("mediaforce.web.runtime.encode_runtime.safe_unlink", side_effect=_unlink_with_one_failure):
-                web_app._recover_encode_queue(connection, self.config)
+            with patch("mediaforce.encoding.encode_runtime.safe_unlink", side_effect=_unlink_with_one_failure):
+                engine_runtime._recover_encode_queue(connection, self.config)
 
             first_status_row = self._library_item_value(connection, first_id, library_items.c.status)
             second_status_row = self._library_item_value(connection, second_id, library_items.c.status)
@@ -1352,7 +1355,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             item_id = self._insert_library_item(connection, source_path, status="encoding")
             self._insert_staged_artifact(connection, item_id, staging_path)
 
-            web_app._recover_encode_queue(connection, self.config)
+            engine_runtime._recover_encode_queue(connection, self.config)
 
             item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
             assert item_status_row is not None
@@ -1373,7 +1376,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             item_id = self._insert_library_item(connection, source_path, status="encoding")
             self._insert_staged_artifact(connection, item_id, staging_path)
 
-            web_app._recover_encode_queue(connection, self.config)
+            engine_runtime._recover_encode_queue(connection, self.config)
 
             item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
             assert item_status_row is not None
@@ -1402,7 +1405,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         with open_db(self.config.paths.db_path) as connection:
             item_id = self._insert_library_item(connection, source_path, status="encoding")
 
-            web_app._recover_encode_queue(connection, self.config)
+            engine_runtime._recover_encode_queue(connection, self.config)
 
             item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
             assert item_status_row is not None
@@ -1433,8 +1436,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             item_id = self._insert_library_item(connection, source_path, status="encoding")
             self._insert_staged_artifact(connection, item_id, staging_path)
 
-            with patch("mediaforce.web.runtime.encode_runtime.run_remote_command") as run_remote_command_mock:
-                web_app._recover_encode_queue(connection, self.config)
+            with patch("mediaforce.encoding.encode_runtime.run_remote_command") as run_remote_command_mock:
+                engine_runtime._recover_encode_queue(connection, self.config)
 
             item_status_row = self._library_item_value(connection, item_id, library_items.c.status)
             assert item_status_row is not None
@@ -1451,7 +1454,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         ordinary_path = Path("/srv/media/transcode/top-level-file.mkv")
         temp_path = Path("/srv/media/transcode/.mediaforce-ab-av1-stale/clip.mkv")
 
-        with patch("mediaforce.web.runtime.encode_runtime.run_remote_command",
+        with patch("mediaforce.encoding.encode_runtime.run_remote_command",
                    side_effect=_remote_cleanup_succeeds) as run_remote_command_mock:
             encode_runtime._remove_remote_stale_staging_path(ordinary_path, host)
             encode_runtime._remove_remote_stale_staging_path(temp_path, host)
@@ -1502,8 +1505,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             },
         ]
         with open_db(self.config.paths.db_path) as connection:
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "remote-b")
         self.assertIsNone(waiting_reason)
@@ -1549,11 +1552,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     attempt_count=2,
                     error="ssh: connect to host remote-a port 22: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             save_encode_job(
@@ -1569,15 +1572,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     last_host={"key": "remote-a", "label": "Remote A", "host": "remote-a"},
                     error="Read from remote host remote-a: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "remote-b")
         self.assertIsNone(waiting_reason)
@@ -1621,15 +1624,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     last_host={"key": "remote-a", "label": "Remote A", "host": "remote-a"},
                     error="ssh: connect to host remote-a port 22: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "remote-a")
         self.assertIsNone(waiting_reason)
@@ -1665,11 +1668,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     attempt_count=2,
                     error="Read from remote host remote-a: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             save_encode_job(
@@ -1685,15 +1688,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     last_host={"key": "remote-a", "label": "Remote A", "host": "remote-a"},
                     error="ssh: connect to host remote-a port 22: Connection refused",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         self.assertIsNone(host_payload)
         self.assertEqual(waiting_reason, "waiting for Remote A to recover from repeated failures")
 
@@ -1739,15 +1742,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                         last_host={"key": "remote-a", "label": "Remote A", "host": "remote-a"},
                         error="ssh: connect to host remote-a port 22: Operation timed out",
                         last_failure_kind="ssh_transport",
-                        last_failure_at=web_app._now_iso(),
+                        last_failure_at=engine_runtime._now_iso(),
                         host_cooldown_until="2999-01-01T00:00:00+00:00",
-                        created_at=web_app._now_iso(),
-                        started_at=web_app._now_iso(),
-                        updated_at=web_app._now_iso(),
+                        created_at=engine_runtime._now_iso(),
+                        started_at=engine_runtime._now_iso(),
+                        updated_at=engine_runtime._now_iso(),
                     ),
                 )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "ct103")
         self.assertIsNone(waiting_reason)
@@ -1794,11 +1797,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     attempt_count=2,
                     error="ssh: connect to host remote-a.internal port 22: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             for root in (Path("/synthetic-temp/queue-fixture"), Path("/Volumes/Queue Fixture/queue-fixture")):
@@ -1808,11 +1811,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 config = replace(self.config, raw=raw)
                 for candidates, expected_key in ((statuses, "remote-b"), (statuses[:1], None)):
                     with self.subTest(root=root, backup_available=expected_key is not None), patch(
-                            "mediaforce.web.app._host_runtime_rows", return_value=candidates,
+                            "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=candidates,
                     ), patch.object(Path, "exists", return_value=True), patch.object(
                             Path, "is_dir", return_value=True,
-                    ), patch("mediaforce.web.runtime.encode_runtime.os.access", return_value=True):
-                        host_payload, waiting_reason = web_app._select_encode_host(connection, config, job)
+                    ), patch("mediaforce.encoding.encode_runtime.os.access", return_value=True):
+                        host_payload, waiting_reason = engine_runtime._select_encode_host(connection, config, job)
                     if expected_key is None:
                         self.assertIsNone(host_payload)
                         assert waiting_reason is not None
@@ -1864,11 +1867,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     last_host={"key": "cbusillo@10.0.0.5", "host": "10.0.0.5", "failure_streak": 1},
                     error="ssh: connect to host 10.0.0.5 port 22: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             save_encode_job(
@@ -1884,15 +1887,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     last_host={"label": "Primary Encoder", "host": "10.0.0.5", "failure_streak": 1},
                     error="Read from remote host 10.0.0.5: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "remote-b")
         self.assertIsNone(waiting_reason)
@@ -1926,11 +1929,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     last_host={"key": "remote-a", "label": "Remote A"},
                     error="ssh: connect to host remote-a port 22: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             connection.execute(
@@ -1938,8 +1941,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 .where(encode_jobs.c.job_id == "malformed-host-json")
                 .values(last_host_json="{")
             )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "remote-a")
         self.assertIsNone(waiting_reason)
@@ -1987,15 +1990,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                         last_host={"key": "remote-b", "host": "10.0.0.20", "label": "Shared Encoder", "failure_streak": 1},
                         error="ssh: connect to host 10.0.0.20 port 22: Operation timed out",
                         last_failure_kind="ssh_transport",
-                        last_failure_at=web_app._now_iso(),
+                        last_failure_at=engine_runtime._now_iso(),
                         host_cooldown_until="2999-01-01T00:00:00+00:00",
-                        created_at=web_app._now_iso(),
-                        started_at=web_app._now_iso(),
-                        updated_at=web_app._now_iso(),
+                        created_at=engine_runtime._now_iso(),
+                        started_at=engine_runtime._now_iso(),
+                        updated_at=engine_runtime._now_iso(),
                     ),
                 )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "remote-a")
         self.assertIsNone(waiting_reason)
@@ -2053,15 +2056,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                         last_host=last_host,
                         error=error_message,
                         last_failure_kind="ssh_transport",
-                        last_failure_at=web_app._now_iso(),
+                        last_failure_at=engine_runtime._now_iso(),
                         host_cooldown_until=cooldown_until,
-                        created_at=web_app._now_iso(),
-                        started_at=web_app._now_iso(),
-                        updated_at=web_app._now_iso(),
+                        created_at=engine_runtime._now_iso(),
+                        started_at=engine_runtime._now_iso(),
+                        updated_at=engine_runtime._now_iso(),
                     ),
                 )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         self.assertIsNone(host_payload)
         self.assertEqual(waiting_reason, "waiting for Primary Encoder to recover from repeated failures")
 
@@ -2086,7 +2089,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-deterministic")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -2156,7 +2159,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
             job = load_encode_job(connection, job_id)
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -2176,7 +2179,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(updated["progress"]["failure_detail"], "[ERROR ab_av1] encode exited: signal 9")
 
     def test_unknown_failure_reaches_the_owner_only_after_its_retries(self) -> None:
-        updated = self._job_failing_with("job-unknown-last", attempt_count=web_app.ENCODE_JOB_MAX_ATTEMPTS)
+        updated = self._job_failing_with("job-unknown-last", attempt_count=engine_runtime.ENCODE_JOB_MAX_ATTEMPTS)
 
         self.assertEqual(updated["status"], "needs_attention")
         self.assertEqual(updated["terminal_reason"], "max_attempts_exhausted")
@@ -2185,7 +2188,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
     def test_unverified_picture_still_points_to_the_original_after_its_retries(self) -> None:
         updated = self._job_failing_with(
-            "job-unverified-last", attempt_count=web_app.ENCODE_JOB_MAX_ATTEMPTS,
+            "job-unverified-last", attempt_count=engine_runtime.ENCODE_JOB_MAX_ATTEMPTS,
             error_message="Target-size search needs review after bounded measurements (no_quality_safe_candidate).",
         )
 
@@ -2237,7 +2240,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-quality-near-miss")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -2319,7 +2322,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
         job = load_encode_job(connection, f"job-{name}")
         assert job is not None
-        web_app._transition_encode_job_failure(
+        engine_runtime._transition_encode_job_failure(
             connection,
             self.config,
             job,
@@ -2338,7 +2341,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             self.assertIsNotNone(goal)
             self.assertFalse(self._decide_size(connection, job["job_id"], allow=True)["ok"])
             result = decide_size_exception(connection, job["job_id"], allow=True, larger_goal_bytes=goal,
-                                           now_iso=web_app._now_iso, sync_parent=lambda *_: None)
+                                           now_iso=engine_runtime._now_iso, sync_parent=lambda *_: None)
             self.assertTrue(result["ok"], result)
             after = json.loads(path.read_text())["items"][0]
             self.assertGreater(after["stream_budget_ledger"]["totals"]["total_target_bytes"],
@@ -2783,7 +2786,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-final-size-miss")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -3020,7 +3023,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-quality-legacy-near-miss")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -3059,7 +3062,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 "rel_path": "tv/show/Season 1/quality-only-legacy.mkv",
                 "resolved_policy": {"video": {"target_vmaf": 90.0}},
             },
-            "accepted_at": web_app._now_iso(),
+            "accepted_at": engine_runtime._now_iso(),
         }
 
         with self.assertRaises(folder_actions_runtime.QueueNeedsChoice) as raised:
@@ -3119,7 +3122,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-quality-large-miss")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -3240,7 +3243,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-quality-multi-miss")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -3322,7 +3325,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-quality-partial-miss")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -3406,7 +3409,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
 
                 updated = self._remote_job_failing(
-                    f"job-lost-link-{dark_wake_sleep}", lost, attempt_count=web_app.ENCODE_JOB_MAX_ATTEMPTS - 1,
+                    f"job-lost-link-{dark_wake_sleep}", lost, attempt_count=engine_runtime.ENCODE_JOB_MAX_ATTEMPTS - 1,
                 )
 
                 self.assertEqual(updated["status"], "retry_backoff")
@@ -3432,7 +3435,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 self.assertEqual(updated["error"], diagnostic)
 
     def _remote_job_failing_at_attempt_cap(self, job_id: str, exc: Exception) -> dict[str, Any]:
-        return self._remote_job_failing(job_id, exc, attempt_count=web_app.ENCODE_JOB_MAX_ATTEMPTS)
+        return self._remote_job_failing(job_id, exc, attempt_count=engine_runtime.ENCODE_JOB_MAX_ATTEMPTS)
 
     def _remote_job_failing(self, job_id: str, exc: Exception, *, attempt_count: int) -> dict[str, Any]:
         source_path = self._create_source_file(f"{job_id}.mkv")
@@ -3458,7 +3461,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     connection,
                     self.config,
                     job,
-                    web_app._encode_queue_runtime_deps(),
+                    engine_runtime._encode_queue_runtime_deps(),
                     failure_kind=encode_runtime._classify_encode_failure(exc, job),
                     error_message=str(exc),
                     failure=exc,
@@ -3500,7 +3503,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             job = load_encode_job(connection, "job-controller-media")
             assert job is not None
             failure_kind = encode_runtime._classify_encode_failure(exc, job)
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -3535,7 +3538,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
         unavailable = OSError("remote unavailable")
         with open_db(self.config.paths.db_path) as connection, patch(
-            "mediaforce.web.runtime.encode_runtime.run_remote_command",
+            "mediaforce.encoding.encode_runtime.run_remote_command",
             side_effect=unavailable,
         ):
             item_id = self._insert_library_item(connection, source_path, status="encoding")
@@ -3556,7 +3559,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             assert job is not None
             error_message = "Connection to remote-a closed by remote host."
             failure_kind = encode_runtime._classify_encode_failure(RuntimeError(error_message), job)
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -3583,10 +3586,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(item_status_row["status"], "encoding")
 
         with open_db(self.config.paths.db_path) as connection, patch(
-            "mediaforce.web.runtime.encode_runtime.run_remote_command",
+            "mediaforce.encoding.encode_runtime.run_remote_command",
             side_effect=unavailable,
         ):
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
             still_waiting = load_encode_job(connection, "job-host-reboot")
             still_waiting_item_status = self._library_item_value(connection, item_id, library_items.c.status)
 
@@ -3610,10 +3613,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             return cleanup_result
 
         with open_db(self.config.paths.db_path) as connection, patch(
-            "mediaforce.web.runtime.encode_runtime.run_remote_command",
+            "mediaforce.encoding.encode_runtime.run_remote_command",
             side_effect=remote_after_reboot,
         ):
-            web_app._reconcile_encode_jobs(connection, self.config)
+            engine_runtime._reconcile_encode_jobs(connection, self.config)
             recovered = load_encode_job(connection, "job-host-reboot")
             recovered_item_status = self._library_item_value(connection, item_id, library_items.c.status)
 
@@ -3681,7 +3684,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
         job = load_encode_job(connection, f"job-{name}")
         assert job is not None
-        web_app._transition_encode_job_failure(
+        engine_runtime._transition_encode_job_failure(
             connection,
             self.config,
             job,
@@ -3690,7 +3693,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
         return load_encode_job(connection, f"job-{name}")
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_computer_setup_failure_returns_the_episode_and_cools_that_computer_down(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
             updated = self._computer_setup_failure(connection, "episode-setup-retry", attempt_count=1)
@@ -3702,9 +3705,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertIsNotNone(updated["host_cooldown_until"])
         self.assertEqual(updated["last_host"]["key"], "remote-a")
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_computer_setup_failure_at_the_attempt_cap_waits_and_gives_the_try_back(self) -> None:
-        max_attempts = web_app._encode_queue_runtime_deps().encode_job_max_attempts
+        max_attempts = engine_runtime._encode_queue_runtime_deps().encode_job_max_attempts
         with open_db(self.config.paths.db_path) as connection:
             updated = self._computer_setup_failure(connection, "episode-setup-exhausted", attempt_count=max_attempts)
 
@@ -3733,7 +3736,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             manifest_name=f"manifest-{name}.json",
             host=failed_host,
             status="running",
-            attempt_count=web_app._encode_queue_runtime_deps().encode_job_max_attempts,
+            attempt_count=engine_runtime._encode_queue_runtime_deps().encode_job_max_attempts,
         )
         job = load_encode_job(connection, f"job-{name}")
         assert job is not None
@@ -3742,7 +3745,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             return {"issue": storage_issue if host == failed_host else "Another computer's storage is down.", "checked": True}
 
         with patch.object(encode_runtime, "controller_storage_admission", side_effect=admission_for_host):
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection, self.config, job, failure_kind=failure_kind, error_message=error_message,
             )
         updated = load_encode_job(connection, f"job-{name}")
@@ -3750,7 +3753,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         return updated
 
     def test_storage_failure_during_a_confirmed_outage_waits_and_gives_the_try_back(self) -> None:
-        max_attempts = web_app._encode_queue_runtime_deps().encode_job_max_attempts
+        max_attempts = engine_runtime._encode_queue_runtime_deps().encode_job_max_attempts
         for failure_kind in ("storage_io", "controller_media_access"):
             with self.subTest(failure_kind), open_db(self.config.paths.db_path) as connection:
                 updated = self._storage_failure_at_the_attempt_cap(
@@ -3768,7 +3771,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                         connection, f"file-fault-{failure_kind}", failure_kind, storage_issue=None,
                     )
                     self.assertEqual(updated["status"], "needs_attention")
-            encode_runtime._release_jobs_stranded_by_an_outage(connection, web_app._encode_queue_runtime_deps())
+            encode_runtime._release_jobs_stranded_by_an_outage(connection, engine_runtime._encode_queue_runtime_deps())
             statuses = {
                 job_id: load_encode_job(connection, job_id)["status"]
                 for job_id in ("job-file-fault-storage_io", "job-file-fault-controller_media_access")
@@ -3777,7 +3780,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(set(statuses.values()), {"needs_attention"})
 
     def test_stop_signal_during_a_confirmed_outage_is_a_storage_stop_that_gives_the_try_back(self) -> None:
-        max_attempts = web_app._encode_queue_runtime_deps().encode_job_max_attempts
+        max_attempts = engine_runtime._encode_queue_runtime_deps().encode_job_max_attempts
         with open_db(self.config.paths.db_path) as connection:
             updated = self._storage_failure_at_the_attempt_cap(
                 connection, "signal-outage", "unknown", storage_issue="Controller storage: unavailable.",
@@ -3794,7 +3797,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 connection, "signal-healthy", "unknown", storage_issue=None, error_message=FFMPEG_STOP_SIGNAL_LOG,
             )
             self.assertEqual(updated["status"], "needs_attention")
-            encode_runtime._release_jobs_stranded_by_an_outage(connection, web_app._encode_queue_runtime_deps())
+            encode_runtime._release_jobs_stranded_by_an_outage(connection, engine_runtime._encode_queue_runtime_deps())
             after_restart = load_encode_job(connection, "job-signal-healthy")
 
         assert after_restart is not None
@@ -3832,7 +3835,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             stranded(connection, "signal", {"failure_detail": FFMPEG_STOP_SIGNAL_LOG})
             stranded(connection, "checked", {"failure_detail": FFMPEG_STOP_SIGNAL_LOG, "outage_checked_at_stop": True})
             stranded(connection, "other-error", {"failure_detail": "ffmpeg exited with an error nothing recognises"})
-            encode_runtime._release_jobs_stranded_by_an_outage(connection, web_app._encode_queue_runtime_deps())
+            encode_runtime._release_jobs_stranded_by_an_outage(connection, engine_runtime._encode_queue_runtime_deps())
             released = load_encode_job(connection, "signal")
             already_checked = load_encode_job(connection, "checked")
             other_error = load_encode_job(connection, "other-error")
@@ -3869,8 +3872,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         with open_db(self.config.paths.db_path) as connection:
             for failure_kind in (*released_kinds, "containment_unproven", "deterministic"):
                 stranded(connection, f"stranded-{failure_kind}", failure_kind)
-            with patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable):
-                web_app._recover_encode_queue(connection, self.config)
+            with patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable):
+                engine_runtime._recover_encode_queue(connection, self.config)
             statuses = {
                 failure_kind: load_encode_job(connection, f"job-stranded-{failure_kind}")["status"]
                 for failure_kind in (*released_kinds, "containment_unproven", "deterministic")
@@ -3913,7 +3916,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             shard(connection, "sibling", "host_configuration", error="The computer could not connect storage.")
             save_encode_job(connection, {**hold, "job_id": "parent", "job_kind": "folder", "parent_job_id": None})
             before_hold = load_encode_job(connection, "held")
-            encode_runtime._release_jobs_stranded_by_an_outage(connection, web_app._encode_queue_runtime_deps())
+            encode_runtime._release_jobs_stranded_by_an_outage(connection, engine_runtime._encode_queue_runtime_deps())
             after_hold = load_encode_job(connection, "held")
             parent = load_encode_job(connection, "parent")
             sibling = load_encode_job(connection, "sibling")
@@ -3925,9 +3928,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(parent["terminal_reason"], "containment_unproven")
         self.assertEqual(parent["error"], "The run was not confirmed stopped.")
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_last_attempt_setup_failures_still_block_that_computer(self) -> None:
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         with open_db(self.config.paths.db_path) as connection:
             for index in range(encode_runtime.ENCODE_HOST_BACKUP_FAILURE_THRESHOLD):
                 self._computer_setup_failure(
@@ -3937,9 +3940,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
         self.assertEqual([payload["key"] for payload in blocked.values()], ["remote-a"])
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_repeated_computer_setup_failures_block_that_computer_for_everyone(self) -> None:
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         with open_db(self.config.paths.db_path) as connection:
             self._computer_setup_failure(connection, "episode-setup-first", attempt_count=1)
             after_one = encode_runtime._globally_backed_off_encode_hosts(
@@ -3953,9 +3956,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             self.assertEqual(after_one, {})
         self.assertEqual([payload["key"] for payload in blocked.values()], ["remote-a"])
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_scratch_failure_sends_that_file_to_another_computer_without_blocking_the_computer(self) -> None:
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         source_path = self._create_source_file("episode-scratch-full.mkv")
         with open_db(self.config.paths.db_path) as connection:
             item_id = self._insert_library_item(connection, source_path, status="encoding")
@@ -3973,7 +3976,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
             job = load_encode_job(connection, "job-scratch-full")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -3997,9 +4000,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._host_runtime_rows", return_value=[host("staged-a", 90), host("mounted-b", 70)],
+                "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=[host("staged-a", 90), host("mounted-b", 70)],
         ):
-            host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, updated)
+            host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, updated)
 
         assert host_payload is not None, waiting_reason
         self.assertEqual(host_payload["key"], "mounted-b")
@@ -4039,7 +4042,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             containment_detail=None if remote_process_contained else "fixture stop failed at the timeout",
         )
         if scoped_temp_dir is None:
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -4048,7 +4051,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
         else:
             connection.commit()
-            deps = replace(web_app._encode_queue_runtime_deps(), load_config=Mock(return_value=self.config),
+            deps = replace(engine_runtime._encode_queue_runtime_deps(), load_config=Mock(return_value=self.config),
                            ensure_encode_host_ready=Mock(return_value=False), encode_manifest_items=Mock(side_effect=exc))
             encode_runtime.run_encode_job(
                 config_path=self.config.paths.config_path, job_id=job["job_id"],
@@ -4091,7 +4094,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         partial.write_text("old frames")
         unrelated = self.config.staging_root / "unrelated.partial.mkv"
         unrelated.write_text("another encode")
-        closed = replace(web_app._encode_queue_runtime_deps(), host_lifecycle_start_command=lambda _host: "fixture-start",
+        closed = replace(engine_runtime._encode_queue_runtime_deps(), host_lifecycle_start_command=lambda _host: "fixture-start",
                          ensure_encode_host_ready=Mock(side_effect=computer.wake),
                          scheduler_allows_encode_run=Mock(return_value=False), scratch_ready_hosts={})
         window_open = replace(closed, ensure_encode_host_ready=Mock(side_effect=computer.wake),
@@ -4148,7 +4151,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self._save_job(connection, job_id=f"job-{name}", manifest_name=f"manifest-{name}.json", host=dict(host),
                        status="running", attempt_count=1)
         connection.commit()
-        deps = replace(web_app._encode_queue_runtime_deps(), load_config=Mock(return_value=self.config),
+        deps = replace(engine_runtime._encode_queue_runtime_deps(), load_config=Mock(return_value=self.config),
                        ensure_encode_host_ready=Mock(return_value=False), encode_manifest_items=Mock(side_effect=ending))
         encode_runtime.run_encode_job(
             config_path=self.config.paths.config_path, job_id=f"job-{name}",
@@ -4178,7 +4181,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 stop = ProcessCancelledError("Stopped by the owner")
                 stop.unproven_remote_run = unproven
                 computer = _SleepingComputer(self._QUALITY_TIMEOUT_SSH_HOST)
-                deps = replace(web_app._encode_queue_runtime_deps(), scratch_ready_hosts={})
+                deps = replace(engine_runtime._encode_queue_runtime_deps(), scratch_ready_hosts={})
                 with self._quality_timeout_computer(computer.run_remote_command), \
                         patch.object(encode_runtime, "STOPPED_HOLD_CHECK_INTERVAL", timedelta(0)), \
                         open_db(self.config.paths.db_path) as connection:
@@ -4214,7 +4217,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 stop = StartOverCancelledError("You stopped this file.")
                 stop.unproven_remote_run = unproven
                 computer = _SleepingComputer(self._QUALITY_TIMEOUT_SSH_HOST)
-                deps = replace(web_app._encode_queue_runtime_deps(), scratch_ready_hosts={},
+                deps = replace(engine_runtime._encode_queue_runtime_deps(), scratch_ready_hosts={},
                                ensure_encode_host_ready=Mock(return_value=False),
                                scheduler_allows_encode_run=Mock(return_value=True))
                 with self._quality_timeout_computer(computer.run_remote_command), \
@@ -4263,7 +4266,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
     def test_an_unconfirmed_scratch_encode_waits_for_its_computer_then_retries_once_its_writer_is_shown_ended(self) -> None:
         scratch_dir = PurePosixPath(self._SCRATCH_ROOT) / f"{SCRATCH_DIR_PREFIX}{'b' * 32}"
         computer = _SleepingComputer(self._QUALITY_TIMEOUT_SSH_HOST)
-        window_open = replace(web_app._encode_queue_runtime_deps(), scheduler_allows_encode_run=Mock(return_value=True),
+        window_open = replace(engine_runtime._encode_queue_runtime_deps(), scheduler_allows_encode_run=Mock(return_value=True),
                               scratch_ready_hosts={})
         with self._quality_timeout_computer(computer.run_remote_command), open_db(self.config.paths.db_path) as connection:
             job = self._run_job_ending_with(
@@ -4316,7 +4319,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     save_encode_job(connection, {**job, **{key: value for key, value in change.items() if key != "scoped_temp_dir"},
                                                  "progress": progress})
                     self._due_now(connection, job)
-                    encode_runtime.reconcile_encode_jobs(connection, self.config, web_app._encode_queue_runtime_deps())
+                    encode_runtime.reconcile_encode_jobs(connection, self.config, engine_runtime._encode_queue_runtime_deps())
                     waiting = load_encode_job(connection, job["job_id"])
                     assert waiting is not None
                     self.assertEqual(waiting["status"], "retry_backoff")
@@ -4326,7 +4329,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     save_encode_job(connection, {**waiting, "last_failure_at": failed_at.isoformat()})
                     self._due_now(connection, job)
                     answering_computer.reset_mock()
-                    encode_runtime.reconcile_encode_jobs(connection, self.config, web_app._encode_queue_runtime_deps())
+                    encode_runtime.reconcile_encode_jobs(connection, self.config, engine_runtime._encode_queue_runtime_deps())
                 updated = load_encode_job(connection, job["job_id"])
                 assert updated is not None
                 self.assertEqual(updated["status"], "needs_attention")
@@ -4354,7 +4357,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             save_encode_job(connection, {**copy.deepcopy(job), "job_id": "new-owner", "status": "running",
                                          "lease_expires_at": lease, "progress": {}, "last_failure_kind": None})
             self._due_now(connection, job)
-            encode_runtime.reconcile_encode_jobs(connection, self.config, web_app._encode_queue_runtime_deps())
+            encode_runtime.reconcile_encode_jobs(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             waiting = load_encode_job(connection, job["job_id"])
             assert waiting is not None
             self.assertEqual(computer.quality_runs_stopped, [])
@@ -4373,18 +4376,18 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 return computer.run_remote_command(host, command, *args, **kwargs)
 
             with self._quality_timeout_computer(replace_attempt_during_check):
-                encode_runtime.reconcile_encode_jobs(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.reconcile_encode_jobs(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             replaced = load_encode_job(connection, job["job_id"])
             assert replaced is not None
         self.assertEqual((replaced["status"], replaced["attempt_count"], replaced["worker_id"]), ("running", 2, "new-worker"))
         self.assertEqual(partial.read_text(), "new attempt frames")
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_unconfirmed_quality_run_on_the_last_attempt_goes_to_the_owner_with_its_explanation(self) -> None:
         scope = self._scoped_quality_run()
         with self._quality_timeout_computer(_remote_host_unreachable), open_db(self.config.paths.db_path) as connection:
             updated, plain_message = self._remote_quality_timeout_failure(
-                connection, "last-attempt", attempt_count=web_app._encode_queue_runtime_deps().encode_job_max_attempts,
+                connection, "last-attempt", attempt_count=engine_runtime._encode_queue_runtime_deps().encode_job_max_attempts,
                 remote_process_contained=False, scoped_temp_dir=scope,
             )
         self.assertEqual(updated["status"], "needs_attention")
@@ -4393,7 +4396,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertIn(encoding_quality.CONTAINMENT_UNPROVEN_OWNER_STEP, plain_message)
         self.assertEqual(updated["progress"]["quality_containment"]["scoped_temp_dir"], scope)
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_remote_quality_timeout_that_was_stopped_retries_like_any_other_attempt(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
             updated, plain_message = self._remote_quality_timeout_failure(
@@ -4406,7 +4409,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         # The run was shown stopped, so nothing keeps the file off that computer.
         self.assertIsNone(updated["host_cooldown_until"])
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_remote_quality_timeout_not_shown_stopped_waits_for_the_owner(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
             updated, plain_message = self._remote_quality_timeout_failure(
@@ -4433,7 +4436,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                        host=dict(self._HELD_RUN_HOST), status="needs_attention", attempt_count=1)
         job = load_encode_job(connection, f"job-{name}")
         assert job is not None
-        held_at = web_app._now_iso()
+        held_at = engine_runtime._now_iso()
         timeout = encoding_quality.RemoteQualityTimeoutError(
             phase="crf_search", timeout_seconds=encoding_quality.REMOTE_QUALITY_SILENCE_TIMEOUT_SECONDS,
             host_key="remote-a.example", host_label="Remote A", remote_process_contained=False, stalled=True,
@@ -4453,14 +4456,14 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
     def _restart_and_retry(self, connection: DBClient, computer: _HeldRunComputer, job: dict[str, Any]) -> dict[str, Any]:
         with self._quality_timeout_computer(computer.run_remote_command):
-            web_app._recover_encode_queue(connection, self.config)
+            engine_runtime._recover_encode_queue(connection, self.config)
         return self._retry_now(connection, computer, job)
 
     def _retry_now(self, connection: DBClient, computer: _HeldRunComputer, job: dict[str, Any]) -> dict[str, Any]:
         with self._quality_timeout_computer(computer.run_remote_command):
             if (load_encode_job(connection, job["job_id"]) or {}).get("status") == "retry_backoff":
                 self._due_now(connection, job)
-            encode_runtime.reconcile_encode_jobs(connection, self.config, web_app._encode_queue_runtime_deps())
+            encode_runtime.reconcile_encode_jobs(connection, self.config, engine_runtime._encode_queue_runtime_deps())
         current = load_encode_job(connection, job["job_id"])
         assert current is not None
         return current
@@ -4528,7 +4531,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             with self.subTest(name), open_db(self.config.paths.db_path) as connection:
                 computer = _HeldRunComputer()
                 job, partial = self._held_quality_run(connection, name)
-                encode_runtime._check_held_quality_runs_again(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime._check_held_quality_runs_again(connection, self.config, engine_runtime._encode_queue_runtime_deps())
                 lease = (datetime.now(tz=UTC) + timedelta(hours=1)).isoformat()
                 blocker = {**copy.deepcopy(job), "job_id": f"{name}-blocker", "status": "running", "lease_expires_at": lease,
                            "progress": {}, "last_failure_kind": None, "terminal_reason": None}
@@ -4545,7 +4548,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
     def test_held_file_without_a_clear_record_or_attempt_left_stays_with_the_owner(self) -> None:
         other_endpoint = {**self._HELD_RUN_HOST, "host": "remote-b.example"}
-        max_attempts = web_app._encode_queue_runtime_deps().encode_job_max_attempts
+        max_attempts = engine_runtime._encode_queue_runtime_deps().encode_job_max_attempts
         for name, changes in (
                 ("another-computer-recorded", {"last_host": {**self._HELD_RUN_HOST, "key": "remote-b.example", "host": "remote-b.example"}}),
                 ("endpoint-changed-under-the-same-key", {"host": other_endpoint}),
@@ -4598,7 +4601,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             with self.assertRaises(HTTPException):
                 folder_actions_runtime._recover_active_folder_encode_job(
-                    connection, parent, notes="", now_iso=web_app._now_iso,
+                    connection, parent, notes="", now_iso=engine_runtime._now_iso,
                     prepare_terminal_encode_job_for_requeue_fn=prepare, save_encode_job=save_encode_job,
                     recovery_plan=(parts, [0, 1]),
                 )
@@ -4606,13 +4609,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             for name in ("first", "refused"):
                 self.assertIsNotNone(load_encode_job(connection, name))
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_remote_quality_timeout_at_the_attempt_cap_goes_to_the_owner_in_plain_words(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
             updated, plain_message = self._remote_quality_timeout_failure(
                 connection,
                 "episode-quality-timeout-last",
-                attempt_count=web_app._encode_queue_runtime_deps().encode_job_max_attempts,
+                attempt_count=engine_runtime._encode_queue_runtime_deps().encode_job_max_attempts,
             )
 
         failure_kind = encoding_quality.REMOTE_QUALITY_TIMEOUT_FAILURE_KIND
@@ -4622,9 +4625,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         reason, label, needs_owner = encode_runtime.unfinished_child_reason(updated)
         self.assertEqual((reason, label, needs_owner), (failure_kind, encode_runtime._UNFINISHED_REASON_LABELS[failure_kind], True))
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_a_computer_that_passes_its_readiness_check_takes_work_again_at_once(self) -> None:
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         with open_db(self.config.paths.db_path) as connection:
             for index in range(encode_runtime.ENCODE_HOST_BACKUP_FAILURE_THRESHOLD):
                 self._computer_setup_failure(connection, f"episode-ready-a-{index}", attempt_count=1)
@@ -4647,7 +4650,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(first["status"], "retry_backoff")
         self.assertEqual(still_cooling["host_cooldown_until"], other["host_cooldown_until"])
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_releasing_a_computer_keeps_a_failure_recorded_after_it_was_read(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
             self._computer_setup_failure(connection, "episode-ready-race", attempt_count=1)
@@ -4778,7 +4781,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             encode_runtime._encode_failure_retries_after_attempt_cap(failure_kind, str(exc), job["host"])
         )
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_transient_ssh_failure_stays_in_retry_backoff_after_attempt_cap(self) -> None:
         source_path = self._create_source_file("episode-host-retry.mkv")
         staging_path = self._staging_path("episode-host-retry.mkv")
@@ -4800,7 +4803,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-host-retry")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -4818,7 +4821,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             self.assertIsNotNone(updated["host_cooldown_until"])
             self.assertEqual(updated["last_host"]["failure_streak"], 1)
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_same_job_repeated_host_failures_increment_last_host_failure_streak(self) -> None:
         source_path = self._create_source_file("episode-host-repeat.mkv")
         staging_path = self._staging_path("episode-host-repeat.mkv")
@@ -4842,7 +4845,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             job["last_host"] = {"key": "remote-a", "label": "Remote A", "mode": "ssh", "failure_streak": 1}
             save_encode_job(connection, job)
 
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -4855,7 +4858,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             self.assertEqual(updated["status"], "retry_backoff")
             self.assertEqual(updated["last_host"]["failure_streak"], 2)
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable)
     def test_same_job_repeated_host_failures_preserve_streak_across_alias_change(self) -> None:
         source_path = self._create_source_file("episode-host-repeat-alias.mkv")
         staging_path = self._staging_path("episode-host-repeat-alias.mkv")
@@ -4879,7 +4882,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             job["last_host"] = {"host": "10.0.0.5", "label": "Primary Encoder", "failure_streak": 1}
             save_encode_job(connection, job)
 
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -4934,15 +4937,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     attempt_count=2,
                     error="Read from remote host remote-a: Operation timed out",
                     last_failure_kind="ssh_transport",
-                    last_failure_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
                     host_cooldown_until="2999-01-01T00:00:00+00:00",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "remote-b")
         self.assertIsNone(waiting_reason)
@@ -4965,9 +4968,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         ]
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._host_runtime_rows", return_value=statuses
-        ), patch("mediaforce.web.runtime.encode_runtime.os.access", return_value=False):
-            host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, {})
+                "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses
+        ), patch("mediaforce.encoding.encode_runtime.os.access", return_value=False):
+            host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, {})
 
         self.assertIsNone(host_payload)
         self.assertEqual(
@@ -4989,13 +4992,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "remote-c": "Remote A cannot reach its storage.",
         }
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._host_runtime_rows",
+                "mediaforce.ops.engine_runtime._host_runtime_rows",
                 return_value=[host("remote-a"), host("remote-b"), host("remote-c")],
         ), patch(
-            "mediaforce.web.runtime.encode_runtime.controller_storage_admission_issue",
+            "mediaforce.encoding.encode_runtime.controller_storage_admission_issue",
             side_effect=lambda _config, candidate: issues[candidate["key"]],
         ):
-            host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, {})
+            host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, {})
 
         self.assertIsNone(host_payload)
         self.assertEqual(waiting_reason, "Remote A cannot reach its storage. Remote B cannot reach its storage.")
@@ -5010,13 +5013,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         }
         job = {"job_id": "unchanged", "attempt_count": 0}
         with open_db(self.config.paths.db_path) as connection, patch(
-            "mediaforce.web.app._host_runtime_rows", return_value=[host],
-        ), patch("mediaforce.web.runtime.encode_runtime.os.access", return_value=True), patch(
-            "mediaforce.web.runtime.encode_runtime.controller_storage_admission_issue",
+            "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=[host],
+        ), patch("mediaforce.encoding.encode_runtime.os.access", return_value=True), patch(
+            "mediaforce.encoding.encode_runtime.controller_storage_admission_issue",
             side_effect=["Controller storage is reconnecting.", None],
         ):
-            blocked, reason = web_app._select_encode_host(connection, self.config, job)
-            selected, recovered_reason = web_app._select_encode_host(connection, self.config, job)
+            blocked, reason = engine_runtime._select_encode_host(connection, self.config, job)
+            selected, recovered_reason = engine_runtime._select_encode_host(connection, self.config, job)
         self.assertIsNone(blocked)
         self.assertEqual(reason, "Controller storage is reconnecting.")
         assert selected is not None
@@ -5052,11 +5055,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             return Path(path) == self.config.staging_root
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._host_runtime_rows", return_value=statuses
+                "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses
         ), patch(
-                "mediaforce.web.runtime.encode_runtime.os.access", side_effect=controller_storage_only
+                "mediaforce.encoding.encode_runtime.os.access", side_effect=controller_storage_only
         ):
-            host_payload, waiting_reason = web_app._select_encode_host(connection, self.config, {})
+            host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config, {})
 
         assert host_payload is not None
         self.assertEqual(host_payload["key"], "stream-host")
@@ -5105,7 +5108,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             save_encode_job(connection, newer)
             summary = summarize_encode_queue(connection)
             self.assertEqual(summary["needs_attention_count"], 1)
-            telemetry = web_app._decorate_encode_queue_for_scheduler(self.config, summary)["telemetry"]
+            telemetry = engine_runtime._decorate_encode_queue_for_scheduler(self.config, summary)["telemetry"]
             self.assertEqual(telemetry["left_out_needs_attention_item_count"], 1)
             connection.execute(update(library_items).where(library_items.c.id == ids[1]).values(status="promoted"))
             newer_manifest.unlink()
@@ -5118,7 +5121,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             summary = summarize_encode_queue(connection)
             self.assertEqual([job["job_id"] for job in summary["needs_attention"]], ["latest-attention"])
             self.assertEqual(summary["needs_attention_count"], 1)
-            telemetry = web_app._decorate_encode_queue_for_scheduler(self.config, summary)["telemetry"]
+            telemetry = engine_runtime._decorate_encode_queue_for_scheduler(self.config, summary)["telemetry"]
             self.assertEqual(telemetry["left_out_needs_attention_item_count"], 1)
             connection.execute(update(library_items).where(library_items.c.id == ids[2]).values(status="promoted"))
             summary = summarize_encode_queue(connection)
@@ -5160,7 +5163,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 with self.subTest(status=status):
                     parent["status"] = status
                     save_encode_job(connection, parent)
-                    queue = web_app._decorate_encode_queue_for_scheduler(self.config, summarize_encode_queue(connection))
+                    queue = engine_runtime._decorate_encode_queue_for_scheduler(self.config, summarize_encode_queue(connection))
                     self.assertEqual(queue["telemetry"]["left_out_needs_attention_item_count"], 1)
                     self.assertEqual(queue["telemetry"]["left_out_failed_item_count"], 1)
                     self.assertEqual(web_app._folder_needs_attention_badges(connection)["tv/show"]["detail"],
@@ -5172,7 +5175,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     if not reports_parts:
                         parent["progress"] = {}
                     save_encode_job(connection, parent)
-                    queue = web_app._decorate_encode_queue_for_scheduler(self.config, summarize_encode_queue(connection))
+                    queue = engine_runtime._decorate_encode_queue_for_scheduler(self.config, summarize_encode_queue(connection))
                     self.assertEqual(queue["telemetry"]["left_out_needs_attention_item_count"], 0)
                     self.assertEqual(queue["telemetry"]["left_out_failed_item_count"], 1)
 
@@ -5273,7 +5276,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 with self.subTest(parent_status=parent_status):
                     parent["status"] = parent_status
                     save_encode_job(connection, parent)
-                    queue = web_app._decorate_encode_queue_for_scheduler(
+                    queue = engine_runtime._decorate_encode_queue_for_scheduler(
                         self.config, summarize_encode_queue(connection),
                     )
                     self.assertEqual(queue["pending_work_count"], 10)
@@ -5302,8 +5305,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
              "waiting_reason": "waiting for a computer's work window"},
             {"status": "queued", "host": {"schedule_profile": "always"}},
         ]
-        with patch.object(web_app, "runtime_encode_job_manifest_totals") as read_totals:
-            queue = web_app._decorate_encode_queue_for_scheduler(
+        with patch.object(engine_runtime, "runtime_encode_job_manifest_totals") as read_totals:
+            queue = engine_runtime._decorate_encode_queue_for_scheduler(
                 self.config, {"pending": pending, "queued": [], "state": {}},
             )
         read_totals.assert_not_called()
@@ -5330,7 +5333,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             job = load_encode_job(connection, "job-host-permission")
             assert job is not None
-            web_app._transition_encode_job_failure(
+            engine_runtime._transition_encode_job_failure(
                 connection,
                 self.config,
                 job,
@@ -5494,11 +5497,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.config.raw["media"]["staging_root"] = {"bad": "shape"}
         self.config.raw["remote_hosts"] = ["not-a-host-row"]
 
-        library_rows = web_app._settings_library_rows_for_config(self.config)
-        remote_rows = web_app._settings_remote_rows_for_config(self.config)
-        transcode_root = web_app._settings_transcode_root_value(self.config)
-        archive_root = web_app._settings_archive_root(transcode_root)
-        host_statuses = web_app._safe_collect_host_statuses(self.config)
+        library_rows = engine_runtime._settings_library_rows_for_config(self.config)
+        remote_rows = engine_runtime._settings_remote_rows_for_config(self.config)
+        transcode_root = engine_runtime._settings_transcode_root_value(self.config)
+        archive_root = engine_runtime._settings_archive_root(transcode_root)
+        host_statuses = engine_runtime._safe_collect_host_statuses(self.config)
 
         self.assertEqual(library_rows[0]["key"], "")
         self.assertEqual(library_rows[0]["path"], "")
@@ -5553,7 +5556,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         ]
 
-        remote_rows = web_app._settings_remote_rows_for_config(self.config)
+        remote_rows = engine_runtime._settings_remote_rows_for_config(self.config)
 
         self.assertEqual(remote_rows[0]["schedule_profile"], "always")
         self.assertEqual(remote_rows[0]["capabilities"], ["encode_queue", "sample_calibration"])
@@ -5630,9 +5633,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(rows[0]["schedule_profile"], "never")
         self.assertFalse(rows[0]["schedule_open"])
@@ -5677,12 +5680,12 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
-            rows = web_app._host_runtime_rows(
+            rows = engine_runtime._host_runtime_rows(
                 connection,
                 self.config,
-                now=web_app._parse_iso("2026-07-23T18:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-07-23T18:30:00+00:00"),
             )
 
         self.assertTrue(rows[0]["schedule_open"])
@@ -5713,11 +5716,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ), patch(
-            "mediaforce.web.runtime.host_runtime.remote_mount_recovery_supported", return_value=True
+            "mediaforce.hosts.host_runtime.remote_mount_recovery_supported", return_value=True
         ):
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertTrue(rows[0]["storage_recovery_available"])
         self.assertTrue(rows[0]["probe_available"])
@@ -5738,8 +5741,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "schedule_profile": "always",
         }
         job = {"job_id": "job-1", "bypass_schedule": False}
-        with patch("mediaforce.web.app._host_runtime_rows", return_value=[host]):
-            selected_host, waiting_reason = web_app._select_encode_host(cast(Any, None), self.config, job)
+        with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=[host]):
+            selected_host, waiting_reason = engine_runtime._select_encode_host(cast(Any, None), self.config, job)
         assert selected_host is not None
         self.assertEqual(selected_host["key"], "ct103")
         self.assertIsNone(waiting_reason)
@@ -5760,8 +5763,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "issues": [],
         }
 
-        with patch("mediaforce.web.app._host_runtime_rows", return_value=[host]):
-            selected_host, waiting_reason = web_app._select_encode_host(
+        with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=[host]):
+            selected_host, waiting_reason = engine_runtime._select_encode_host(
                 cast(Any, None), self.config, {"job_id": "job-1", "bypass_schedule": False}
             )
 
@@ -5783,8 +5786,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "issues": ["ffmpeg is missing both libvmaf and xpsnr support required for sampled calibration."],
         }
         job = {"job_id": "job-1", "bypass_schedule": False}
-        with patch("mediaforce.web.app._host_runtime_rows", return_value=[host]):
-            selected_host, waiting_reason = web_app._select_encode_host(cast(Any, None), self.config, job)
+        with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=[host]):
+            selected_host, waiting_reason = engine_runtime._select_encode_host(cast(Any, None), self.config, job)
         self.assertIsNone(selected_host)
         self.assertEqual(waiting_reason, "waiting for an available computer")
 
@@ -5816,9 +5819,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         ]
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._host_runtime_rows", return_value=statuses
+                "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses
         ):
-            selected_host, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            selected_host, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
 
         assert selected_host is not None
         self.assertEqual(selected_host["key"], "tv-only")
@@ -5841,9 +5844,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         ]
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._host_runtime_rows", return_value=statuses
+                "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses
         ):
-            selected_host, waiting_reason = web_app._select_encode_host(connection, self.config, job)
+            selected_host, waiting_reason = engine_runtime._select_encode_host(connection, self.config, job)
 
         self.assertIsNone(selected_host)
         self.assertEqual(waiting_reason, "waiting for a computer's work window")
@@ -5869,9 +5872,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             missing_paths=[],
         )
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(rows[0]["start_command"], "ssh prox-main.shiny pct start 103")
         self.assertEqual(rows[0]["stop_command"], "ssh prox-main.shiny pct shutdown 103")
@@ -5899,9 +5902,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             missing_paths=[],
         )
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(rows[0]["source_roots"], {"tv": str(merged_tv_root)})
 
@@ -5927,9 +5930,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             missing_paths=[],
         )
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(rows[0]["source_roots"], {})
 
@@ -5951,8 +5954,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 "schedule_profile": "always",
             }
         ]
-        with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-            host_payload, waiting_reason = web_app._select_encode_host(cast(Any, None), self.config, job)
+        with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+            host_payload, waiting_reason = engine_runtime._select_encode_host(cast(Any, None), self.config, job)
         self.assertIsNone(host_payload)
         self.assertEqual(waiting_reason, "waiting for CT103 to recover from repeated failures")
 
@@ -5970,8 +5973,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 "schedule_profile": "always",
             }
         ]
-        with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-            host_payload, waiting_reason = web_app._select_encode_host(cast(Any, None), self.config,
+        with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+            host_payload, waiting_reason = engine_runtime._select_encode_host(cast(Any, None), self.config,
                                                                        {"bypass_schedule": False})
         self.assertIsNone(host_payload)
         self.assertEqual(waiting_reason, "waiting for a computer to finish its current work")
@@ -6005,15 +6008,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             missing_paths=[],
         )
         with patch(
-                "mediaforce.web.runtime.host_runtime.collect_host_statuses",
+                "mediaforce.hosts.host_runtime.collect_host_statuses",
                 side_effect=[[unavailable], [available]],
         ), patch(
-            "mediaforce.web.runtime.host_runtime.run_host_lifecycle_command",
+            "mediaforce.hosts.host_runtime.run_host_lifecycle_command",
             return_value=subprocess.CompletedProcess(args=["sh"], returncode=0, stdout="", stderr=""),
-        ) as lifecycle_mock, patch("mediaforce.web.runtime.host_runtime.time.sleep") as sleep_mock:
-            started = web_app._ensure_encode_host_ready(self.config, host)
+        ) as lifecycle_mock, patch("mediaforce.hosts.host_runtime.time.sleep") as sleep_mock:
+            started = engine_runtime._ensure_encode_host_ready(self.config, host)
         lifecycle_mock.assert_called_once_with(host, "ssh prox-main.shiny pct start 103",
-                                               timeout=web_app.HOST_LIFECYCLE_COMMAND_TIMEOUT_SECONDS)
+                                               timeout=engine_runtime.HOST_LIFECYCLE_COMMAND_TIMEOUT_SECONDS)
         self.assertTrue(started)
         sleep_mock.assert_not_called()
 
@@ -6034,15 +6037,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         available = replace(missing, available=True, message="Mounted and ready", missing_paths=[])
 
         with patch(
-                "mediaforce.web.runtime.host_runtime.collect_host_statuses",
+                "mediaforce.hosts.host_runtime.collect_host_statuses",
                 side_effect=[[missing], [available]],
         ), patch(
-            "mediaforce.web.runtime.host_runtime.retry_host_connection",
+            "mediaforce.hosts.host_runtime.retry_host_connection",
             return_value=(True, "Remote Mac is connected."),
         ) as mount_mock, patch(
-            "mediaforce.web.runtime.host_runtime.run_host_lifecycle_command"
+            "mediaforce.hosts.host_runtime.run_host_lifecycle_command"
         ) as lifecycle_mock:
-            started = web_app._ensure_encode_host_ready(self.config, host)
+            started = engine_runtime._ensure_encode_host_ready(self.config, host)
 
         self.assertFalse(started)
         mount_mock.assert_called_once_with(self.config, "remote@mac", requested=False)
@@ -6076,16 +6079,16 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         available = replace(missing, available=True, message="Mounted and ready", missing_paths=[], missing_mounts=[])
 
         with patch(
-                "mediaforce.web.runtime.host_runtime.collect_host_statuses",
+                "mediaforce.hosts.host_runtime.collect_host_statuses",
                 side_effect=[[sleeping], [missing], [available]],
         ), patch(
-            "mediaforce.web.runtime.host_runtime.run_host_lifecycle_command",
+            "mediaforce.hosts.host_runtime.run_host_lifecycle_command",
             return_value=subprocess.CompletedProcess(args=["sh"], returncode=0, stdout="", stderr=""),
         ) as lifecycle_mock, patch(
-            "mediaforce.web.runtime.host_runtime.retry_host_connection",
+            "mediaforce.hosts.host_runtime.retry_host_connection",
             return_value=(True, "Remote Mac is connected."),
-        ) as mount_mock, patch("mediaforce.web.runtime.host_runtime.time.sleep") as sleep_mock:
-            started = web_app._ensure_encode_host_ready(self.config, host)
+        ) as mount_mock, patch("mediaforce.hosts.host_runtime.time.sleep") as sleep_mock:
+            started = engine_runtime._ensure_encode_host_ready(self.config, host)
 
         self.assertTrue(started)
         lifecycle_mock.assert_called_once()
@@ -6109,10 +6112,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             message="Mounted and ready",
             missing_paths=[],
         )
-        with patch("mediaforce.web.runtime.host_runtime.collect_host_statuses", return_value=[available]), patch(
-                "mediaforce.web.runtime.host_runtime.run_host_lifecycle_command"
+        with patch("mediaforce.hosts.host_runtime.collect_host_statuses", return_value=[available]), patch(
+                "mediaforce.hosts.host_runtime.run_host_lifecycle_command"
         ) as lifecycle_mock:
-            started = web_app._ensure_encode_host_ready(self.config, host)
+            started = engine_runtime._ensure_encode_host_ready(self.config, host)
         self.assertFalse(started)
         lifecycle_mock.assert_not_called()
 
@@ -6124,12 +6127,12 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "stop_command": "ssh prox-main.shiny pct shutdown 103",
         }
         with patch(
-                "mediaforce.web.app.run_host_lifecycle_command",
+                "mediaforce.ops.engine_runtime.run_host_lifecycle_command",
                 return_value=subprocess.CompletedProcess(args=["sh"], returncode=0, stdout="", stderr=""),
         ) as lifecycle_mock:
-            web_app._stop_encode_host_if_configured(self.config, host)
+            engine_runtime._stop_encode_host_if_configured(self.config, host)
         lifecycle_mock.assert_called_once_with(host, "ssh prox-main.shiny pct shutdown 103",
-                                               timeout=web_app.HOST_LIFECYCLE_COMMAND_TIMEOUT_SECONDS)
+                                               timeout=engine_runtime.HOST_LIFECYCLE_COMMAND_TIMEOUT_SECONDS)
 
     def test_run_encode_job_keeps_completed_job_clean_when_stop_command_fails(self) -> None:
         manifest_path = self._write_manifest("manifest-stop-failure.json", [{"library_item_id": 1}])
@@ -6141,14 +6144,14 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 host={"key": "ct103", "host": "ct103", "stop_command": "ssh prox-main.shiny pct shutdown 103"},
                 status="running",
                 attempt_count=1,
-                lease_expires_at=web_app._now_iso(),
+                lease_expires_at=engine_runtime._now_iso(),
             )
-        with patch("mediaforce.web.app._ensure_encode_host_ready", return_value=True), patch(
-                "mediaforce.web.app._stop_encode_host_if_configured", side_effect=RuntimeError("stop failed")
-        ), patch("mediaforce.web.app.encode_manifest_items", return_value=[]), patch(
-            "mediaforce.web.app.load_config", return_value=self.config
+        with patch("mediaforce.ops.engine_runtime._ensure_encode_host_ready", return_value=True), patch(
+                "mediaforce.ops.engine_runtime._stop_encode_host_if_configured", side_effect=RuntimeError("stop failed")
+        ), patch("mediaforce.ops.engine_runtime.encode_manifest_items", return_value=[]), patch(
+            "mediaforce.ops.engine_runtime.load_config", return_value=self.config
         ):
-            web_app._run_encode_job(config_path=self.config.paths.config_path, job_id="job-stop-failure")
+            engine_runtime._run_encode_job(config_path=self.config.paths.config_path, job_id="job-stop-failure")
         with open_db(self.config.paths.db_path) as connection:
             job = load_encode_job(connection, "job-stop-failure")
         assert job is not None
@@ -6165,18 +6168,18 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 host={"key": "ct103", "host": "ct103", "label": "CT103", "stop_command": "ssh prox-main.shiny pct shutdown 103"},
                 status="running",
                 attempt_count=2,
-                lease_expires_at=web_app._now_iso(),
+                lease_expires_at=engine_runtime._now_iso(),
             )
             job = load_encode_job(connection, "job-reset-streak")
             assert job is not None
             job["last_host"] = {"key": "ct103", "host": "ct103", "label": "CT103", "failure_streak": 2}
             save_encode_job(connection, job)
-        with patch("mediaforce.web.app._ensure_encode_host_ready", return_value=False), patch(
-                "mediaforce.web.app._stop_encode_host_if_configured"
+        with patch("mediaforce.ops.engine_runtime._ensure_encode_host_ready", return_value=False), patch(
+                "mediaforce.ops.engine_runtime._stop_encode_host_if_configured"
         ) as stop_mock, patch(
-            "mediaforce.web.app.encode_manifest_items", return_value=[]
-        ), patch("mediaforce.web.app.load_config", return_value=self.config):
-            web_app._run_encode_job(config_path=self.config.paths.config_path, job_id="job-reset-streak")
+            "mediaforce.ops.engine_runtime.encode_manifest_items", return_value=[]
+        ), patch("mediaforce.ops.engine_runtime.load_config", return_value=self.config):
+            engine_runtime._run_encode_job(config_path=self.config.paths.config_path, job_id="job-reset-streak")
         stop_mock.assert_not_called()
         with open_db(self.config.paths.db_path) as connection:
             job = load_encode_job(connection, "job-reset-streak")
@@ -6189,7 +6192,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
         with open_db(self.config.paths.db_path) as connection:
             self._insert_library_item(connection, source_path)
-            now = web_app._now_iso()
+            now = engine_runtime._now_iso()
             self._insert_scan_run(
                 connection,
                 scan_id="scan-1",
@@ -6203,12 +6206,12 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 unchanged_count=0,
             )
 
-            web_app._save_catalog_signature(self.config)
-            self.assertFalse(web_app._scan_is_stale(connection, self.config, prefix=None))
+            engine_runtime._save_catalog_signature(self.config)
+            self.assertFalse(engine_runtime._scan_is_stale(connection, self.config, prefix=None))
 
             self.config.raw["media"]["source_roots"]["movies"] = str(self.root / "source" / "movies")
 
-            self.assertTrue(web_app._scan_is_stale(connection, self.config, prefix=None))
+            self.assertTrue(engine_runtime._scan_is_stale(connection, self.config, prefix=None))
 
     def test_full_scan_becomes_stale_when_library_type_changes(self) -> None:
         source_path = self._create_source_file("typed-scan-episode.mkv")
@@ -6222,7 +6225,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         ]
         with open_db(self.config.paths.db_path) as connection:
             self._insert_library_item(connection, source_path)
-            now = web_app._now_iso()
+            now = engine_runtime._now_iso()
             self._insert_scan_run(
                 connection,
                 scan_id="scan-typed",
@@ -6235,13 +6238,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 reprobed_count=0,
                 unchanged_count=0,
             )
-            web_app._save_catalog_signature(self.config)
-            self.assertFalse(web_app._scan_is_stale(connection, self.config, prefix=None))
+            engine_runtime._save_catalog_signature(self.config)
+            self.assertFalse(engine_runtime._scan_is_stale(connection, self.config, prefix=None))
 
             self.config.raw["media"]["libraries"][0]["type"] = "movie"
             self.config.raw["media"]["libraries"][0]["availability"] = "browse_only"
 
-            self.assertTrue(web_app._scan_is_stale(connection, self.config, prefix=None))
+            self.assertTrue(engine_runtime._scan_is_stale(connection, self.config, prefix=None))
 
     def test_full_scan_becomes_stale_after_two_missed_refresh_intervals(self) -> None:
         source_path = self._create_source_file("episode-b.mkv")
@@ -6263,9 +6266,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 unchanged_count=0,
             )
 
-            web_app._save_catalog_signature(self.config)
+            engine_runtime._save_catalog_signature(self.config)
 
-            self.assertTrue(web_app._scan_is_stale(connection, self.config, prefix=None))
+            self.assertTrue(engine_runtime._scan_is_stale(connection, self.config, prefix=None))
 
     def _insert_finished_full_scan(self, connection: DBClient, *, age: timedelta) -> None:
         completed_at = (datetime.now(UTC) - age).isoformat(timespec="seconds")
@@ -6281,7 +6284,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             reprobed_count=0,
             unchanged_count=0,
         )
-        web_app._save_catalog_signature(self.config)
+        engine_runtime._save_catalog_signature(self.config)
 
     def test_automatic_refresh_starts_only_when_the_interval_has_passed(self) -> None:
         self.config.raw["media"]["catalog_refresh_hours"] = 6
@@ -6290,16 +6293,16 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             self._insert_finished_full_scan(connection, age=timedelta(hours=5))
             connection.commit()
 
-        with patch.object(web_app, "load_config", return_value=self.config), \
-                patch.object(web_app, "_start_scan_job_thread") as start_scan:
-            web_app._refresh_catalog_when_due(self.config.paths.config_path)
+        with patch.object(engine_runtime, "load_config", return_value=self.config), \
+                patch.object(engine_runtime, "_start_scan_job_thread") as start_scan:
+            engine_runtime._refresh_catalog_when_due(self.config.paths.config_path)
             start_scan.assert_not_called()
 
             with open_db(self.config.paths.db_path) as connection:
                 self._insert_finished_full_scan(connection, age=timedelta(hours=7))
                 connection.execute(delete(scan_runs).where(scan_runs.c.scan_id == f"scan-{5 * 3600}"))
                 connection.commit()
-            web_app._refresh_catalog_when_due(self.config.paths.config_path)
+            engine_runtime._refresh_catalog_when_due(self.config.paths.config_path)
             start_scan.assert_called_once()
 
     def test_automatic_refresh_can_be_turned_off_and_respects_the_background_pause(self) -> None:
@@ -6308,22 +6311,22 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             self._insert_finished_full_scan(connection, age=timedelta(days=3))
             connection.commit()
 
-        with patch.object(web_app, "load_config", return_value=self.config), \
-                patch.object(web_app, "_start_scan_job_thread") as start_scan:
+        with patch.object(engine_runtime, "load_config", return_value=self.config), \
+                patch.object(engine_runtime, "_start_scan_job_thread") as start_scan:
             self.config.raw["media"]["catalog_refresh_hours"] = 0
-            web_app._refresh_catalog_when_due(self.config.paths.config_path)
+            engine_runtime._refresh_catalog_when_due(self.config.paths.config_path)
 
             self.config.raw["media"]["catalog_refresh_hours"] = 6
             with open_db(self.config.paths.db_path) as connection:
                 set_background_work_paused(connection, is_paused=True)
                 connection.commit()
-            web_app._refresh_catalog_when_due(self.config.paths.config_path)
+            engine_runtime._refresh_catalog_when_due(self.config.paths.config_path)
 
             start_scan.assert_not_called()
 
     def test_orphaned_scan_run_is_expired_before_rescheduling(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
-            now = web_app._now_iso()
+            now = engine_runtime._now_iso()
             self._insert_scan_run(
                 connection,
                 scan_id="scan-stale",
@@ -6337,7 +6340,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 reprobed_count=0,
                 unchanged_count=0,
             )
-            web_app._save_scan_job_state(
+            engine_runtime._save_scan_job_state(
                 self.config,
                 None,
                 {
@@ -6356,9 +6359,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
             fake_thread = Mock()
             fake_thread.is_alive.return_value = False
-            with patch.object(web_app, "_scan_process_is_alive", return_value=False):
+            with patch.object(engine_runtime, "_scan_process_is_alive", return_value=False):
                 with patch.object(web_app.threading, "Thread", return_value=fake_thread):
-                    job = web_app._maybe_schedule_scan(connection, self.config, prefix=None)
+                    job = engine_runtime._maybe_schedule_scan(connection, self.config, prefix=None)
 
             assert job is not None
             self.assertEqual(job["status"], "queued")
@@ -6370,7 +6373,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             assert stale_row is not None
             self.assertIsNotNone(stale_row["completed_at"])
 
-            refreshed_job = web_app._load_scan_job_state(self.config, None)
+            refreshed_job = engine_runtime._load_scan_job_state(self.config, None)
             assert refreshed_job is not None
             self.assertEqual(refreshed_job["status"], "queued")
             self.assertNotEqual(refreshed_job["job_id"], "scan-stale-job")
@@ -6379,18 +6382,18 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         fake_thread = Mock()
         fake_thread.is_alive.return_value = False
         with open_db(self.config.paths.db_path) as connection, patch(
-            "mediaforce.web.runtime.job_runtime.scan_is_stale",
+            "mediaforce.ops.job_runtime.scan_is_stale",
             return_value=False,
         ), patch.object(web_app.threading, "Thread", return_value=fake_thread):
-            job = web_app._maybe_schedule_scan(connection, self.config, prefix=None, force=True)
+            job = engine_runtime._maybe_schedule_scan(connection, self.config, prefix=None, force=True)
 
         assert job is not None
         self.assertEqual(job["status"], "queued")
         fake_thread.start.assert_called_once()
 
     def test_forced_scan_bypasses_recent_failure_cooldown(self) -> None:
-        now = web_app._now_iso()
-        web_app._save_scan_job_state(
+        now = engine_runtime._now_iso()
+        engine_runtime._save_scan_job_state(
             self.config,
             None,
             {
@@ -6413,7 +6416,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "Thread",
             return_value=fake_thread,
         ):
-            job = web_app._maybe_schedule_scan(connection, self.config, prefix=None, force=True)
+            job = engine_runtime._maybe_schedule_scan(connection, self.config, prefix=None, force=True)
 
         assert job is not None
         self.assertEqual(job["status"], "queued")
@@ -6424,16 +6427,16 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         finished_thread = Mock()
         finished_thread.is_alive.return_value = False
         process_controller = ManagedProcessController()
-        with web_app.SCAN_JOB_THREADS_CONDITION:
-            web_app.SCAN_JOB_THREADS["finished-scan"] = finished_thread
-            web_app.SCAN_JOB_PROCESS_CONTROLLERS["finished-scan"] = process_controller
+        with engine_runtime.SCAN_JOB_THREADS_CONDITION:
+            engine_runtime.SCAN_JOB_THREADS["finished-scan"] = finished_thread
+            engine_runtime.SCAN_JOB_PROCESS_CONTROLLERS["finished-scan"] = process_controller
 
-        web_app._wait_for_scan_job_threads()
+        engine_runtime._wait_for_scan_job_threads()
 
-        self.assertNotIn("finished-scan", web_app.SCAN_JOB_THREADS)
+        self.assertNotIn("finished-scan", engine_runtime.SCAN_JOB_THREADS)
         self.assertNotIn(
             "finished-scan",
-            web_app.SCAN_JOB_PROCESS_CONTROLLERS,
+            engine_runtime.SCAN_JOB_PROCESS_CONTROLLERS,
         )
 
     def test_scan_cancellation_unblocks_waiter_and_unregisters_runtime(self) -> None:
@@ -6457,23 +6460,23 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 poll.wait(0.01)
 
         def wait_for_scan_threads() -> None:
-            web_app._wait_for_scan_job_threads()
+            engine_runtime._wait_for_scan_job_threads()
             waiter_finished.set()
 
         with patch(
-            "mediaforce.web.app.runtime_run_scan_job",
+            "mediaforce.ops.engine_runtime.runtime_run_scan_job",
             side_effect=run_until_cancelled,
         ):
             try:
-                web_app._start_scan_job_thread(
+                engine_runtime._start_scan_job_thread(
                     config_path=self.config.paths.config_path,
                     prefix=None,
                     job_id=job_id,
                     process_controller=fixture_process_controller,
                 )
                 self.assertTrue(started.wait(timeout=1))
-                with web_app.SCAN_JOB_THREADS_CONDITION:
-                    scan_thread = web_app.SCAN_JOB_THREADS[job_id]
+                with engine_runtime.SCAN_JOB_THREADS_CONDITION:
+                    scan_thread = engine_runtime.SCAN_JOB_THREADS[job_id]
                 self.assertFalse(scan_thread.daemon)
                 waiter = threading.Thread(
                     target=wait_for_scan_threads,
@@ -6482,33 +6485,33 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 waiter.start()
                 self.assertFalse(waiter_finished.wait(timeout=0.05))
 
-                web_app._cancel_active_scan_processes()
+                engine_runtime._cancel_active_scan_processes()
 
                 self.assertTrue(waiter_finished.wait(timeout=1))
                 waiter.join(timeout=1)
                 self.assertFalse(waiter.is_alive())
             finally:
                 fixture_process_controller.cancel()
-                web_app._wait_for_scan_job_threads()
+                engine_runtime._wait_for_scan_job_threads()
 
-        self.assertNotIn(job_id, web_app.SCAN_JOB_THREADS)
-        self.assertNotIn(job_id, web_app.SCAN_JOB_PROCESS_CONTROLLERS)
+        self.assertNotIn(job_id, engine_runtime.SCAN_JOB_THREADS)
+        self.assertNotIn(job_id, engine_runtime.SCAN_JOB_PROCESS_CONTROLLERS)
 
     def test_scheduler_uses_host_local_time_for_windows(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {"mode": "night", "start_hour": 22, "end_hour": 6, "timezone": "host_local"}
         )
-        now = web_app._parse_iso("2026-03-25T07:30:00+00:00")
+        now = engine_runtime._parse_iso("2026-03-25T07:30:00+00:00")
 
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
                 now=now,
                 host_payload={"utc_offset_minutes": -420},
             )
         )
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
                 now=now,
                 host_payload={"utc_offset_minutes": 120},
@@ -6516,14 +6519,14 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
     def test_scheduler_normalizes_legacy_controller_local_timezone(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {"mode": "night", "start_hour": 22, "end_hour": 6, "timezone": "local"}
         )
 
         self.assertEqual(policy["timezone"], "controller_local")
 
     def test_scheduler_transition_prefers_iana_timezone_over_stale_offset(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 18,
@@ -6533,9 +6536,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         )
 
-        transition = web_app._evaluate_encode_schedule_transition(
+        transition = engine_runtime._evaluate_encode_schedule_transition(
             policy,
-            now=web_app._parse_iso("2026-07-23T18:30:00+00:00"),
+            now=engine_runtime._parse_iso("2026-07-23T18:30:00+00:00"),
             host_payload={
                 "schedule_timezone": "America/New_York",
                 "utc_offset_minutes": -300,
@@ -6543,11 +6546,11 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
         self.assertTrue(transition.is_open)
-        self.assertEqual(transition.current_closes_at, web_app._parse_iso("2026-07-23T19:00:00+00:00"))
-        self.assertEqual(transition.next_opens_at, web_app._parse_iso("2026-07-23T22:00:00+00:00"))
+        self.assertEqual(transition.current_closes_at, engine_runtime._parse_iso("2026-07-23T19:00:00+00:00"))
+        self.assertEqual(transition.next_opens_at, engine_runtime._parse_iso("2026-07-23T22:00:00+00:00"))
 
     def test_scheduler_transition_closes_at_exact_boundary(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 18,
@@ -6557,15 +6560,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         )
 
-        transition = web_app._evaluate_encode_schedule_transition(
+        transition = engine_runtime._evaluate_encode_schedule_transition(
             policy,
-            now=web_app._parse_iso("2026-07-23T19:00:00+00:00"),
+            now=engine_runtime._parse_iso("2026-07-23T19:00:00+00:00"),
             host_payload={"schedule_timezone": "America/New_York"},
         )
 
         self.assertFalse(transition.is_open)
         self.assertIsNone(transition.current_closes_at)
-        self.assertEqual(transition.next_opens_at, web_app._parse_iso("2026-07-23T22:00:00+00:00"))
+        self.assertEqual(transition.next_opens_at, engine_runtime._parse_iso("2026-07-23T22:00:00+00:00"))
 
     def test_scheduler_transition_handles_clock_change_boundaries(self) -> None:
         for end_hour, observed_at, closes_at in (
@@ -6573,7 +6576,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 (2, "2026-11-01T05:30:00+00:00", "2026-11-01T07:00:00+00:00"),
         ):
             with self.subTest(observed_at=observed_at):
-                policy = web_app._normalize_encode_queue_scheduler(
+                policy = engine_runtime._normalize_encode_queue_scheduler(
                     {
                         "mode": "night",
                         "start_hour": 0,
@@ -6583,17 +6586,17 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     }
                 )
 
-                transition = web_app._evaluate_encode_schedule_transition(
+                transition = engine_runtime._evaluate_encode_schedule_transition(
                     policy,
-                    now=web_app._parse_iso(observed_at),
+                    now=engine_runtime._parse_iso(observed_at),
                     host_payload={"schedule_timezone": "America/New_York"},
                 )
 
                 self.assertTrue(transition.is_open)
-                self.assertEqual(transition.current_closes_at, web_app._parse_iso(closes_at))
+                self.assertEqual(transition.current_closes_at, engine_runtime._parse_iso(closes_at))
 
     def test_scheduler_transition_advances_nonexistent_opening_boundary(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 2,
@@ -6603,24 +6606,24 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         )
 
-        before_transition = web_app._evaluate_encode_schedule_transition(
+        before_transition = engine_runtime._evaluate_encode_schedule_transition(
             policy,
-            now=web_app._parse_iso("2026-03-08T06:30:00+00:00"),
+            now=engine_runtime._parse_iso("2026-03-08T06:30:00+00:00"),
             host_payload={"schedule_timezone": "America/New_York"},
         )
-        after_transition = web_app._evaluate_encode_schedule_transition(
+        after_transition = engine_runtime._evaluate_encode_schedule_transition(
             policy,
-            now=web_app._parse_iso("2026-03-08T07:30:00+00:00"),
+            now=engine_runtime._parse_iso("2026-03-08T07:30:00+00:00"),
             host_payload={"schedule_timezone": "America/New_York"},
         )
 
         self.assertFalse(before_transition.is_open)
-        self.assertEqual(before_transition.next_opens_at, web_app._parse_iso("2026-03-08T07:00:00+00:00"))
+        self.assertEqual(before_transition.next_opens_at, engine_runtime._parse_iso("2026-03-08T07:00:00+00:00"))
         self.assertTrue(after_transition.is_open)
-        self.assertEqual(after_transition.current_closes_at, web_app._parse_iso("2026-03-08T09:00:00+00:00"))
+        self.assertEqual(after_transition.current_closes_at, engine_runtime._parse_iso("2026-03-08T09:00:00+00:00"))
 
     def test_scheduler_max_window_uses_full_cross_midnight_duration(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 20,
@@ -6630,15 +6633,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         )
 
-        duration_seconds = web_app._max_encode_schedule_window_seconds(
+        duration_seconds = engine_runtime._max_encode_schedule_window_seconds(
             policy,
-            now=web_app._parse_iso("2026-07-23T12:00:00+00:00"),
+            now=engine_runtime._parse_iso("2026-07-23T12:00:00+00:00"),
         )
 
         self.assertEqual(duration_seconds, 10 * 60 * 60)
 
     def test_scheduler_max_window_treats_continuous_schedule_as_unbounded(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 0,
@@ -6648,15 +6651,15 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         )
 
-        duration_seconds = web_app._max_encode_schedule_window_seconds(
+        duration_seconds = engine_runtime._max_encode_schedule_window_seconds(
             policy,
-            now=web_app._parse_iso("2026-07-23T12:00:00+00:00"),
+            now=engine_runtime._parse_iso("2026-07-23T12:00:00+00:00"),
         )
 
         self.assertIsNone(duration_seconds)
 
     def test_scheduler_max_window_uses_elapsed_time_across_fall_back(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 0,
@@ -6666,9 +6669,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         )
 
-        duration_seconds = web_app._max_encode_schedule_window_seconds(
+        duration_seconds = engine_runtime._max_encode_schedule_window_seconds(
             policy,
-            now=web_app._parse_iso("2026-11-01T05:30:00+00:00"),
+            now=engine_runtime._parse_iso("2026-11-01T05:30:00+00:00"),
             host_payload={"schedule_timezone": "America/New_York"},
         )
 
@@ -6688,7 +6691,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 "progress": {},
             }
             payload.update(overrides)
-            result = web_app._decorate_encode_job_for_scheduler(self.config, payload)
+            result = engine_runtime._decorate_encode_job_for_scheduler(self.config, payload)
             assert result is not None
             return result
 
@@ -6722,7 +6725,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(impossible["schedule_state"], "draining_impossible")
 
     def test_scheduler_transition_closes_at_first_repeated_hour(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 0,
@@ -6732,23 +6735,23 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         )
 
-        first_repeated_hour = web_app._evaluate_encode_schedule_transition(
+        first_repeated_hour = engine_runtime._evaluate_encode_schedule_transition(
             policy,
-            now=web_app._parse_iso("2026-11-01T04:30:00+00:00"),
+            now=engine_runtime._parse_iso("2026-11-01T04:30:00+00:00"),
             host_payload={"schedule_timezone": "America/New_York"},
         )
-        second_repeated_hour = web_app._evaluate_encode_schedule_transition(
+        second_repeated_hour = engine_runtime._evaluate_encode_schedule_transition(
             policy,
-            now=web_app._parse_iso("2026-11-01T06:30:00+00:00"),
+            now=engine_runtime._parse_iso("2026-11-01T06:30:00+00:00"),
             host_payload={"schedule_timezone": "America/New_York"},
         )
 
         self.assertTrue(first_repeated_hour.is_open)
-        self.assertEqual(first_repeated_hour.current_closes_at, web_app._parse_iso("2026-11-01T05:00:00+00:00"))
+        self.assertEqual(first_repeated_hour.current_closes_at, engine_runtime._parse_iso("2026-11-01T05:00:00+00:00"))
         self.assertFalse(second_repeated_hour.is_open)
 
     def test_scheduler_preserves_legacy_empty_days_as_every_day(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 22,
@@ -6761,46 +6764,46 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
 
         self.assertEqual(policy["days_of_week"], list(settings_runtime.SCHEDULE_DAY_ORDER))
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-07-23T23:00:00+00:00"),
+                now=engine_runtime._parse_iso("2026-07-23T23:00:00+00:00"),
             )
         )
 
     def test_scheduler_host_local_time_falls_back_to_runner_timezone_without_remote_offset(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {"mode": "night", "start_hour": 22, "end_hour": 6, "timezone": "host_local"}
         )
-        now = web_app._parse_iso("2026-03-25T07:30:00+00:00")
+        now = engine_runtime._parse_iso("2026-03-25T07:30:00+00:00")
         assert now is not None
         with patch(
-                "mediaforce.web.runtime.encode_scheduler.system_timezone",
+                "mediaforce.encoding.encode_scheduler.system_timezone",
                 return_value=timezone(timedelta(hours=-4)),
         ):
-            self.assertTrue(web_app._scheduler_allows_encode_run(policy, now=now, host_payload={}))
+            self.assertTrue(engine_runtime._scheduler_allows_encode_run(policy, now=now, host_payload={}))
 
     def test_scheduler_preserves_midnight_start_hour_for_host_local_windows(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {"mode": "night", "start_hour": 0, "end_hour": 5, "timezone": "host_local"}
         )
 
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-03-25T03:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-03-25T03:30:00+00:00"),
                 host_payload={"utc_offset_minutes": -240},
             )
         )
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-03-25T05:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-03-25T05:30:00+00:00"),
                 host_payload={"utc_offset_minutes": -240},
             )
         )
 
     def test_scheduler_preserves_all_day_only_profiles(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 20,
@@ -6815,28 +6818,28 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(policy["all_day_days_of_week"], ["sun"])
 
     def test_scheduler_never_mode_cannot_be_bypassed(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {"mode": "never", "start_hour": 22, "end_hour": 8, "timezone": "host_local"}
         )
 
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-03-25T05:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-03-25T05:30:00+00:00"),
                 host_payload={"utc_offset_minutes": -240},
             )
         )
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
                 bypass_schedule=True,
-                now=web_app._parse_iso("2026-03-25T05:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-03-25T05:30:00+00:00"),
                 host_payload={"utc_offset_minutes": -240},
             )
         )
 
     def test_scheduler_respects_host_local_days_of_week(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 0,
@@ -6845,17 +6848,17 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 "days_of_week": ["sun"],
             }
         )
-        now = web_app._parse_iso("2026-04-12T01:30:00+00:00")
+        now = engine_runtime._parse_iso("2026-04-12T01:30:00+00:00")
 
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
                 now=now,
                 host_payload={"utc_offset_minutes": -420},
             )
         )
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
                 now=now,
                 host_payload={"utc_offset_minutes": 600},
@@ -6863,7 +6866,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
     def test_scheduler_equal_nonzero_hours_do_not_leak_into_unselected_day(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 22,
@@ -6874,20 +6877,20 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-07-24T12:00:00+00:00"),
+                now=engine_runtime._parse_iso("2026-07-24T12:00:00+00:00"),
             )
         )
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-07-25T12:00:00+00:00"),
+                now=engine_runtime._parse_iso("2026-07-25T12:00:00+00:00"),
             )
         )
 
     def test_scheduler_supports_all_day_days_alongside_window_days(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 20,
@@ -6899,29 +6902,29 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-04-12T10:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-04-12T10:30:00+00:00"),
                 host_payload={"utc_offset_minutes": 60},
             )
         )
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-04-14T16:00:00+00:00"),
+                now=engine_runtime._parse_iso("2026-04-14T16:00:00+00:00"),
                 host_payload={"utc_offset_minutes": 0},
             )
         )
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-04-14T22:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-04-14T22:30:00+00:00"),
                 host_payload={"utc_offset_minutes": 0},
             )
         )
 
     def test_scheduler_keeps_cross_midnight_window_open_after_midnight_for_previous_allowed_day(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 20,
@@ -6932,22 +6935,22 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-04-18T07:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-04-18T07:30:00+00:00"),
                 host_payload={"utc_offset_minutes": -240},
             )
         )
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-04-19T07:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-04-19T07:30:00+00:00"),
                 host_payload={"utc_offset_minutes": -240},
             )
         )
 
     def test_scheduler_keeps_same_day_morning_open_for_long_cross_midnight_window(self) -> None:
-        policy = web_app._normalize_encode_queue_scheduler(
+        policy = engine_runtime._normalize_encode_queue_scheduler(
             {
                 "mode": "night",
                 "start_hour": 18,
@@ -6959,16 +6962,16 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         )
 
         self.assertTrue(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-06-08T12:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-06-08T12:30:00+00:00"),
                 host_payload={"utc_offset_minutes": 0},
             )
         )
         self.assertFalse(
-            web_app._scheduler_allows_encode_run(
+            engine_runtime._scheduler_allows_encode_run(
                 policy,
-                now=web_app._parse_iso("2026-06-08T15:30:00+00:00"),
+                now=engine_runtime._parse_iso("2026-06-08T15:30:00+00:00"),
                 host_payload={"utc_offset_minutes": 0},
             )
         )
@@ -7122,10 +7125,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     .values(rel_path=rel_path, parent_dir=rel_path.rsplit("/", 1)[0])
                 )
 
-            self.assertEqual(web_app._folder_series_context("tv/show/Season 2"), {"prefix": "tv/show", "title": "show"})
-            self.assertIsNone(web_app._folder_series_context("tv/show"))
-            self.assertEqual(web_app._folder_encode_candidate_count(connection, self.config, "tv/show/Season 2"), 0)
-            self.assertEqual(web_app._folder_encode_candidate_count(connection, self.config, "tv/show"), 1)
+            self.assertEqual(engine_runtime._folder_series_context("tv/show/Season 2"), {"prefix": "tv/show", "title": "show"})
+            self.assertIsNone(engine_runtime._folder_series_context("tv/show"))
+            self.assertEqual(engine_runtime._folder_encode_candidate_count(connection, self.config, "tv/show/Season 2"), 0)
+            self.assertEqual(engine_runtime._folder_encode_candidate_count(connection, self.config, "tv/show"), 1)
 
     def test_folder_encode_candidate_count_counts_sql_eligible_items_only(self) -> None:
         candidate = self._create_source_file("candidate.mkv")
@@ -7148,7 +7151,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
             self._insert_staged_artifact(connection, staged_id, self._staging_path("staged.mkv"))
 
-            self.assertEqual(web_app._folder_encode_candidate_count(connection, self.config, "tv/show_1"), 1)
+            self.assertEqual(engine_runtime._folder_encode_candidate_count(connection, self.config, "tv/show_1"), 1)
 
     def test_folder_cards_projected_reclaim_uses_known_validated_savings(self) -> None:
         validated = self._create_source_file("episode-validated.mkv")
@@ -7426,7 +7429,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     update(staged_artifacts)
                     .where(staged_artifacts.c.library_item_id == item_id)
                     .values(
-                        promoted_at=web_app._now_iso(),
+                        promoted_at=engine_runtime._now_iso(),
                         source_rel_path=f"tv/show/Season 1/{name}",
                         source_video_codec="h264",
                         source_size_bytes=2 * 1024 * 1024 * 1024,
@@ -7763,7 +7766,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             percent_candidates = select_encode_candidates(connection, self.config, prefixes=["tv/show%pilot"], limit=None)
             underscore_workflow = workflow_state_runtime.build_folder_workflow_state(connection, "tv/show_1")
             percent_summary = inspect_prefix(connection, config, "tv/show%pilot")
-            wildcard_sample = web_app._sample_item(connection, config, "tv/show_1")
+            wildcard_sample = engine_runtime._sample_item(connection, config, "tv/show_1")
 
         self.assertEqual([row["rel_path"] for row in underscore_candidates], ["tv/show_1/Episode 01.mkv"])
         self.assertEqual([row["rel_path"] for row in percent_candidates], ["tv/show%pilot/Episode 01.mkv"])
@@ -7802,7 +7805,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     )
                 )
 
-            sample = web_app._sample_item(connection, config, "tv/show/Season 1")
+            sample = engine_runtime._sample_item(connection, config, "tv/show/Season 1")
 
         assert sample is not None
         self.assertNotEqual(sample["rel_path"], "tv/show/Season 1/Episode 05.mkv")
@@ -8316,7 +8319,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             "season-episodes.json",
             [{"rel_path": rel_path, "duration_seconds": 60.0} for rel_path in rel_paths],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         def job(job_id: str, **overrides: object) -> dict[str, object]:
             payload: dict[str, object] = {
@@ -8590,7 +8593,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
                 self._insert_staged_artifact(connection, item_id, self._staging_path(name))
                 update_values = {
-                    "promoted_at": web_app._now_iso(),
+                    "promoted_at": engine_runtime._now_iso(),
                     "source_rel_path": rel_path,
                     "source_size_bytes": 2 * 1024 * 1024 * 1024,
                     "bytes_saved": bytes_saved,
@@ -8643,7 +8646,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 update(staged_artifacts)
                 .where(staged_artifacts.c.library_item_id == legacy_promoted_id)
                 .values(
-                    promoted_at=web_app._now_iso(),
+                    promoted_at=engine_runtime._now_iso(),
                     source_rel_path=f"tv/Other Show/Season 1/{legacy_promoted.name}",
                     source_size_bytes=2 * 1024 * 1024 * 1024,
                     bytes_saved=int(1.5 * 1024 * 1024 * 1024),
@@ -8694,7 +8697,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             ):
                 self._insert_staged_artifact(connection, item_id, self._staging_path(name))
                 update_values = {
-                    "promoted_at": web_app._now_iso(),
+                    "promoted_at": engine_runtime._now_iso(),
                     "source_rel_path": f"tv/show/Season 4/{name}",
                     "source_size_bytes": 2 * 1024 * 1024 * 1024,
                     "bytes_saved": bytes_saved,
@@ -8746,7 +8749,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 update(staged_artifacts)
                 .where(staged_artifacts.c.library_item_id == promoted_id)
                 .values(
-                    promoted_at=web_app._now_iso(),
+                    promoted_at=engine_runtime._now_iso(),
                     source_rel_path=f"tv/Other Show/Season 1/{promoted.name}",
                     source_video_codec="h264",
                     source_size_bytes=2 * 1024 * 1024 * 1024,
@@ -8845,7 +8848,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         lock_path.write_text(json.dumps({"pid": 123, "host": "127.0.0.1", "port": 8777}))
 
         with patch(
-            "mediaforce.web.runtime_lock.fcntl.flock",
+            "mediaforce.core.runtime_lock.fcntl.flock",
             side_effect=BlockingIOError,
         ):
             with self.assertRaises(
@@ -8958,7 +8961,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
 )
@@ -9037,7 +9040,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
 )
@@ -9107,7 +9110,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
 )
@@ -9157,7 +9160,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
 )
@@ -9247,7 +9250,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
 )
@@ -9312,7 +9315,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
 )
@@ -9417,7 +9420,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
 )
@@ -9489,7 +9492,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from mediaforce.web.runtime_lock import (
+from mediaforce.core.runtime_lock import (
     MediaforceRuntimeBusyError,
     exclusive_mediaforce_runtime_lock,
 )
@@ -9697,7 +9700,7 @@ raise SystemExit(0)
         self.assertEqual(web_app._parse_project_env_value("true"), "true")
 
     def test_review_gate_requires_review_media_before_approval(self) -> None:
-        missing_media_gate = web_app._review_gate(
+        missing_media_gate = engine_runtime._review_gate(
             {
                 "mode": "sample",
                 "job_id": "sample-1",
@@ -9721,11 +9724,11 @@ raise SystemExit(0)
         }
         payload = {
             **payload,
-            "accepted_draft_hash": web_app._calibration_draft_hash(payload),
+            "accepted_draft_hash": engine_runtime._calibration_draft_hash(payload),
             "accepted_sample_job_id": "sample-2",
         }
 
-        accepted_gate = web_app._review_gate(payload)
+        accepted_gate = engine_runtime._review_gate(payload)
 
         self.assertEqual(accepted_gate["status"], "accepted")
         self.assertTrue(accepted_gate["can_confirm_full"])
@@ -9743,7 +9746,7 @@ raise SystemExit(0)
             "advice": {"summary": "Non-policy metadata changed after approval."},
         }
 
-        accepted_gate = web_app._review_gate(payload)
+        accepted_gate = engine_runtime._review_gate(payload)
 
         self.assertEqual(accepted_gate["status"], "accepted")
         self.assertTrue(accepted_gate["can_confirm_full"])
@@ -9762,7 +9765,7 @@ raise SystemExit(0)
             "accepted_sample_job_id": "sample-2",
         }
 
-        review_gate = web_app._review_gate(payload)
+        review_gate = engine_runtime._review_gate(payload)
 
         self.assertEqual(review_gate["status"], "needs_approval")
         self.assertFalse(review_gate["can_confirm_full"])
@@ -9822,15 +9825,15 @@ raise SystemExit(0)
         result = folder_actions_runtime.save_profile_action(
             self.config,
             "tv/show",
-            now_iso=web_app._now_iso,
+            now_iso=engine_runtime._now_iso,
             load_sample_item=lambda *_args, **_kwargs: {"resolved_policy": {"video": {"target_vmaf": 95.0}}},
             load_calibration_state=load_calibration_state,
-            calibration_draft_hash=web_app._calibration_draft_hash,
+            calibration_draft_hash=engine_runtime._calibration_draft_hash,
             save_calibration_state=save_calibration_state,
             load_advice_state=lambda *_args, **_kwargs: None,
             record_visual_approval_artifact=lambda *_args, **_kwargs: None,
             merge_advice_state=lambda *_args, **_kwargs: {},
-            upsert_override=web_app._upsert_override,
+            upsert_override=engine_runtime._upsert_override,
             clear_pending_proposal=lambda _config, prefix: cleared_proposals.append(prefix),
         )
 
@@ -9968,7 +9971,7 @@ raise SystemExit(0)
             now_iso=lambda: "2026-07-26T21:00:00+00:00",
             load_sample_item=lambda *_args, **_kwargs: None,
             load_calibration_state=lambda *_args, **_kwargs: copy.deepcopy(calibration_payload),
-            calibration_draft_hash=web_app._calibration_draft_hash,
+            calibration_draft_hash=engine_runtime._calibration_draft_hash,
             save_calibration_state=lambda *_args, **_kwargs: None,
             load_advice_state=lambda *_args, **_kwargs: None,
             record_visual_approval_artifact=lambda *_args, **_kwargs: None,
@@ -10000,19 +10003,19 @@ raise SystemExit(0)
             folder_actions_runtime.save_profile_action(
                 self.config,
                 "tv/show",
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
                 load_sample_item=lambda *_args, **_kwargs: None,
                 load_calibration_state=lambda *_args, **_kwargs: dict(calibration_payload),
-                calibration_draft_hash=web_app._calibration_draft_hash,
+                calibration_draft_hash=engine_runtime._calibration_draft_hash,
                 save_calibration_state=lambda *_args, **_kwargs: None,
                 load_advice_state=lambda *_args, **_kwargs: None,
                 record_visual_approval_artifact=lambda *_args, **_kwargs: None,
                 merge_advice_state=lambda *_args, **_kwargs: {},
-                upsert_override=web_app._upsert_override,
+                upsert_override=engine_runtime._upsert_override,
                 load_latest_failed_target_size_job_state=lambda *_args, **_kwargs: {
                     "job_id": "failed-target-sample",
                     "status": "failed",
-                    "finished_at": web_app._now_iso(),
+                    "finished_at": engine_runtime._now_iso(),
                     "result": {
                         "target_size_status": "infeasible",
                         "target_size_trace": {
@@ -10046,16 +10049,16 @@ raise SystemExit(0)
         }
 
         with self.assertRaises(folder_actions_runtime.ApprovalNeedsConfirmation) as exc:
-            folder_actions_runtime.save_profile_action(self.config, "tv/show", now_iso=web_app._now_iso,
+            folder_actions_runtime.save_profile_action(self.config, "tv/show", now_iso=engine_runtime._now_iso,
                                                        load_sample_item=lambda *_args, **_kwargs: None,
                                                        load_calibration_state=lambda *_args, **_kwargs: dict(
                                                            calibration_payload),
-                                                       calibration_draft_hash=web_app._calibration_draft_hash,
+                                                       calibration_draft_hash=engine_runtime._calibration_draft_hash,
                                                        save_calibration_state=lambda *_args, **_kwargs: None,
                                                        load_advice_state=lambda *_args, **_kwargs: None,
                                                        record_visual_approval_artifact=lambda *_args, **_kwargs: None,
                                                        merge_advice_state=lambda *_args, **_kwargs: {},
-                                                       upsert_override=web_app._upsert_override)
+                                                       upsert_override=engine_runtime._upsert_override)
 
         self.assertEqual(exc.exception.status_code, 409)
         self.assertEqual(exc.exception.confirm, "high_impact")
@@ -10081,16 +10084,16 @@ raise SystemExit(0)
         }
 
         with self.assertRaises(folder_actions_runtime.ApprovalNeedsConfirmation) as exc:
-            folder_actions_runtime.save_profile_action(self.config, "tv/show", now_iso=web_app._now_iso,
+            folder_actions_runtime.save_profile_action(self.config, "tv/show", now_iso=engine_runtime._now_iso,
                                                        load_sample_item=lambda *_args, **_kwargs: None,
                                                        load_calibration_state=lambda *_args, **_kwargs: dict(
                                                            calibration_payload),
-                                                       calibration_draft_hash=web_app._calibration_draft_hash,
+                                                       calibration_draft_hash=engine_runtime._calibration_draft_hash,
                                                        save_calibration_state=lambda *_args, **_kwargs: None,
                                                        load_advice_state=lambda *_args, **_kwargs: None,
                                                        record_visual_approval_artifact=lambda *_args, **_kwargs: None,
                                                        merge_advice_state=lambda *_args, **_kwargs: {},
-                                                       upsert_override=web_app._upsert_override,
+                                                       upsert_override=engine_runtime._upsert_override,
                                                        confirm_high_impact=True, reviewed_draft_hash="draft-old")
 
         self.assertEqual(exc.exception.status_code, 409)
@@ -10116,7 +10119,7 @@ raise SystemExit(0)
         }
 
         with self.assertRaises(folder_actions_runtime.ApprovalNeedsConfirmation) as exc:
-            folder_actions_runtime.save_profile_action(self.config, "tv/show", now_iso=web_app._now_iso,
+            folder_actions_runtime.save_profile_action(self.config, "tv/show", now_iso=engine_runtime._now_iso,
                                                        load_sample_item=lambda *_args, **_kwargs: {
                                                            "resolved_policy": {
                                                                "video": {
@@ -10127,12 +10130,12 @@ raise SystemExit(0)
                                                                }
                                                            }
                                                        }, load_calibration_state=lambda *_args, **_kwargs: dict(
-                    calibration_payload), calibration_draft_hash=web_app._calibration_draft_hash,
+                    calibration_payload), calibration_draft_hash=engine_runtime._calibration_draft_hash,
                                                        save_calibration_state=lambda *_args, **_kwargs: None,
                                                        load_advice_state=lambda *_args, **_kwargs: None,
                                                        record_visual_approval_artifact=lambda *_args, **_kwargs: None,
                                                        merge_advice_state=lambda *_args, **_kwargs: {},
-                                                       upsert_override=web_app._upsert_override)
+                                                       upsert_override=engine_runtime._upsert_override)
 
         self.assertEqual(exc.exception.status_code, 409)
         self.assertEqual(exc.exception.confirm, "high_impact")
@@ -10153,10 +10156,10 @@ raise SystemExit(0)
             folder_actions_runtime.save_profile_action(
                 self.config,
                 "tv/show",
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
                 load_sample_item=lambda *_args, **_kwargs: None,
                 load_calibration_state=lambda *_args, **_kwargs: dict(calibration_payload),
-                calibration_draft_hash=web_app._calibration_draft_hash,
+                calibration_draft_hash=engine_runtime._calibration_draft_hash,
                 save_calibration_state=lambda *_args, **_kwargs: None,
                 load_advice_state=lambda *_args, **_kwargs: {
                     "request_disposition": "softened",
@@ -10168,9 +10171,9 @@ raise SystemExit(0)
                 },
                 record_visual_approval_artifact=lambda *_args, **_kwargs: None,
                 merge_advice_state=lambda *_args, **_kwargs: {},
-                upsert_override=web_app._upsert_override,
+                upsert_override=engine_runtime._upsert_override,
                 confirm_high_impact=True,
-                reviewed_draft_hash=web_app._calibration_draft_hash(calibration_payload),
+                reviewed_draft_hash=engine_runtime._calibration_draft_hash(calibration_payload),
             )
 
         self.assertEqual(exc.exception.status_code, 409)
@@ -10192,10 +10195,10 @@ raise SystemExit(0)
             folder_actions_runtime.save_profile_action(
                 self.config,
                 "tv/show",
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
                 load_sample_item=lambda *_args, **_kwargs: None,
                 load_calibration_state=lambda *_args, **_kwargs: dict(calibration_payload),
-                calibration_draft_hash=web_app._calibration_draft_hash,
+                calibration_draft_hash=engine_runtime._calibration_draft_hash,
                 save_calibration_state=lambda *_args, **_kwargs: None,
                 load_advice_state=lambda *_args, **_kwargs: {
                     "request_disposition": "honored_with_risk",
@@ -10211,9 +10214,9 @@ raise SystemExit(0)
                 },
                 record_visual_approval_artifact=lambda *_args, **_kwargs: None,
                 merge_advice_state=lambda *_args, **_kwargs: {},
-                upsert_override=web_app._upsert_override,
+                upsert_override=engine_runtime._upsert_override,
                 confirm_high_impact=True,
-                reviewed_draft_hash=web_app._calibration_draft_hash(calibration_payload),
+                reviewed_draft_hash=engine_runtime._calibration_draft_hash(calibration_payload),
             )
 
         self.assertEqual(exc.exception.status_code, 409)
@@ -10265,7 +10268,7 @@ raise SystemExit(0)
             now_iso=lambda: "2026-05-24T04:40:00+00:00",
             load_sample_item=lambda *_args, **_kwargs: None,
             load_calibration_state=lambda *_args, **_kwargs: dict(calibration_payload),
-            calibration_draft_hash=web_app._calibration_draft_hash,
+            calibration_draft_hash=engine_runtime._calibration_draft_hash,
             save_calibration_state=lambda _config, _prefix, payload: saved_payloads.append(dict(payload)),
             load_advice_state=lambda *_args, **_kwargs: {
                 "request_disposition": "honored",
@@ -10288,7 +10291,7 @@ raise SystemExit(0)
             merge_advice_state=lambda _config, _prefix, payload: _record_advice_payload(merged_advice, payload),
             upsert_override=lambda *_args, **_kwargs: None,
             confirm_size_tradeoff=True,
-            reviewed_draft_hash=web_app._calibration_draft_hash(calibration_payload),
+            reviewed_draft_hash=engine_runtime._calibration_draft_hash(calibration_payload),
         )
 
         self.assertTrue(result["ok"])
@@ -10320,10 +10323,10 @@ raise SystemExit(0)
             folder_actions_runtime.save_profile_action(
                 self.config,
                 "tv/show",
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
                 load_sample_item=lambda *_args, **_kwargs: None,
                 load_calibration_state=lambda *_args, **_kwargs: dict(calibration_payload),
-                calibration_draft_hash=web_app._calibration_draft_hash,
+                calibration_draft_hash=engine_runtime._calibration_draft_hash,
                 save_calibration_state=lambda _config, _prefix, payload: saved_payloads.append(dict(payload)),
                 load_advice_state=lambda *_args, **_kwargs: {
                     "request_disposition": "honored",
@@ -10364,10 +10367,10 @@ raise SystemExit(0)
             folder_actions_runtime.save_profile_action(
                 self.config,
                 "tv/show",
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
                 load_sample_item=lambda *_args, **_kwargs: None,
                 load_calibration_state=lambda *_args, **_kwargs: dict(calibration_payload),
-                calibration_draft_hash=web_app._calibration_draft_hash,
+                calibration_draft_hash=engine_runtime._calibration_draft_hash,
                 save_calibration_state=lambda *_args, **_kwargs: None,
                 load_advice_state=lambda *_args, **_kwargs: {
                     "request_disposition": "honored",
@@ -10383,7 +10386,7 @@ raise SystemExit(0)
                 merge_advice_state=lambda *_args, **_kwargs: {},
                 upsert_override=lambda *_args, **_kwargs: None,
                 confirm_size_tradeoff=True,
-                reviewed_draft_hash=web_app._calibration_draft_hash(calibration_payload),
+                reviewed_draft_hash=engine_runtime._calibration_draft_hash(calibration_payload),
             )
 
         self.assertEqual(exc.exception.status_code, 409)
@@ -10411,7 +10414,7 @@ raise SystemExit(0)
             now_iso=lambda: "2026-05-24T04:40:00+00:00",
             load_sample_item=lambda *_args, **_kwargs: None,
             load_calibration_state=lambda *_args, **_kwargs: dict(calibration_payload),
-            calibration_draft_hash=web_app._calibration_draft_hash,
+            calibration_draft_hash=engine_runtime._calibration_draft_hash,
             save_calibration_state=lambda _config, _prefix, payload: saved_payloads.append(dict(payload)),
             load_advice_state=lambda *_args, **_kwargs: {
                 "request_disposition": "honored",
@@ -10434,7 +10437,7 @@ raise SystemExit(0)
             merge_advice_state=lambda _config, _prefix, payload: _record_advice_payload(merged_advice, payload),
             upsert_override=lambda *_args, **_kwargs: None,
             confirm_high_impact=True,
-            reviewed_draft_hash=web_app._calibration_draft_hash(calibration_payload),
+            reviewed_draft_hash=engine_runtime._calibration_draft_hash(calibration_payload),
         )
 
         self.assertTrue(result["ok"])
@@ -10464,7 +10467,7 @@ raise SystemExit(0)
             now_iso=lambda: "2026-05-24T04:40:00+00:00",
             load_sample_item=lambda *_args, **_kwargs: None,
             load_calibration_state=lambda *_args, **_kwargs: dict(calibration_payload),
-            calibration_draft_hash=web_app._calibration_draft_hash,
+            calibration_draft_hash=engine_runtime._calibration_draft_hash,
             save_calibration_state=lambda _config, _prefix, payload: saved_payloads.append(dict(payload)),
             load_advice_state=lambda *_args, **_kwargs: {
                 "request_disposition": "honored",
@@ -10487,7 +10490,7 @@ raise SystemExit(0)
             merge_advice_state=lambda _config, _prefix, payload: _record_advice_payload(merged_advice, payload),
             upsert_override=lambda *_args, **_kwargs: None,
             confirm_high_impact=True,
-            reviewed_draft_hash=web_app._calibration_draft_hash(calibration_payload),
+            reviewed_draft_hash=engine_runtime._calibration_draft_hash(calibration_payload),
         )
 
         self.assertTrue(result["ok"])
@@ -10495,7 +10498,7 @@ raise SystemExit(0)
         self.assertEqual(saved_payloads[0]["accepted_at"], "2026-05-24T04:40:00+00:00")
         self.assertFalse(merged_advice[0]["operator_approved_size_tradeoff"])
 
-    @patch("mediaforce.web.app.quality_toolchain_identity", new=_quality_toolchain_not_probed)
+    @patch("mediaforce.ops.engine_runtime.quality_toolchain_identity", new=_quality_toolchain_not_probed)
     def test_run_sampled_calibration_keeps_review_directory_for_approval(self) -> None:
         source_path = self._create_source_file("episode-review.mkv")
         preview_dir = self.config.paths.review_dir / "run-123" / "item-00"
@@ -10540,36 +10543,36 @@ raise SystemExit(0)
         }
 
         with (
-                patch.object(web_app, "quality_toolchain_identity", return_value=toolchain_identity),
+                patch.object(engine_runtime, "quality_toolchain_identity", return_value=toolchain_identity),
                 patch.object(
-                    web_app,
+                    engine_runtime,
                     "search_quality_for_source",
                     return_value=QualitySearchResult(27.0, "VMAF", 94.5, 94.6, "ok"),
                 ),
         ):
             with patch.object(
-                    web_app,
+                    engine_runtime,
                     "run_sample_encode",
                     return_value=SampleEncodeResult("VMAF", 94.6, 18.0, 1200.0, 100_000_000, "ok"),
             ):
-                with patch.object(web_app, "recommend_review_moments", return_value=[review_moment]):
-                    with patch.object(web_app, "recommend_review_timestamps", return_value=[10.0]):
+                with patch.object(engine_runtime, "recommend_review_moments", return_value=[review_moment]):
+                    with patch.object(engine_runtime, "recommend_review_timestamps", return_value=[10.0]):
                         with patch.object(
-                                web_app, "encode_preview_clips", return_value=[preview_clip]
+                                engine_runtime, "encode_preview_clips", return_value=[preview_clip]
                         ) as preview_mock:
                             with patch.object(
-                                    web_app, "render_source_review_clips", return_value=[source_clip]
+                                    engine_runtime, "render_source_review_clips", return_value=[source_clip]
                             ) as source_mock:
                                 with (
-                                    patch.object(web_app, "generate_compare_clips_from_review_pairs",
+                                    patch.object(engine_runtime, "generate_compare_clips_from_review_pairs",
                                                  return_value=[compare_clip]),
                                     patch.object(
-                                        web_app,
+                                        engine_runtime,
                                         "check_sample_audio",
                                         return_value={"status": "passed", "sound_score": 4.5},
                                     ) as sound_check_mock,
                                 ):
-                                    payload, cleanup_path = web_app._run_sampled_calibration(
+                                    payload, cleanup_path = engine_runtime._run_sampled_calibration(
                                         config=self.config,
                                         prefix="tv/show",
                                         action="baseline",
@@ -10654,7 +10657,7 @@ raise SystemExit(0)
         review_dir.mkdir(parents=True, exist_ok=True)
         for name in ("source-01-00-10.mp4", "encoded-01-00-10.mp4", "compare-01-00-10.mkv"):
             (review_dir / name).write_text("clip")
-        calibration_path = web_app._calibration_file(self.config, "tv/show")
+        calibration_path = engine_runtime._calibration_file(self.config, "tv/show")
         calibration_path.parent.mkdir(parents=True, exist_ok=True)
         calibration_path.write_text(
             json.dumps(
@@ -10686,7 +10689,7 @@ raise SystemExit(0)
             )
         )
 
-        payload = web_app._load_calibration_state(self.config, "tv/show")
+        payload = engine_runtime._load_calibration_state(self.config, "tv/show")
 
         assert payload is not None
         self.assertTrue(payload["browser_review_ready"])
@@ -10701,7 +10704,7 @@ raise SystemExit(0)
         review_dir.mkdir(parents=True, exist_ok=True)
         for name in ("source-01-00-10.mp4", "encoded-01-00-10.mp4", "compare-01-00-10.mkv"):
             (review_dir / name).write_text("clip")
-        calibration_path = web_app._calibration_file(self.config, "tv/show")
+        calibration_path = engine_runtime._calibration_file(self.config, "tv/show")
         calibration_path.parent.mkdir(parents=True, exist_ok=True)
         calibration_path.write_text(
             json.dumps(
@@ -10735,7 +10738,7 @@ raise SystemExit(0)
             )
         )
 
-        payload = web_app._load_calibration_state(self.config, "tv/show")
+        payload = engine_runtime._load_calibration_state(self.config, "tv/show")
 
         assert payload is not None
         self.assertEqual(len(payload["review_pairs"]), 1)
@@ -10749,7 +10752,7 @@ raise SystemExit(0)
         ready_dir.mkdir(parents=True, exist_ok=True)
         for name in ("source-01-00-10.mp4", "encoded-01-00-10.mp4"):
             (ready_dir / name).write_text("clip")
-        ready_calibration = web_app._calibration_file(self.config, "tv/show-ready")
+        ready_calibration = engine_runtime._calibration_file(self.config, "tv/show-ready")
         ready_calibration.parent.mkdir(parents=True, exist_ok=True)
         ready_calibration.write_text(
             json.dumps(
@@ -10777,7 +10780,7 @@ raise SystemExit(0)
         refresh_dir = self.config.paths.review_dir / "run-refresh" / "item-00"
         refresh_dir.mkdir(parents=True, exist_ok=True)
         (refresh_dir / "compare-01-00-10.mkv").write_text("clip")
-        refresh_calibration = web_app._calibration_file(self.config, "tv/show-refresh")
+        refresh_calibration = engine_runtime._calibration_file(self.config, "tv/show-refresh")
         refresh_calibration.write_text(
             json.dumps(
                 {
@@ -10804,7 +10807,7 @@ raise SystemExit(0)
         )
 
     def test_folder_review_badge_marks_pending_sample_plan_with_scope_neutral_copy(self) -> None:
-        web_app._save_pending_proposal(
+        engine_runtime._save_pending_proposal(
             self.config,
             "tv/show-plan",
             {"status": "pending_confirmation", "can_queue": True},
@@ -10824,7 +10827,7 @@ raise SystemExit(0)
         ready_dir.mkdir(parents=True, exist_ok=True)
         for name in ("source-01-00-10.mp4", "encoded-01-00-10.mp4"):
             (ready_dir / name).write_text("clip")
-        ready_calibration = web_app._calibration_file(self.config, "tv/show")
+        ready_calibration = engine_runtime._calibration_file(self.config, "tv/show")
         ready_calibration.parent.mkdir(parents=True, exist_ok=True)
         ready_calibration.write_text(
             json.dumps(
@@ -10848,7 +10851,7 @@ raise SystemExit(0)
                 }
             )
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
@@ -10879,7 +10882,7 @@ raise SystemExit(0)
             )
 
     def test_folder_review_badge_exposes_failed_sample_job(self) -> None:
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
@@ -10911,11 +10914,11 @@ raise SystemExit(0)
             )
 
     def test_folder_review_badge_prioritizes_encode_needs_attention(self) -> None:
-        accepted_calibration = web_app._calibration_file(self.config, "tv/show")
+        accepted_calibration = engine_runtime._calibration_file(self.config, "tv/show")
         accepted_calibration.parent.mkdir(parents=True, exist_ok=True)
-        accepted_calibration.write_text(json.dumps({"accepted_at": web_app._now_iso()}))
+        accepted_calibration.write_text(json.dumps({"accepted_at": engine_runtime._now_iso()}))
         manifest_path = self._write_manifest("manifest-needs-attention.json", [])
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(
@@ -11021,8 +11024,8 @@ raise SystemExit(0)
                 repo_path=str(self.root),
             )
         ]
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=statuses):
-            host = web_app._resolve_sample_host(self.config, "local")
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses):
+            host = engine_runtime._resolve_sample_host(self.config, "local")
         self.assertEqual(host.key, "cbusillo@localhost")
 
     def test_resolve_sample_host_accepts_remote_sample_host(self) -> None:
@@ -11039,8 +11042,8 @@ raise SystemExit(0)
                 repo_path=str(self.root),
             )
         ]
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=statuses):
-            host = web_app._resolve_sample_host(self.config, "cbusillo@m1-mini")
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses):
+            host = engine_runtime._resolve_sample_host(self.config, "cbusillo@m1-mini")
         self.assertEqual(host.key, "cbusillo@m1-mini")
 
     def test_sample_host_option_remains_selectable_when_storage_can_reconnect(self) -> None:
@@ -11057,8 +11060,8 @@ raise SystemExit(0)
             platform="macos",
         )
 
-        with patch("mediaforce.web.app.remote_mount_recovery_supported", return_value=True):
-            options = web_app._sample_host_options_from_statuses(self.config, [status])
+        with patch("mediaforce.ops.engine_runtime.remote_mount_recovery_supported", return_value=True):
+            options = engine_runtime._sample_host_options_from_statuses(self.config, [status])
 
         self.assertTrue(options[0]["available"])
         self.assertTrue(options[0]["storage_recovery_available"])
@@ -11084,10 +11087,10 @@ raise SystemExit(0)
             platform="macos",
         )
 
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=[status]), patch(
-                "mediaforce.web.runtime.host_runtime.remote_mount_recovery_supported", return_value=True
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]), patch(
+                "mediaforce.hosts.host_runtime.remote_mount_recovery_supported", return_value=True
         ) as recovery_supported:
-            selected_key = web_app._default_sample_host_key(self.config)
+            selected_key = engine_runtime._default_sample_host_key(self.config)
 
         self.assertEqual(selected_key, "cbusillo@m1-mini")
         recovery_supported.assert_called_once_with(self.config, host_config, status)
@@ -11098,8 +11101,8 @@ raise SystemExit(0)
             {"key": "recoverable", "available": True, "storage_recovery_available": True},
         ]
 
-        self.assertEqual(web_app._sample_host_key_from_choices("", choices), "recoverable")
-        self.assertEqual(web_app._sample_host_key_from_choices("explicit", choices), "explicit")
+        self.assertEqual(engine_runtime._sample_host_key_from_choices("", choices), "recoverable")
+        self.assertEqual(engine_runtime._sample_host_key_from_choices("explicit", choices), "explicit")
 
     def test_resolve_sample_host_defers_storage_recovery_to_worker(self) -> None:
         host_config = {
@@ -11120,10 +11123,10 @@ raise SystemExit(0)
             missing_mounts=["/Volumes/media"],
             platform="macos",
         )
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=[missing]), patch(
-                "mediaforce.web.app.remote_mount_recovery_supported", return_value=True
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[missing]), patch(
+                "mediaforce.ops.engine_runtime.remote_mount_recovery_supported", return_value=True
         ) as recovery_supported:
-            resolved = web_app._resolve_sample_host(self.config, "cbusillo@m1-mini")
+            resolved = engine_runtime._resolve_sample_host(self.config, "cbusillo@m1-mini")
 
         self.assertEqual(resolved, missing)
         recovery_supported.assert_called_once_with(self.config, host_config, missing)
@@ -11199,19 +11202,19 @@ raise SystemExit(0)
                 return frozen.astimezone(tz) if tz is not None else frozen
 
         with patch("mediaforce.web.app.datetime", FrozenDatetime), patch(
-                "mediaforce.web.runtime.encode_scheduler.datetime", FrozenDatetime
+                "mediaforce.encoding.encode_scheduler.datetime", FrozenDatetime
         ):
             yield
 
     def test_resolve_sample_host_refuses_a_host_outside_its_work_window(self) -> None:
         config, statuses = self._night_window_sample_hosts()
 
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=statuses), self._at(
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses), self._at(
                 "2026-05-24T16:30:00+00:00"
         ):
             with self.assertRaises(HTTPException) as refused:
-                web_app._resolve_sample_host(config, "cbusillo@localhost")
-            open_host = web_app._resolve_sample_host(config, "cbusillo@m1-mini")
+                engine_runtime._resolve_sample_host(config, "cbusillo@localhost")
+            open_host = engine_runtime._resolve_sample_host(config, "cbusillo@m1-mini")
 
         self.assertEqual(refused.exception.status_code, 400)
         self.assertIn("M4 Studio is outside its work window", str(refused.exception.detail))
@@ -11220,22 +11223,22 @@ raise SystemExit(0)
     def test_resolve_sample_host_accepts_a_host_inside_its_work_window(self) -> None:
         config, statuses = self._night_window_sample_hosts()
 
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=statuses), self._at(
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses), self._at(
                 "2026-05-24T05:30:00+00:00"
         ):
-            host = web_app._resolve_sample_host(config, "cbusillo@localhost")
+            host = engine_runtime._resolve_sample_host(config, "cbusillo@localhost")
 
         self.assertEqual(host.key, "cbusillo@localhost")
 
     def test_default_sample_host_skips_this_machine_outside_its_work_window(self) -> None:
         config, statuses = self._night_window_sample_hosts()
 
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=statuses):
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses):
             with self._at("2026-05-24T16:30:00+00:00"):
-                afternoon_key = web_app._default_sample_host_key(config)
-                afternoon_choices = web_app._sample_host_options_from_statuses(config, statuses)
+                afternoon_key = engine_runtime._default_sample_host_key(config)
+                afternoon_choices = engine_runtime._sample_host_options_from_statuses(config, statuses)
             with self._at("2026-05-24T05:30:00+00:00"):
-                night_key = web_app._default_sample_host_key(config)
+                night_key = engine_runtime._default_sample_host_key(config)
 
         self.assertEqual(afternoon_key, "cbusillo@m1-mini")
         self.assertEqual(night_key, "cbusillo@localhost")
@@ -11248,22 +11251,22 @@ raise SystemExit(0)
         config, statuses = self._night_window_sample_hosts()
         config.raw["remote_hosts"][1]["schedule_profile"] = "tou_vb"
 
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=statuses), self._at(
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses), self._at(
                 "2026-05-24T16:30:00+00:00"
         ):
             with self.assertRaises(HTTPException) as refused:
-                web_app._resolve_sample_host(config, "")
+                engine_runtime._resolve_sample_host(config, "")
 
         self.assertIn("No sample machine is inside its work window", str(refused.exception.detail))
 
     def test_queued_sample_does_not_start_after_its_host_window_closes(self) -> None:
         config, statuses = self._night_window_sample_hosts()
 
-        with patch("mediaforce.web.app.ensure_sample_host_ready", return_value=statuses[0]), self._at(
+        with patch("mediaforce.ops.engine_runtime.ensure_sample_host_ready", return_value=statuses[0]), self._at(
                 "2026-05-24T16:30:00+00:00"
         ):
             with self.assertRaises(HostReadinessError) as refused:
-                web_app._ensure_sample_host_ready(config, {"key": "cbusillo@localhost"})
+                engine_runtime._ensure_sample_host_ready(config, {"key": "cbusillo@localhost"})
 
         self.assertIn("M4 Studio is outside its work window", str(refused.exception))
 
@@ -11281,18 +11284,18 @@ raise SystemExit(0)
                 repo_path=str(self.root),
             )
         ]
-        with patch("mediaforce.web.app._safe_collect_host_statuses", return_value=statuses):
+        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses):
             with self.assertRaises(HTTPException) as exc_info:
-                web_app._resolve_sample_host(self.config, "remote-a")
+                engine_runtime._resolve_sample_host(self.config, "remote-a")
         self.assertEqual(exc_info.exception.status_code, 400)
 
-    @patch("mediaforce.web.app.quality_toolchain_identity", new=_quality_toolchain_not_probed)
-    @patch("mediaforce.web.app.generate_compare_clips_from_review_pairs")
-    @patch("mediaforce.web.app.render_source_review_clips")
-    @patch("mediaforce.web.app.encode_preview_clips")
-    @patch("mediaforce.web.app.recommend_review_timestamps")
-    @patch("mediaforce.web.app.run_sample_encode")
-    @patch("mediaforce.web.app.search_quality_for_source")
+    @patch("mediaforce.ops.engine_runtime.quality_toolchain_identity", new=_quality_toolchain_not_probed)
+    @patch("mediaforce.ops.engine_runtime.generate_compare_clips_from_review_pairs")
+    @patch("mediaforce.ops.engine_runtime.render_source_review_clips")
+    @patch("mediaforce.ops.engine_runtime.encode_preview_clips")
+    @patch("mediaforce.ops.engine_runtime.recommend_review_timestamps")
+    @patch("mediaforce.ops.engine_runtime.run_sample_encode")
+    @patch("mediaforce.ops.engine_runtime.search_quality_for_source")
     def test_run_sampled_calibration_passes_remote_host_to_remote_work(
             self,
             search_quality_mock: Mock,
@@ -11397,7 +11400,7 @@ raise SystemExit(0)
             )
         ]
 
-        payload, _ = web_app._run_sampled_calibration(
+        payload, _ = engine_runtime._run_sampled_calibration(
             config=self.config,
             prefix="tv/show",
             action="baseline",
@@ -11407,7 +11410,7 @@ raise SystemExit(0)
             seed_metadata=None,
             sample_item=sample_item,
             calibration_run_id="remote-run",
-            process_controller=web_app.ManagedProcessController(),
+            process_controller=engine_runtime.ManagedProcessController(),
         )
 
         self.assertEqual(search_quality_mock.call_args.args[0], remote_source_path)
@@ -11448,7 +11451,7 @@ raise SystemExit(0)
             compare_preview_mock,
         ):
             mocked_operation.reset_mock()
-        web_app._run_sampled_calibration(
+        engine_runtime._run_sampled_calibration(
             config=self.config,
             prefix="tv/show",
             action="baseline",
@@ -11458,7 +11461,7 @@ raise SystemExit(0)
             seed_metadata=None,
             sample_item=sample_item,
             calibration_run_id="pinned-run",
-            process_controller=web_app.ManagedProcessController(),
+            process_controller=engine_runtime.ManagedProcessController(),
             source_path_override=pinned_source_path,
         )
         self.assertEqual(search_quality_mock.call_args.args[0], pinned_source_path)
@@ -11472,13 +11475,13 @@ raise SystemExit(0)
             pinned_source_path,
         )
 
-    @patch("mediaforce.web.app.quality_toolchain_identity", new=_quality_toolchain_not_probed)
-    @patch("mediaforce.web.app.generate_compare_clips_from_review_pairs")
-    @patch("mediaforce.web.app.render_source_review_clips")
-    @patch("mediaforce.web.app.encode_preview_clips")
-    @patch("mediaforce.web.app.recommend_review_timestamps")
-    @patch("mediaforce.web.app.run_sample_encode")
-    @patch("mediaforce.web.app.search_quality_for_source")
+    @patch("mediaforce.ops.engine_runtime.quality_toolchain_identity", new=_quality_toolchain_not_probed)
+    @patch("mediaforce.ops.engine_runtime.generate_compare_clips_from_review_pairs")
+    @patch("mediaforce.ops.engine_runtime.render_source_review_clips")
+    @patch("mediaforce.ops.engine_runtime.encode_preview_clips")
+    @patch("mediaforce.ops.engine_runtime.recommend_review_timestamps")
+    @patch("mediaforce.ops.engine_runtime.run_sample_encode")
+    @patch("mediaforce.ops.engine_runtime.search_quality_for_source")
     def test_run_sampled_calibration_uses_runtime_temp_for_self_ssh_quality_work(
             self,
             search_quality_mock: Mock,
@@ -11551,7 +11554,7 @@ raise SystemExit(0)
         source_review_mock.return_value = []
         compare_preview_mock.return_value = []
 
-        web_app._run_sampled_calibration(
+        engine_runtime._run_sampled_calibration(
             config=self.config,
             prefix="tv/show",
             action="baseline",
@@ -11561,7 +11564,7 @@ raise SystemExit(0)
             seed_metadata=None,
             sample_item=sample_item,
             calibration_run_id="local-run",
-            process_controller=web_app.ManagedProcessController(),
+            process_controller=engine_runtime.ManagedProcessController(),
         )
 
         expected_temp_dir = quality.default_local_quality_temp_root()
@@ -11573,13 +11576,13 @@ raise SystemExit(0)
             "local",
         )
 
-    @patch("mediaforce.web.app.quality_toolchain_identity", new=_quality_toolchain_not_probed)
-    @patch("mediaforce.web.app.generate_compare_clips_from_review_pairs")
-    @patch("mediaforce.web.app.render_source_review_clips")
-    @patch("mediaforce.web.app.encode_preview_clips")
-    @patch("mediaforce.web.app.recommend_review_timestamps")
-    @patch("mediaforce.web.app.run_sample_encode")
-    @patch("mediaforce.web.app.search_quality_for_source")
+    @patch("mediaforce.ops.engine_runtime.quality_toolchain_identity", new=_quality_toolchain_not_probed)
+    @patch("mediaforce.ops.engine_runtime.generate_compare_clips_from_review_pairs")
+    @patch("mediaforce.ops.engine_runtime.render_source_review_clips")
+    @patch("mediaforce.ops.engine_runtime.encode_preview_clips")
+    @patch("mediaforce.ops.engine_runtime.recommend_review_timestamps")
+    @patch("mediaforce.ops.engine_runtime.run_sample_encode")
+    @patch("mediaforce.ops.engine_runtime.search_quality_for_source")
     def test_run_sampled_calibration_uses_local_temp_dir_for_stream_hosts(
             self,
             search_quality_mock: Mock,
@@ -11653,7 +11656,7 @@ raise SystemExit(0)
         source_review_mock.return_value = []
         compare_preview_mock.return_value = []
 
-        web_app._run_sampled_calibration(
+        engine_runtime._run_sampled_calibration(
             config=self.config,
             prefix="tv/show",
             action="baseline",
@@ -11663,7 +11666,7 @@ raise SystemExit(0)
             seed_metadata=None,
             sample_item=sample_item,
             calibration_run_id="stream-run",
-            process_controller=web_app.ManagedProcessController(),
+            process_controller=engine_runtime.ManagedProcessController(),
         )
 
         self.assertEqual(search_quality_mock.call_args.kwargs["quality_temp_dir"], self.config.staging_root)
@@ -11867,7 +11870,7 @@ raise SystemExit(0)
             os.utime(path, (old_time, old_time))
 
         with open_db(self.config.paths.db_path) as connection:
-            now = web_app._now_iso()
+            now = engine_runtime._now_iso()
             save_encode_job(
                 connection,
                 self._job_row(
@@ -13860,7 +13863,7 @@ raise SystemExit(0)
                         .values(
                             staging_size_bytes=len("encoded-before-remux"),
                             staging_mtime_ns=1,
-                            validated_at=web_app._now_iso(),
+                            validated_at=engine_runtime._now_iso(),
                             validation_json=json.dumps({
                                 "passed": True,
                                 "staged_size_bytes": prior_validated_size,
@@ -14092,8 +14095,8 @@ raise SystemExit(0)
                     library_item_id=item_id,
                     staging_path=str(staging_path),
                     validation_json=json.dumps({"passed": True}),
-                    validated_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    validated_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 )
             )
             item = {
@@ -14156,9 +14159,9 @@ raise SystemExit(0)
                     library_item_id=item_id,
                     staging_path=str(staging_path),
                     validation_json=json.dumps({"passed": True}),
-                    validated_at=web_app._now_iso(),
+                    validated_at=engine_runtime._now_iso(),
                     encode_job_id="completed-item-job",
-                    updated_at=web_app._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 )
             )
             self._save_job(
@@ -14217,7 +14220,7 @@ raise SystemExit(0)
                 item,
                 probe_media=Mock(),
                 file_fingerprint=Mock(),
-                timestamp=web_app._now_iso,
+                timestamp=engine_runtime._now_iso,
                 record_event=Mock(),
                 reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(True, None, {"library-volume": 1024}),
             )
@@ -14279,8 +14282,8 @@ raise SystemExit(0)
                     library_item_id=item_id,
                     staging_path=str(staging_path),
                     validation_json=json.dumps({"passed": True}),
-                    validated_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    validated_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 )
             )
             connection.commit()
@@ -14340,8 +14343,8 @@ raise SystemExit(0)
                     library_item_id=item_id,
                     staging_path=str(staging_path),
                     validation_json=json.dumps({"passed": True}),
-                    validated_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    validated_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 )
             )
             connection.commit()
@@ -14429,8 +14432,8 @@ raise SystemExit(0)
                     library_item_id=item_id,
                     staging_path=str(staging_path),
                     validation_json=json.dumps({"passed": True}),
-                    validated_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    validated_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 )
             )
             item = {
@@ -14487,8 +14490,8 @@ raise SystemExit(0)
                     library_item_id=item_id,
                     staging_path=str(staging_path),
                     validation_json=json.dumps({"passed": True}),
-                    validated_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    validated_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 )
             )
             item = {
@@ -15142,13 +15145,13 @@ raise SystemExit(0)
             )
             job = load_encode_job(connection, "job-unseen")
             assert job is not None
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             # Cleanup on the mounted host fails as an ordinary command failure, not an SSH failure.
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.run_remote_command",
+                    "mediaforce.encoding.encode_runtime.run_remote_command",
                     return_value=subprocess.CompletedProcess(["ssh"], 1, "", "rm: cannot remove"),
             ), patch(
-                    "mediaforce.web.runtime.encode_runtime.end_remote_output_writers"
+                    "mediaforce.encoding.encode_runtime.end_remote_output_writers"
             ):
                 encode_runtime.transition_encode_job_failure(
                     connection,
@@ -16914,7 +16917,7 @@ raise SystemExit(0)
             "retry_backoff_count": 0,
             "needs_attention_count": 0,
         }
-        decorated = web_app._decorate_encode_queue_for_scheduler(self.config, encode_queue)
+        decorated = engine_runtime._decorate_encode_queue_for_scheduler(self.config, encode_queue)
         telemetry = decorated.get("telemetry")
         assert isinstance(telemetry, Mapping)
         eta_seconds = telemetry.get("eta_seconds")
@@ -16973,7 +16976,7 @@ raise SystemExit(0)
             "needs_attention_count": 0,
         }
 
-        decorated = web_app._decorate_encode_queue_for_scheduler(self.config, encode_queue)
+        decorated = engine_runtime._decorate_encode_queue_for_scheduler(self.config, encode_queue)
 
         telemetry = decorated.get("telemetry")
         assert isinstance(telemetry, Mapping)
@@ -17007,7 +17010,7 @@ raise SystemExit(0)
         }
         for name, progress in cases.items():
             with self.subTest(name):
-                decorated = web_app._decorate_encode_queue_for_scheduler(
+                decorated = engine_runtime._decorate_encode_queue_for_scheduler(
                     self.config,
                     {
                         "state": {"is_paused": False, "stop_requested": False},
@@ -17075,7 +17078,7 @@ raise SystemExit(0)
             "needs_attention_count": 2,
         }
 
-        decorated = web_app._decorate_encode_queue_for_scheduler(self.config, encode_queue)
+        decorated = engine_runtime._decorate_encode_queue_for_scheduler(self.config, encode_queue)
 
         telemetry = decorated["telemetry"]
         self.assertEqual(telemetry["left_out_needs_attention_item_count"], 3)
@@ -17098,7 +17101,7 @@ raise SystemExit(0)
             videotoolbox_available=True,
         )
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
             self._save_job(
                 connection,
@@ -17117,7 +17120,7 @@ raise SystemExit(0)
                 "eta_seconds": 60.0,
             }
             save_encode_job(connection, job)
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["telemetry"]["eta_copy"], "1m 0s")
@@ -17137,7 +17140,7 @@ raise SystemExit(0)
             videotoolbox_available=True,
         )
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
             self._save_job(
                 connection,
@@ -17156,7 +17159,7 @@ raise SystemExit(0)
                 "eta_seconds": 0.0,
             }
             save_encode_job(connection, job)
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["running_jobs"][0]["progress"]["percent_complete"], 0.0)
@@ -17178,7 +17181,7 @@ raise SystemExit(0)
             videotoolbox_available=True,
         )
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
             self._save_job(
                 connection,
@@ -17198,7 +17201,7 @@ raise SystemExit(0)
                 "eta_seconds": 0.0,
             }
             save_encode_job(connection, job)
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertIsNone(rows[0]["running_jobs"][0]["progress"]["eta_copy"])
         self.assertIsNone(rows[0]["telemetry"]["eta_seconds"])
@@ -17222,7 +17225,7 @@ raise SystemExit(0)
             for key, label in (("remote-a", "Remote A"), ("remote-b", "Remote B"))
         ]
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=statuses
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses
         ):
             for index, cooldown_until in enumerate(("2999-01-01T00:00:00+00:00", "2999-01-02T00:00:00+00:00")):
                 self._save_job(
@@ -17239,7 +17242,7 @@ raise SystemExit(0)
                 job["last_host"] = {"key": "remote-a", "label": "Remote A"}
                 job["last_failure_kind"] = "host_configuration"
                 save_encode_job(connection, job)
-            rows = {row["key"]: row for row in web_app._host_runtime_rows(connection, self.config)}
+            rows = {row["key"]: row for row in engine_runtime._host_runtime_rows(connection, self.config)}
 
         self.assertEqual(rows["remote-a"]["active_flag"], "cooldown")
         self.assertEqual(rows["remote-a"]["cooldown_until"], "2999-01-02T00:00:00+00:00")
@@ -17261,7 +17264,7 @@ raise SystemExit(0)
             videotoolbox_available=False,
         )
         manifest_path = self._write_manifest("manifest-runtime-folder.json", [{"library_item_id": 1}])
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(
@@ -17325,9 +17328,9 @@ raise SystemExit(0)
                 ),
             )
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["active_encode_count"], 1)
@@ -17348,7 +17351,7 @@ raise SystemExit(0)
         )
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
             self._save_job(
                 connection,
@@ -17359,7 +17362,7 @@ raise SystemExit(0)
                 attempt_count=1,
             )
 
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(len(rows), 1)
         self.assertTrue(rows[0]["available"])
@@ -17384,8 +17387,8 @@ raise SystemExit(0)
                 "schedule_profile": "always",
             }
         ]
-        with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-            host_payload, waiting_reason = web_app._select_encode_host(cast(Any, None), self.config,
+        with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+            host_payload, waiting_reason = engine_runtime._select_encode_host(cast(Any, None), self.config,
                                                                        {"bypass_schedule": False})
 
         self.assertIsNone(host_payload)
@@ -17422,7 +17425,7 @@ raise SystemExit(0)
         ]
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=statuses
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=statuses
         ):
             self._save_job(
                 connection,
@@ -17437,7 +17440,7 @@ raise SystemExit(0)
             job["last_host"] = {"key": "old-host", "label": "Old Host", "mode": "ssh"}
             save_encode_job(connection, job)
 
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         old_row = next(row for row in rows if row["key"] == "old-host")
         new_row = next(row for row in rows if row["key"] == "new-host")
@@ -17462,7 +17465,7 @@ raise SystemExit(0)
         )
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
             for index in range(40):
                 self._save_job(
@@ -17474,7 +17477,7 @@ raise SystemExit(0)
                     attempt_count=1,
                 )
 
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["active_encode_count"], 40)
@@ -17499,7 +17502,7 @@ raise SystemExit(0)
         )
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._safe_collect_host_statuses", return_value=[status]
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]
         ):
             self._save_job(
                 connection,
@@ -17521,7 +17524,7 @@ raise SystemExit(0)
                 )
             )
 
-            rows = web_app._host_runtime_rows(connection, self.config)
+            rows = engine_runtime._host_runtime_rows(connection, self.config)
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["active_encode_count"], 1)
@@ -18386,10 +18389,10 @@ raise SystemExit(0)
         second.release()
 
     def test_start_background_workers_skips_startup_without_leadership(self) -> None:
-        with patch("mediaforce.web.app._acquire_background_worker_leadership", return_value=None), patch(
-                "mediaforce.web.app._start_calibration_queue_worker"
-        ) as start_calibration, patch("mediaforce.web.app._start_encode_queue_worker") as start_encode:
-            runtime = web_app._start_background_workers(self.config)
+        with patch("mediaforce.ops.engine_runtime._acquire_background_worker_leadership", return_value=None), patch(
+                "mediaforce.ops.engine_runtime._start_calibration_queue_worker"
+        ) as start_calibration, patch("mediaforce.ops.engine_runtime._start_encode_queue_worker") as start_encode:
+            runtime = engine_runtime._start_background_workers(self.config)
 
         self.assertIsNone(runtime)
         start_calibration.assert_not_called()
@@ -18402,23 +18405,23 @@ raise SystemExit(0)
         calibration_handle = Mock()
         encode_handle = Mock()
         catalog_handle = Mock()
-        with patch("mediaforce.web.app._acquire_background_worker_leadership", return_value=lease), patch(
-                "mediaforce.web.app._start_calibration_queue_worker",
+        with patch("mediaforce.ops.engine_runtime._acquire_background_worker_leadership", return_value=lease), patch(
+                "mediaforce.ops.engine_runtime._start_calibration_queue_worker",
                 return_value=calibration_handle,
         ) as start_calibration, patch(
-                "mediaforce.web.app._start_encode_queue_worker",
+                "mediaforce.ops.engine_runtime._start_encode_queue_worker",
                 return_value=encode_handle,
         ) as start_encode, patch(
-                "mediaforce.web.app._start_controller_storage_worker",
+                "mediaforce.ops.engine_runtime._start_controller_storage_worker",
                 return_value=storage_handle,
         ) as start_storage, patch(
-                "mediaforce.web.app._start_host_recovery_worker",
+                "mediaforce.ops.engine_runtime._start_host_recovery_worker",
                 return_value=host_recovery_handle,
         ) as start_host_recovery, patch(
-                "mediaforce.web.app._start_catalog_refresh_worker",
+                "mediaforce.ops.engine_runtime._start_catalog_refresh_worker",
                 return_value=catalog_handle,
-        ) as start_catalog, patch("mediaforce.web.app._start_evidence_autostart_worker") as start_autostart:
-            runtime = web_app._start_background_workers(self.config)
+        ) as start_catalog, patch("mediaforce.ops.engine_runtime._start_evidence_autostart_worker") as start_autostart:
+            runtime = engine_runtime._start_background_workers(self.config)
 
         assert runtime is not None
         self.assertIs(runtime.lease, lease)
@@ -18433,15 +18436,15 @@ raise SystemExit(0)
     def test_start_background_workers_starts_evidence_autostart_with_the_app_runner(self) -> None:
         runner = Mock()
         autostart_handle = Mock()
-        with patch("mediaforce.web.app._acquire_background_worker_leadership", return_value=Mock()), patch(
-                "mediaforce.web.app._start_calibration_queue_worker",
-        ), patch("mediaforce.web.app._start_encode_queue_worker"), patch(
-                "mediaforce.web.app._start_controller_storage_worker",
-        ), patch("mediaforce.web.app._start_host_recovery_worker"), patch("mediaforce.web.app._start_catalog_refresh_worker"), patch(
-                "mediaforce.web.app._start_evidence_autostart_worker",
+        with patch("mediaforce.ops.engine_runtime._acquire_background_worker_leadership", return_value=Mock()), patch(
+                "mediaforce.ops.engine_runtime._start_calibration_queue_worker",
+        ), patch("mediaforce.ops.engine_runtime._start_encode_queue_worker"), patch(
+                "mediaforce.ops.engine_runtime._start_controller_storage_worker",
+        ), patch("mediaforce.ops.engine_runtime._start_host_recovery_worker"), patch("mediaforce.ops.engine_runtime._start_catalog_refresh_worker"), patch(
+                "mediaforce.ops.engine_runtime._start_evidence_autostart_worker",
                 return_value=autostart_handle,
         ) as start_autostart:
-            runtime = web_app._start_background_workers(self.config, evidence_runner=runner)
+            runtime = engine_runtime._start_background_workers(self.config, evidence_runner=runner)
 
         assert runtime is not None
         self.assertIs(runtime.handles[-1], autostart_handle)
@@ -18450,15 +18453,15 @@ raise SystemExit(0)
     def test_start_background_workers_starts_the_held_files_sweep(self) -> None:
         sweep = Mock()
         sweep_handle = Mock()
-        with patch("mediaforce.web.app._acquire_background_worker_leadership", return_value=Mock()), patch(
-                "mediaforce.web.app._start_calibration_queue_worker",
-        ), patch("mediaforce.web.app._start_encode_queue_worker"), patch(
-                "mediaforce.web.app._start_controller_storage_worker",
-        ), patch("mediaforce.web.app._start_host_recovery_worker"), patch("mediaforce.web.app._start_catalog_refresh_worker"), patch(
-                "mediaforce.web.app._start_supervised_worker",
+        with patch("mediaforce.ops.engine_runtime._acquire_background_worker_leadership", return_value=Mock()), patch(
+                "mediaforce.ops.engine_runtime._start_calibration_queue_worker",
+        ), patch("mediaforce.ops.engine_runtime._start_encode_queue_worker"), patch(
+                "mediaforce.ops.engine_runtime._start_controller_storage_worker",
+        ), patch("mediaforce.ops.engine_runtime._start_host_recovery_worker"), patch("mediaforce.ops.engine_runtime._start_catalog_refresh_worker"), patch(
+                "mediaforce.ops.engine_runtime._start_supervised_worker",
                 return_value=sweep_handle,
         ) as start_supervised:
-            runtime = web_app._start_background_workers(self.config, held_files_sweep=sweep)
+            runtime = engine_runtime._start_background_workers(self.config, held_files_sweep=sweep)
 
         assert runtime is not None
         self.assertIs(runtime.handles[-1], sweep_handle)
@@ -18476,23 +18479,23 @@ raise SystemExit(0)
         cases = (
             (
                 "controller-storage",
-                web_app._start_controller_storage_worker,
-                "mediaforce.web.app._controller_storage_worker_loop",
+                engine_runtime._start_controller_storage_worker,
+                "mediaforce.ops.engine_runtime._controller_storage_worker_loop",
             ),
             (
                 "host-recovery",
-                web_app._start_host_recovery_worker,
-                "mediaforce.web.app._host_recovery_worker_loop",
+                engine_runtime._start_host_recovery_worker,
+                "mediaforce.ops.engine_runtime._host_recovery_worker_loop",
             ),
             (
                 "calibration",
-                web_app._start_calibration_queue_worker,
-                "mediaforce.web.app._calibration_queue_worker_loop",
+                engine_runtime._start_calibration_queue_worker,
+                "mediaforce.ops.engine_runtime._calibration_queue_worker_loop",
             ),
             (
                 "encode",
-                web_app._start_encode_queue_worker,
-                "mediaforce.web.app._encode_queue_worker_loop",
+                engine_runtime._start_encode_queue_worker,
+                "mediaforce.ops.engine_runtime._encode_queue_worker_loop",
             ),
         )
         for name, start_worker, target_path in cases:
@@ -18537,7 +18540,7 @@ raise SystemExit(0)
         def dispatch() -> None:
             dispatch_gate.wait()
             try:
-                web_app._dispatch_encode_job(
+                engine_runtime._dispatch_encode_job(
                     config_path=self.config.paths.config_path,
                     job_id=fixture_job_id,
                 )
@@ -18550,9 +18553,9 @@ raise SystemExit(0)
 
         controller: ManagedProcessController | None = None
         with patch(
-            "mediaforce.web.app.runtime_run_encode_job",
+            "mediaforce.ops.engine_runtime.runtime_run_encode_job",
             side_effect=wait_for_cancellation,
-        ), patch.object(web_app.ENCODE_QUEUE_PROCESS, "cancel"):
+        ), patch.object(engine_runtime.ENCODE_QUEUE_PROCESS, "cancel"):
             try:
                 dispatch_threads = [
                     threading.Thread(
@@ -18578,30 +18581,30 @@ raise SystemExit(0)
                 self.assertIsInstance(rejected[0], RuntimeError)
                 self.assertIn("already running", str(rejected[0]))
                 self.assertTrue(started.wait(1))
-                with web_app.ENCODE_QUEUE_PROCESSES_LOCK:
-                    controller = web_app.ENCODE_QUEUE_PROCESSES[fixture_job_id]
-                with web_app.ENCODE_QUEUE_THREADS_CONDITION:
-                    thread = web_app.ENCODE_QUEUE_THREADS[fixture_job_id]
+                with engine_runtime.ENCODE_QUEUE_PROCESSES_LOCK:
+                    controller = engine_runtime.ENCODE_QUEUE_PROCESSES[fixture_job_id]
+                with engine_runtime.ENCODE_QUEUE_THREADS_CONDITION:
+                    thread = engine_runtime.ENCODE_QUEUE_THREADS[fixture_job_id]
                 self.assertTrue(thread.is_alive())
-                with web_app.ENCODE_QUEUE_PROCESSES_LOCK:
-                    self.assertIs(web_app.ENCODE_QUEUE_PROCESSES[fixture_job_id], controller)
-                with web_app.ENCODE_QUEUE_THREADS_CONDITION:
-                    self.assertIs(web_app.ENCODE_QUEUE_THREADS[fixture_job_id], thread)
+                with engine_runtime.ENCODE_QUEUE_PROCESSES_LOCK:
+                    self.assertIs(engine_runtime.ENCODE_QUEUE_PROCESSES[fixture_job_id], controller)
+                with engine_runtime.ENCODE_QUEUE_THREADS_CONDITION:
+                    self.assertIs(engine_runtime.ENCODE_QUEUE_THREADS[fixture_job_id], thread)
 
-                web_app._cancel_active_encode_processes()
+                engine_runtime._cancel_active_encode_processes()
                 self.assertTrue(controller.cancelled)
                 self.assertTrue(cancellation_observed.wait(1))
-                web_app._wait_for_encode_queue_threads()
+                engine_runtime._wait_for_encode_queue_threads()
             finally:
                 cleanup_requested.set()
                 for worker_controller in worker_controllers:
                     worker_controller.cancel()
-                web_app._wait_for_encode_queue_threads()
+                engine_runtime._wait_for_encode_queue_threads()
 
-        with web_app.ENCODE_QUEUE_PROCESSES_LOCK:
-            self.assertNotIn(fixture_job_id, web_app.ENCODE_QUEUE_PROCESSES)
-        with web_app.ENCODE_QUEUE_THREADS_CONDITION:
-            self.assertNotIn(fixture_job_id, web_app.ENCODE_QUEUE_THREADS)
+        with engine_runtime.ENCODE_QUEUE_PROCESSES_LOCK:
+            self.assertNotIn(fixture_job_id, engine_runtime.ENCODE_QUEUE_PROCESSES)
+        with engine_runtime.ENCODE_QUEUE_THREADS_CONDITION:
+            self.assertNotIn(fixture_job_id, engine_runtime.ENCODE_QUEUE_THREADS)
 
     def test_encode_dispatch_start_failure_clears_matching_registration(self) -> None:
         failing_thread = Mock(spec=threading.Thread)
@@ -18613,33 +18616,33 @@ raise SystemExit(0)
             return_value=failing_thread,
         ) as thread_factory:
             with self.assertRaisesRegex(RuntimeError, "thread start failed"):
-                web_app._dispatch_encode_job(
+                engine_runtime._dispatch_encode_job(
                     config_path=self.config.paths.config_path,
                     job_id="start-failure",
                 )
 
         controller = thread_factory.call_args.kwargs["kwargs"]["process_controller"]
         self.assertIsInstance(controller, ManagedProcessController)
-        with web_app.ENCODE_QUEUE_PROCESSES_LOCK:
-            self.assertNotIn("start-failure", web_app.ENCODE_QUEUE_PROCESSES)
-        with web_app.ENCODE_QUEUE_THREADS_CONDITION:
-            self.assertNotIn("start-failure", web_app.ENCODE_QUEUE_THREADS)
+        with engine_runtime.ENCODE_QUEUE_PROCESSES_LOCK:
+            self.assertNotIn("start-failure", engine_runtime.ENCODE_QUEUE_PROCESSES)
+        with engine_runtime.ENCODE_QUEUE_THREADS_CONDITION:
+            self.assertNotIn("start-failure", engine_runtime.ENCODE_QUEUE_THREADS)
 
     def test_encode_controller_unregistration_keeps_replacement_owner(self) -> None:
         job_id = "controller-replacement"
         stale_controller = ManagedProcessController()
         replacement_controller = ManagedProcessController()
-        with web_app.ENCODE_QUEUE_PROCESSES_LOCK:
-            web_app.ENCODE_QUEUE_PROCESSES[job_id] = replacement_controller
+        with engine_runtime.ENCODE_QUEUE_PROCESSES_LOCK:
+            engine_runtime.ENCODE_QUEUE_PROCESSES[job_id] = replacement_controller
         try:
-            web_app._unregister_encode_process_controller(job_id, stale_controller)
-            with web_app.ENCODE_QUEUE_PROCESSES_LOCK:
+            engine_runtime._unregister_encode_process_controller(job_id, stale_controller)
+            with engine_runtime.ENCODE_QUEUE_PROCESSES_LOCK:
                 self.assertIs(
-                    web_app.ENCODE_QUEUE_PROCESSES[job_id],
+                    engine_runtime.ENCODE_QUEUE_PROCESSES[job_id],
                     replacement_controller,
                 )
         finally:
-            web_app._unregister_encode_process_controller(
+            engine_runtime._unregister_encode_process_controller(
                 job_id,
                 replacement_controller,
             )
@@ -18650,23 +18653,23 @@ raise SystemExit(0)
         host_recovery_handle = Mock()
         calibration_handle = Mock()
         with patch(
-            "mediaforce.web.app._acquire_background_worker_leadership",
+            "mediaforce.ops.engine_runtime._acquire_background_worker_leadership",
             return_value=lease,
         ), patch(
-            "mediaforce.web.app._start_calibration_queue_worker",
+            "mediaforce.ops.engine_runtime._start_calibration_queue_worker",
             return_value=calibration_handle,
         ), patch(
-            "mediaforce.web.app._start_encode_queue_worker",
+            "mediaforce.ops.engine_runtime._start_encode_queue_worker",
             side_effect=RuntimeError("worker start failed"),
         ), patch(
-            "mediaforce.web.app._start_controller_storage_worker",
+            "mediaforce.ops.engine_runtime._start_controller_storage_worker",
             return_value=storage_handle,
         ), patch(
-            "mediaforce.web.app._start_host_recovery_worker",
+            "mediaforce.ops.engine_runtime._start_host_recovery_worker",
             return_value=host_recovery_handle,
         ):
             with self.assertRaisesRegex(RuntimeError, "worker start failed"):
-                web_app._start_background_workers(self.config)
+                engine_runtime._start_background_workers(self.config)
 
         calibration_handle.stop.assert_called_once_with()
         calibration_handle.join.assert_called_once_with()
@@ -18681,8 +18684,8 @@ raise SystemExit(0)
             {"host": "encode-a", "mode": "ssh", "capabilities": ["encode_queue"]},
             {"host": "encode-b", "mode": "ssh", "capabilities": ["encode_queue"]},
         ]
-        with patch("mediaforce.web.runtime.encode_runtime.run_remote_command") as scoped_remote:
-            web_app._sweep_orphaned_encode_processes(self.config)
+        with patch("mediaforce.encoding.encode_runtime.run_remote_command") as scoped_remote:
+            engine_runtime._sweep_orphaned_encode_processes(self.config)
         scoped_remote.assert_not_called()
 
     def test_orphan_sweep_only_reaches_the_retained_jobs_resolved_outputs(self) -> None:
@@ -18691,8 +18694,8 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as connection:
             self._save_job(connection, job_id="owned-sweep", manifest_name="owned-sweep.json", status="stopped",
                            attempt_count=1, host={"mode": "ssh", "host": "owned-host"})
-        with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers") as end_writers:
-            web_app._sweep_orphaned_encode_processes(self.config)
+        with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers") as end_writers:
+            engine_runtime._sweep_orphaned_encode_processes(self.config)
         self.assertEqual({call.args[0]["host"] for call in end_writers.call_args_list}, {"owned-host"})
         self.assertEqual({call.args[1] for call in end_writers.call_args_list},
                          {output, staging_runtime.partial_output_path(output)})
@@ -18760,38 +18763,38 @@ raise SystemExit(0)
         ), patch(
                 "mediaforce.web.app.purge_transient_artifacts", cleanup_mock
         ), patch(
-                "mediaforce.web.app._refresh_metric_support", metric_refresh_mock
+                "mediaforce.ops.engine_runtime._refresh_metric_support", metric_refresh_mock
         ), patch("mediaforce.web.app.threading.Thread", FakeLifecycleThread), patch(
-                "mediaforce.web.app._start_background_workers",
+                "mediaforce.ops.engine_runtime._start_background_workers",
                 return_value=FakeBackgroundRuntime(),
         ), patch(
-                "mediaforce.web.app._safe_collect_host_statuses", safe_collect_mock
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", safe_collect_mock
         ), patch(
                 "mediaforce.web.app.backfill_quality_search_observations",
                 observation_backfill_mock,
         ), patch(
-                "mediaforce.web.app._active_calibration_process_controllers",
+                "mediaforce.ops.engine_runtime._active_calibration_process_controllers",
                 return_value=[calibration_controller],
         ), patch(
-                "mediaforce.web.app._cancel_active_encode_processes",
+                "mediaforce.ops.engine_runtime._cancel_active_encode_processes",
                 side_effect=lambda error=None: (call_order.append("encode:cancel"), encode_cancel_errors.append(error)),
         ), patch(
-                "mediaforce.web.app._cancel_active_scan_processes",
+                "mediaforce.ops.engine_runtime._cancel_active_scan_processes",
                 side_effect=lambda: call_order.append("scan:cancel"),
         ), patch(
-                "mediaforce.web.app._wait_for_calibration_submissions",
+                "mediaforce.ops.engine_runtime._wait_for_calibration_submissions",
                 side_effect=lambda: call_order.append("calibration:joined"),
         ), patch(
-                "mediaforce.web.app._wait_for_encode_queue_threads",
+                "mediaforce.ops.engine_runtime._wait_for_encode_queue_threads",
                 side_effect=lambda: call_order.append("encode:joined"),
         ), patch(
-                "mediaforce.web.app._wait_for_scan_job_threads",
+                "mediaforce.ops.engine_runtime._wait_for_scan_job_threads",
                 side_effect=lambda: call_order.append("scan:joined"),
         ), patch(
                 "mediaforce.web.app.BoundedEvidenceRunner.join",
                 side_effect=lambda: call_order.append("evidence:joined"),
         ), patch(
-                "mediaforce.web.app._wait_for_periodic_cleanup_threads",
+                "mediaforce.ops.engine_runtime._wait_for_periodic_cleanup_threads",
                 side_effect=lambda: call_order.append("cleanup:joined"),
         ):
             app = web_app.create_app(self.config.paths.config_path)
@@ -18872,10 +18875,10 @@ raise SystemExit(0)
                 _tracking_reserve,
         ), patch(
                 "mediaforce.web.app.purge_transient_artifacts"
-        ), patch("mediaforce.web.app._refresh_metric_support"), patch(
-                "mediaforce.web.app._start_calibration_queue_worker"
-        ), patch("mediaforce.web.app._start_encode_queue_worker"), patch(
-                "mediaforce.web.app._safe_collect_host_statuses", Mock(return_value=[])
+        ), patch("mediaforce.ops.engine_runtime._refresh_metric_support"), patch(
+                "mediaforce.ops.engine_runtime._start_calibration_queue_worker"
+        ), patch("mediaforce.ops.engine_runtime._start_encode_queue_worker"), patch(
+                "mediaforce.ops.engine_runtime._safe_collect_host_statuses", Mock(return_value=[])
         ), patch(
                 "mediaforce.web.app.backfill_quality_search_observations",
                 _tracking_backfill,
@@ -19066,10 +19069,10 @@ raise SystemExit(0)
                 runtime_lock_module._runtime_namespace_keys(config, lock_path)
 
     def test_process_calibration_queue_once_handles_plain_connection_queries(self) -> None:
-        deps = web_app._calibration_queue_runtime_deps()
+        deps = engine_runtime._calibration_queue_runtime_deps()
         deps.run_calibration_job = Mock()
 
-        with patch("mediaforce.web.runtime.job_runtime.load_config", return_value=self.config):
+        with patch("mediaforce.ops.job_runtime.load_config", return_value=self.config):
             job_runtime.process_calibration_queue_once(config_path=self.config.paths.config_path, deps=deps)
 
         deps.run_calibration_job.assert_not_called()
@@ -19097,9 +19100,9 @@ raise SystemExit(0)
                     },
                 )
 
-        deps = web_app._calibration_queue_runtime_deps()
-        with patch("mediaforce.web.runtime.job_runtime.load_config", return_value=self.config), patch(
-            "mediaforce.web.runtime.job_runtime.dispatch_calibration_job"
+        deps = engine_runtime._calibration_queue_runtime_deps()
+        with patch("mediaforce.ops.job_runtime.load_config", return_value=self.config), patch(
+            "mediaforce.ops.job_runtime.dispatch_calibration_job"
         ) as dispatch:
             support = self.config.paths.db_path.parent
             now = deps.now_iso
@@ -19149,10 +19152,10 @@ raise SystemExit(0)
                     },
                 )
 
-        deps = web_app._calibration_queue_runtime_deps()
+        deps = engine_runtime._calibration_queue_runtime_deps()
         deps.host_window_open = lambda _config, host: host.get("key") != "cbusillo@localhost"
-        with patch("mediaforce.web.runtime.job_runtime.load_config", return_value=self.config), patch(
-            "mediaforce.web.runtime.job_runtime.dispatch_calibration_job"
+        with patch("mediaforce.ops.job_runtime.load_config", return_value=self.config), patch(
+            "mediaforce.ops.job_runtime.dispatch_calibration_job"
         ) as dispatch:
             job_runtime.process_calibration_queue_once(config_path=self.config.paths.config_path, deps=deps)
 
@@ -19174,7 +19177,7 @@ raise SystemExit(0)
         stop_event.wait.side_effect = KeyboardInterrupt()
 
         with patch(
-                "mediaforce.web.runtime.encode_runtime.process_encode_queue_once",
+                "mediaforce.encoding.encode_runtime.process_encode_queue_once",
                 side_effect=RuntimeError("boom"),
         ):
             with self.assertRaises(KeyboardInterrupt):
@@ -19196,7 +19199,7 @@ raise SystemExit(0)
         stop_event.wait.side_effect = KeyboardInterrupt()
 
         with patch(
-                "mediaforce.web.runtime.job_runtime.process_calibration_queue_once",
+                "mediaforce.ops.job_runtime.process_calibration_queue_once",
                 side_effect=RuntimeError("boom"),
         ):
             with self.assertRaises(KeyboardInterrupt):
@@ -19230,11 +19233,11 @@ raise SystemExit(0)
             connection.commit()
 
             deps = Mock()
-            deps.now_iso.return_value = web_app._now_iso()
+            deps.now_iso.return_value = engine_runtime._now_iso()
             deps.host_runtime_rows.return_value = []
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                    "mediaforce.encoding.encode_runtime.select_encode_host",
                     return_value=({"key": "local", "label": "Local", "mode": "local"}, None),
             ):
                 job = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -19264,11 +19267,11 @@ raise SystemExit(0)
                     attempt_count=0,
                 )
                 connection.commit()
-                deps = web_app._encode_queue_runtime_deps()
+                deps = engine_runtime._encode_queue_runtime_deps()
                 deps.host_runtime_rows = Mock(return_value=[])
 
                 with patch(
-                        "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                        "mediaforce.encoding.encode_runtime.select_encode_host",
                         return_value=(
                             {
                                 "key": "local",
@@ -19309,11 +19312,11 @@ raise SystemExit(0)
                     attempt_count=0,
                 )
                 connection.commit()
-                deps = web_app._encode_queue_runtime_deps()
+                deps = engine_runtime._encode_queue_runtime_deps()
                 deps.host_runtime_rows = Mock(return_value=[])
 
                 with patch(
-                        "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                        "mediaforce.encoding.encode_runtime.select_encode_host",
                         return_value=(
                             {
                                 "key": "local",
@@ -19356,11 +19359,11 @@ raise SystemExit(0)
                 bypass_schedule=True,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[])
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                    "mediaforce.encoding.encode_runtime.select_encode_host",
                     return_value=(
                         {
                             "key": "local",
@@ -19388,7 +19391,7 @@ raise SystemExit(0)
             self._write_manifest("scratch-startup.json", [self._estimate_manifest_item(600)])
             self._save_job(connection, job_id="scratch-startup", manifest_name="scratch-startup.json",
                            host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
@@ -19409,7 +19412,7 @@ raise SystemExit(0)
             self.assertTrue(continue_start.wait(timeout=5))
             return True
 
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.ensure_encode_host_ready = Mock(side_effect=start_computer)
         backup = self._encode_host_row("sleeping-backup", schedule_closes_at=None, priority=0)
@@ -19419,7 +19422,7 @@ raise SystemExit(0)
         deps.dispatch_encode_job = Mock()
         deps.stop_encode_host_if_configured = Mock()
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required) as probe:
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required) as probe:
             try:
                 encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
                 self.assertTrue(start_entered.wait(timeout=5))
@@ -19450,7 +19453,7 @@ raise SystemExit(0)
         deps.dispatch_encode_job.reset_mock()
         deps.scratch_admission_history.clear()
         deps.scratch_capacity_samples.clear()
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -19458,7 +19461,7 @@ raise SystemExit(0)
         deps.ensure_encode_host_ready.assert_called_once()
         deps.dispatch_encode_job.assert_not_called()
         deps.stop_encode_host_if_configured.assert_called_once()
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes") as probe:
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes") as probe:
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
         deps.ensure_encode_host_ready.assert_called_once()
         deps.stop_encode_host_if_configured.assert_called_once()
@@ -19473,7 +19476,7 @@ raise SystemExit(0)
         deps.scratch_capacity_samples.clear()
         deps.stop_encode_host_if_configured.reset_mock()
         deps.dispatch_encode_job.side_effect = RuntimeError("dispatch failed")
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required):
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -19498,7 +19501,7 @@ raise SystemExit(0)
             for job_id in ("scratch-first", "scratch-second"):
                 self._save_job(connection, job_id=job_id, manifest_name="scratch-two-jobs.json",
                                host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
@@ -19511,16 +19514,16 @@ raise SystemExit(0)
                 self.assertEqual(encode_runtime.running_encode_job_count(other), 0)
             return 2 * required
 
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.dispatch_encode_job = Mock()
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", side_effect=probe_capacity) as probe:
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", side_effect=probe_capacity) as probe:
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             # A slow prior pass must still consume its completed background reading.
-            with patch("mediaforce.web.runtime.encode_runtime.time.monotonic", return_value=time.monotonic() + 60):
+            with patch("mediaforce.encoding.encode_runtime.time.monotonic", return_value=time.monotonic() + 60):
                 encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
         probe.assert_called_once()
         self.assertTrue(probe.call_args.kwargs["sweep_idle"])
@@ -19535,12 +19538,12 @@ raise SystemExit(0)
             self._write_manifest("scratch-stale-read.json", [self._estimate_manifest_item(600)])
             self._save_job(connection, job_id="scratch-stale-read", manifest_name="scratch-stale-read.json",
                            host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.dispatch_encode_job = Mock()
@@ -19561,7 +19564,7 @@ raise SystemExit(0)
             return [host]
 
         deps.ensure_encode_host_ready = Mock(side_effect=prepare)
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes",
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes",
                    return_value=encode_runtime.required_scratch_bytes(1024)):
             try:
                 encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -19590,12 +19593,12 @@ raise SystemExit(0)
             self._write_manifest("scratch-already-awake.json", [self._estimate_manifest_item(600)])
             self._save_job(connection, job_id="scratch-already-awake", manifest_name="scratch-already-awake.json",
                            host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.ensure_encode_host_ready = Mock(side_effect=[False, True])
@@ -19603,7 +19606,7 @@ raise SystemExit(0)
         deps.stop_encode_host_if_configured = Mock()
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
         required = encode_runtime.required_scratch_bytes(1024)
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -19612,9 +19615,9 @@ raise SystemExit(0)
         self.assertEqual(deps.scratch_ready_hosts, {})
         # Its own schedule has now slept the computer; the stale host row stays unavailable.
         # After capacity backoff expires, admission must prepare it again, not keep probing asleep.
-        with patch("mediaforce.web.runtime.encode_runtime.time.monotonic",
+        with patch("mediaforce.encoding.encode_runtime.time.monotonic",
                    return_value=time.monotonic() + deps.encode_host_cooldown_seconds + 1), \
-                patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required):
+                patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -19633,12 +19636,12 @@ raise SystemExit(0)
             self._write_manifest("scratch-start-failure.json", [self._estimate_manifest_item(600)])
             self._save_job(connection, job_id="scratch-start-failure", manifest_name="scratch-start-failure.json",
                            host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=hosts)
         deps.ensure_encode_host_ready = Mock(side_effect=[RuntimeError("start failed"), True])
@@ -19646,7 +19649,7 @@ raise SystemExit(0)
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
         encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
         self._join_scratch_admission_tasks(deps)
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes",
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes",
                    return_value=encode_runtime.required_scratch_bytes(1024)):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
@@ -19666,17 +19669,17 @@ raise SystemExit(0)
                 self._write_manifest(f"scratch-{name}.json", [item])
                 self._save_job(connection, job_id=name, manifest_name=f"scratch-{name}.json",
                                host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.dispatch_encode_job = Mock()
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes",
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes",
                    return_value=encode_runtime.required_scratch_bytes(1024)) as probe:
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
@@ -19690,8 +19693,8 @@ raise SystemExit(0)
             save_encode_job(connection, small)
             connection.commit()
         deps.host_runtime_rows = Mock(return_value=[host, self._encode_host_row("backup", schedule_closes_at=None)])
-        with patch("mediaforce.web.runtime.encode_runtime.time.monotonic", return_value=time.monotonic() + 60), \
-                patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", side_effect=OSError("disconnected")):
+        with patch("mediaforce.encoding.encode_runtime.time.monotonic", return_value=time.monotonic() + 60), \
+                patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", side_effect=OSError("disconnected")):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
         with open_db(self.config.paths.db_path) as connection:
@@ -19710,11 +19713,11 @@ raise SystemExit(0)
             self._write_manifest("scratch-backup.json", [self._estimate_manifest_item(600)])
             self._save_job(connection, job_id="scratch-backup", manifest_name="scratch-backup.json",
                            host={}, status="queued", attempt_count=0)
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host, backup])
             deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
             requests: dict[str, dict[str, Any]] = {}
-            with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes") as probe:
+            with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes") as probe:
                 selected = encode_runtime.load_next_runnable_encode_job(
                     connection, self.config, deps, staged_hosts_to_prepare=requests,
                 )
@@ -19738,18 +19741,18 @@ raise SystemExit(0)
                            host=host, status="running", attempt_count=1)
             self._save_job(connection, job_id="scratch-after", manifest_name="scratch-busy.json",
                            host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.ensure_encode_host_ready = Mock(return_value=True)
         deps.dispatch_encode_job = Mock()
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
             encode_runtime._launch_scratch_admission_task(self.config, deps, host)
             self._join_scratch_admission_tasks(deps)
         self.assertEqual(deps.scratch_admission_history, {})
@@ -19760,7 +19763,7 @@ raise SystemExit(0)
             save_encode_job(connection, running)
             connection.commit()
         host.update(available=False, probe_available=False, active_encode_count=0)
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required):
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -19775,17 +19778,17 @@ raise SystemExit(0)
             self._write_manifest("scratch-eligibility.json", [self._estimate_manifest_item(600)])
             self._save_job(connection, job_id="scratch-eligibility", manifest_name="scratch-eligibility.json",
                            host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.dispatch_encode_job = Mock()
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes") as probe:
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes") as probe:
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
         probe.assert_not_called()
@@ -19795,18 +19798,18 @@ raise SystemExit(0)
 
         host["active_encode_count"] = 0
         host["capabilities"] = []
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes") as probe:
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes") as probe:
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
         probe.assert_not_called()
         host["capabilities"] = ["encode_queue"]
-        with patch("mediaforce.web.runtime.encode_runtime._globally_backed_off_encode_hosts", return_value={host["key"]: host}), \
-                patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes") as probe:
+        with patch("mediaforce.encoding.encode_runtime._globally_backed_off_encode_hosts", return_value={host["key"]: host}), \
+                patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes") as probe:
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
         probe.assert_not_called()
         deps.scheduler_allows_encode_run = schedule_allows
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes") as probe:
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes") as probe:
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
         probe.assert_not_called()
@@ -19816,7 +19819,7 @@ raise SystemExit(0)
             job["bypass_schedule"] = True
             save_encode_job(connection, job)
             connection.commit()
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes",
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes",
                    return_value=encode_runtime.required_scratch_bytes(1024)) as probe:
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
@@ -19837,17 +19840,17 @@ raise SystemExit(0)
             self._save_job(connection, job_id="scratch-admission", manifest_name="scratch-admission.json",
                            host={}, status="queued", attempt_count=0, bypass_schedule=True)
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host])
             deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-            with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
+            with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
                 self.assertIsNone(encode_runtime.claim_next_runnable_encode_job(connection, self.config, deps))
             queued = load_encode_job(connection, "scratch-admission")
             assert queued is not None
             self.assertEqual(queued["status"], "queued")
             self.assertEqual(queued["attempt_count"], 0)
             self.assertIn("Waiting for scratch space on scratch-worker", queued["waiting_reason"])
-            with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required):
+            with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required):
                 claimed = encode_runtime.claim_next_runnable_encode_job(connection, self.config, deps)
             assert claimed is not None
             self.assertEqual(claimed["attempt_count"], 1)
@@ -19865,10 +19868,10 @@ raise SystemExit(0)
                 self._save_job(connection, job_id=name, manifest_name=f"scratch-{name}.json",
                                host={}, status="queued", attempt_count=0)
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host])
             deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-            with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes",
+            with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes",
                        return_value=encode_runtime.required_scratch_bytes(1024 ** 3)) as probe:
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
             assert selected is not None
@@ -19895,20 +19898,20 @@ raise SystemExit(0)
             self._save_job(connection, job_id="scratch-fault", manifest_name="scratch-fault.json",
                            host={}, status="queued", attempt_count=0)
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
             for fault in faults:
                 with self.subTest(fault=fault):
                     deps.host_runtime_rows = Mock(return_value=[scratch])
                     kwargs = {"side_effect": fault} if isinstance(fault, Exception) else {"return_value": fault}
-                    with patch("mediaforce.web.runtime.encode_runtime.run_remote_command", **kwargs):
+                    with patch("mediaforce.encoding.encode_runtime.run_remote_command", **kwargs):
                         self.assertIsNone(encode_runtime.load_next_runnable_encode_job(connection, self.config, deps))
                     queued = load_encode_job(connection, "scratch-fault")
                     assert queued is not None
                     self.assertEqual(queued["attempt_count"], 0)
                     self.assertIn("Waiting to measure scratch space", queued["waiting_reason"])
                     deps.host_runtime_rows = Mock(return_value=[scratch, backup])
-                    with patch("mediaforce.web.runtime.encode_runtime.run_remote_command", **kwargs):
+                    with patch("mediaforce.encoding.encode_runtime.run_remote_command", **kwargs):
                         selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
                     assert selected is not None
                     self.assertEqual(selected["host"]["key"], "backup")
@@ -19925,12 +19928,12 @@ raise SystemExit(0)
                 self._save_job(connection, job_id=name, manifest_name="scratch-parallel.json",
                                host=host if status == "running" else {}, status=status, attempt_count=0)
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host])
             deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-            with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required):
+            with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required):
                 self.assertIsNone(encode_runtime.load_next_runnable_encode_job(connection, self.config, deps))
-            with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=2 * required):
+            with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=2 * required):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
             assert selected is not None
             self.assertEqual(selected["job_id"], "next")
@@ -19949,13 +19952,13 @@ raise SystemExit(0)
                 "job_id": "active-sample", "prefix": "tv/another-show", "status": "running", "lane": "sample",
                 "action": "baseline", "host": {"key": "scratch-worker", "mode": "ssh"},
                 "sample_item": {"source_size_bytes": 1024},
-                "created_at": web_app._now_iso(), "updated_at": web_app._now_iso(),
+                "created_at": engine_runtime._now_iso(), "updated_at": engine_runtime._now_iso(),
             })
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host])
             deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
-            with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required):
+            with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required):
                 self.assertIsNone(encode_runtime.load_next_runnable_encode_job(connection, self.config, deps))
                 queued = load_encode_job(connection, "next-encode")
                 assert queued is not None
@@ -19987,11 +19990,11 @@ raise SystemExit(0)
                         "job_id": "new-sample", "prefix": "tv/other-show", "status": "running", "lane": "sample",
                         "action": "baseline", "host": {"key": "scratch-worker", "mode": "ssh"},
                         "sample_item": {"source_size_bytes": 1024},
-                        "created_at": web_app._now_iso(), "updated_at": web_app._now_iso(),
+                        "created_at": engine_runtime._now_iso(), "updated_at": engine_runtime._now_iso(),
                     })
                 return selected
 
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             with patch.object(encode_runtime, "load_next_runnable_encode_job", side_effect=select_while_sample_claims):
                 self.assertIsNone(encode_runtime.claim_next_runnable_encode_job(connection, self.config, deps))
             queued = load_encode_job(connection, "claim-race")
@@ -20019,9 +20022,9 @@ raise SystemExit(0)
             self._save_job(connection, job_id="unknown-size", manifest_name="scratch-unknown.json",
                            host={}, status="queued", attempt_count=0)
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host])
-            with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes") as probe:
+            with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes") as probe:
                 self.assertIsNone(encode_runtime.load_next_runnable_encode_job(connection, self.config, deps))
             probe.assert_not_called()
             queued = load_encode_job(connection, "unknown-size")
@@ -20037,18 +20040,18 @@ raise SystemExit(0)
             self._write_manifest("scratch-stable-wait.json", [self._estimate_manifest_item(600)])
             self._save_job(connection, job_id="scratch-stable-wait", manifest_name="scratch-stable-wait.json",
                            host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.dispatch_encode_job = Mock()
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
         required = encode_runtime.required_scratch_bytes(1024)
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required - 1):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -20059,10 +20062,10 @@ raise SystemExit(0)
             self.assertTrue(release.wait(timeout=5))
             return required
 
-        with patch("mediaforce.web.runtime.encode_runtime.time.monotonic", return_value=time.monotonic() + 60), \
-                patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", side_effect=recover_capacity):
+        with patch("mediaforce.encoding.encode_runtime.time.monotonic", return_value=time.monotonic() + 60), \
+                patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", side_effect=recover_capacity):
             try:
-                with patch("mediaforce.web.runtime.encode_runtime.save_encode_job", wraps=save_encode_job) as save:
+                with patch("mediaforce.encoding.encode_runtime.save_encode_job", wraps=save_encode_job) as save:
                     encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
                     self.assertTrue(entered.wait(timeout=5))
                     save.assert_not_called()
@@ -20083,12 +20086,12 @@ raise SystemExit(0)
             self._write_manifest("scratch-background-fault.json", [self._estimate_manifest_item(600)])
             self._save_job(connection, job_id="scratch-background-fault", manifest_name="scratch-background-fault.json",
                            host={}, status="queued", attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.dispatch_encode_job = Mock()
@@ -20100,7 +20103,7 @@ raise SystemExit(0)
             with self.subTest(fault=fault):
                 deps.scratch_capacity_samples.clear()
                 kwargs = {"side_effect": fault} if isinstance(fault, Exception) else {"return_value": fault}
-                with patch("mediaforce.web.runtime.encode_runtime.run_remote_command", **kwargs):
+                with patch("mediaforce.encoding.encode_runtime.run_remote_command", **kwargs):
                     encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
                     self._join_scratch_admission_tasks(deps)
                     encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -20110,8 +20113,8 @@ raise SystemExit(0)
                     assert queued is not None
                     self.assertEqual(queued["attempt_count"], 0)
                     self.assertIn("Waiting to measure scratch space", queued["waiting_reason"])
-        with patch("mediaforce.web.runtime.encode_runtime.time.monotonic", return_value=time.monotonic() + 60), \
-                patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes",
+        with patch("mediaforce.encoding.encode_runtime.time.monotonic", return_value=time.monotonic() + 60), \
+                patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes",
                       return_value=encode_runtime.required_scratch_bytes(1024)):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
@@ -20119,7 +20122,7 @@ raise SystemExit(0)
         deps.dispatch_encode_job.assert_called_once()
 
     @patch("mediaforce.hosts.config._host_lookup_targets_current_machine", new=_scratch_fixture_is_local)
-    @patch("mediaforce.web.runtime.encode_runtime.reconcile_encode_jobs", new=lambda *_args: None)
+    @patch("mediaforce.encoding.encode_runtime.reconcile_encode_jobs", new=lambda *_args: None)
     def test_background_scratch_measurement_reserves_admitted_work(self) -> None:
         host = self._encode_host_row("scratch-worker", schedule_closes_at=None)
         host.update(mode="ssh", media_access="stream", scratch_root="/scratch/mediaforce",
@@ -20129,24 +20132,24 @@ raise SystemExit(0)
             for name, status in (("already-admitted", "running"), ("next", "queued")):
                 self._save_job(connection, job_id=name, manifest_name="scratch-background-reserve.json",
                                host=host if status == "running" else {}, status=status, attempt_count=0)
-            encode_runtime.ensure_queue_state(connection, updated_at=web_app._now_iso())
+            encode_runtime.ensure_queue_state(connection, updated_at=engine_runtime._now_iso())
             state = load_queue_state(connection)
             state["is_paused"] = False
             save_queue_state(connection, state)
             connection.commit()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.host_runtime_rows = Mock(return_value=[host])
         deps.dispatch_encode_job = Mock()
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
         required = encode_runtime.required_scratch_bytes(1024)
-        with patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=required):
+        with patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=required):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
         deps.dispatch_encode_job.assert_not_called()
-        with patch("mediaforce.web.runtime.encode_runtime.time.monotonic", return_value=time.monotonic() + 60), \
-                patch("mediaforce.web.runtime.encode_runtime.measure_scratch_free_bytes", return_value=2 * required):
+        with patch("mediaforce.encoding.encode_runtime.time.monotonic", return_value=time.monotonic() + 60), \
+                patch("mediaforce.encoding.encode_runtime.measure_scratch_free_bytes", return_value=2 * required):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             self._join_scratch_admission_tasks(deps)
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -20176,7 +20179,7 @@ raise SystemExit(0)
                 attempt_count=0,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
             deps.encode_reserve_preflight = Mock(
                 return_value=SimpleNamespace(allowed=True, waiting_reason=None)
@@ -20184,7 +20187,7 @@ raise SystemExit(0)
             deps.max_encode_schedule_window_seconds = Mock(return_value=7_200.0)
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=self._encode_duration_samples("worker"),
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20210,12 +20213,12 @@ raise SystemExit(0)
                 attempt_count=0,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
             deps.max_encode_schedule_window_seconds = Mock(return_value=7_200.0)
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=self._encode_duration_samples("worker"),
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20235,7 +20238,7 @@ raise SystemExit(0)
         fast = self._encode_host_row("fast", schedule_closes_at=None)
         fast["active_encode_count"] = 1
         samples = self._encode_duration_samples("fast") + (EncodeDurationSample("idle", "idle", 2.0, 60.0),) * 3
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.host_runtime_rows = Mock(return_value=[fast, idle])
         deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, waiting_reason=None))
         with open_db(self.config.paths.db_path) as connection, patch.object(
@@ -20272,12 +20275,12 @@ raise SystemExit(0)
                 attempt_count=0,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
             deps.max_encode_schedule_window_seconds = Mock(return_value=3_600.0)
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=self._encode_duration_samples("worker"),
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20316,14 +20319,14 @@ raise SystemExit(0)
                 waiting_reason="previous waiting reason",
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
             deps.schedule_profile_policy_for_host = Mock(return_value=bounded_policy)
             deps.scheduler_allows_encode_run = Mock(return_value=False)
             deps.max_encode_schedule_window_seconds = Mock(return_value=3_600.0)
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=self._encode_duration_samples("worker"),
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20349,7 +20352,7 @@ raise SystemExit(0)
                 attempt_count=0,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[short_window_host, always_host])
 
             samples = (
@@ -20357,7 +20360,7 @@ raise SystemExit(0)
                 *self._encode_duration_samples("always"),
             )
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=samples,
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20389,14 +20392,14 @@ raise SystemExit(0)
                 attempt_count=0,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
             deps.encode_reserve_preflight = Mock(
                 return_value=SimpleNamespace(allowed=True, waiting_reason=None)
             )
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=self._encode_duration_samples("worker"),
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20427,11 +20430,11 @@ raise SystemExit(0)
                     attempt_count=0,
                 )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=self._encode_duration_samples("worker"),
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20465,7 +20468,7 @@ raise SystemExit(0)
                 attempt_count=0,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[roomy_host, tight_host])
             samples = (
                 *self._encode_duration_samples("roomy"),
@@ -20473,7 +20476,7 @@ raise SystemExit(0)
             )
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=samples,
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20483,13 +20486,13 @@ raise SystemExit(0)
             self.assertEqual(selected["host"]["key"], "tight")
 
     def test_update_admits_a_fitting_file_on_an_idle_computer_until_the_original_finishes(self) -> None:
-        self._assert_update_admission(sample=False, measured=web_app._now_iso())
+        self._assert_update_admission(sample=False, measured=engine_runtime._now_iso())
 
     def test_update_admits_short_files_when_the_previous_finish_estimate_has_passed(self) -> None:
         self._assert_update_admission(sample=False, measured=(datetime.now(UTC) - timedelta(hours=4)).isoformat())
 
     def test_update_admits_short_files_while_a_sample_is_running(self) -> None:
-        self._assert_update_admission(sample=True, measured=web_app._now_iso())
+        self._assert_update_admission(sample=True, measured=engine_runtime._now_iso())
 
     def _assert_update_admission(self, *, sample: bool, measured: str) -> None:
         worker = self._encode_host_row("idle", schedule_closes_at=None)
@@ -20515,7 +20518,7 @@ raise SystemExit(0)
                 with closing(sqlite3.connect(self.config.paths.db_path)) as db:
                     intent["sample_finishes"] = controller_deploy._sample_finish_estimates(db, queues, datetime.now(UTC))
             controller_deploy._write_intent(self.config.paths.db_path.parent, intent)
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[worker, slow])
             deps.load_config = Mock(return_value=self.config)
             deps.dispatch_encode_job = Mock()
@@ -20549,11 +20552,11 @@ raise SystemExit(0)
                 attempt_count=0,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=self._encode_duration_samples("worker"),
             ):
                 claimed = encode_runtime.claim_next_runnable_encode_job(connection, self.config, deps)
@@ -20593,11 +20596,11 @@ raise SystemExit(0)
                 bypass_schedule=True,
             )
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[host_row])
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.load_encode_duration_samples",
+                    "mediaforce.encoding.encode_runtime.load_encode_duration_samples",
                     return_value=self._encode_duration_samples("worker"),
             ):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -20690,7 +20693,7 @@ raise SystemExit(0)
                 connection,
                 self.config,
                 job,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
                 expected_worker_id="test-worker",
             )
 
@@ -20731,7 +20734,7 @@ raise SystemExit(0)
             connection.execute(
                 update(staged_artifacts)
                 .where(staged_artifacts.c.library_item_id == item_id)
-                .values(promoted_at=web_app._now_iso())
+                .values(promoted_at=engine_runtime._now_iso())
             )
             connection.commit()
 
@@ -20739,7 +20742,7 @@ raise SystemExit(0)
                 connection,
                 manifest_path=manifest_path,
                 host={"key": "local", "mode": "local"},
-                deps=web_app._encode_queue_runtime_deps(),
+                deps=engine_runtime._encode_queue_runtime_deps(),
             )
 
             artifact = self._staged_artifact_value(connection, item_id, staged_artifacts.c.promoted_at)
@@ -20770,7 +20773,7 @@ raise SystemExit(0)
                     item_index=0,
                     encode_job_id="job-completed-at-deadline",
                     staging_fingerprint="sha256:completed",
-                    staged_at=web_app._now_iso(),
+                    staged_at=engine_runtime._now_iso(),
                 )
             )
             self._save_job(
@@ -20788,7 +20791,7 @@ raise SystemExit(0)
             encode_runtime.recover_encode_queue(
                 connection,
                 self.config,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
             )
 
             completed = load_encode_job(connection, "job-completed-at-deadline")
@@ -20809,7 +20812,7 @@ raise SystemExit(0)
                 {"library_item_id": 102, "duration_seconds": 200.0},
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         def payload(
                 *,
@@ -20912,7 +20915,7 @@ raise SystemExit(0)
                 connection,
                 self.config,
                 interrupted,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
                 expected_worker_id="test-worker",
             )
 
@@ -20921,7 +20924,7 @@ raise SystemExit(0)
             resolved = encode_runtime.resolve_encode_job_for_display(
                 connection,
                 parent,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
             )
 
             assert resolved is not None
@@ -20954,7 +20957,7 @@ raise SystemExit(0)
             )
             connection.commit()
 
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.ensure_encode_host_ready = Mock(return_value=False)
         deps.encode_manifest_items = Mock(side_effect=ScheduleWindowClosedError("deadline"))
@@ -21000,7 +21003,7 @@ raise SystemExit(0)
             controller.clear(Mock(), cleanup_unproven=True)
             raise ProcessDeadlineEnforcementError("first containment cleanup is unproven")
 
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.ensure_encode_host_ready = Mock(return_value=False)
         deps.encode_manifest_items = Mock(side_effect=fail_with_unproven_cleanup)
@@ -21066,7 +21069,7 @@ raise SystemExit(0)
                 if self.throw_count >= 3:
                     raise ProcessCancelledError("late cancellation")
 
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.ensure_encode_host_ready = Mock(return_value=False)
         deps.encode_manifest_items = Mock(return_value=[])
@@ -21137,7 +21140,7 @@ raise SystemExit(0)
             )
             return []
 
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.ensure_encode_host_ready = Mock(return_value=False)
         deps.encode_job_progress_write_interval_seconds = 0.0
@@ -21175,11 +21178,11 @@ raise SystemExit(0)
                            attempt_count=1)
             if owner_stop_requested:
                 state = load_queue_state(connection)
-                state.update({"stop_requested": True, "is_paused": True, "updated_at": web_app._now_iso()})
+                state.update({"stop_requested": True, "is_paused": True, "updated_at": engine_runtime._now_iso()})
                 save_queue_state(connection, state)
             connection.commit()
         controller = ManagedProcessController()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.ensure_encode_host_ready = Mock(return_value=False)
 
@@ -21268,7 +21271,7 @@ raise SystemExit(0)
             kwargs["process_controller"].throw_if_cancelled()
             return []
 
-        deps = replace(web_app._encode_queue_runtime_deps(), load_config=Mock(return_value=self.config),
+        deps = replace(engine_runtime._encode_queue_runtime_deps(), load_config=Mock(return_value=self.config),
                        ensure_encode_host_ready=Mock(return_value=False),
                        encode_manifest_items=Mock(side_effect=compress_until_the_owner_stops))
 
@@ -21364,7 +21367,7 @@ raise SystemExit(0)
                 attempt_count=1,
             )
         controller = ManagedProcessController()
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.ensure_encode_host_ready = Mock(return_value=False)
 
@@ -21457,7 +21460,7 @@ raise SystemExit(0)
                 connection,
                 self.config,
                 job,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
                 expected_worker_id=str(job["worker_id"]),
                 expected_started_at="2026-09-30T11:00:00+00:00",
             )
@@ -21484,7 +21487,7 @@ raise SystemExit(0)
                 status="running",
                 attempt_count=1,
             )
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.ensure_encode_host_ready = Mock(return_value=False)
 
@@ -21550,7 +21553,7 @@ raise SystemExit(0)
             encode_runtime.recover_encode_queue(
                 connection,
                 self.config,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
             )
 
             queued = load_encode_job(connection, "job-restart-deadline")
@@ -21589,10 +21592,10 @@ raise SystemExit(0)
             )
             connection.commit()
             deps = Mock()
-            deps.now_iso.return_value = web_app._now_iso()
+            deps.now_iso.return_value = engine_runtime._now_iso()
             deps.host_runtime_rows.return_value = []
 
-            with patch("mediaforce.web.runtime.encode_runtime.select_encode_host") as select_host:
+            with patch("mediaforce.encoding.encode_runtime.select_encode_host") as select_host:
                 job = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
 
             self.assertIsNone(job)
@@ -21610,7 +21613,7 @@ raise SystemExit(0)
                 {"library_item_id": 3, "duration_seconds": 150.0, "source_size_bytes": 1_500},
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         def job_payload(
                 *,
@@ -21691,10 +21694,10 @@ raise SystemExit(0)
                 return original_read_text.__get__(path, Path)(*args, **kwargs)
 
             with patch(
-                "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                "mediaforce.encoding.encode_runtime.select_encode_host",
                 wraps=encode_runtime.select_encode_host,
             ) as select_host, patch(
-                "mediaforce.web.runtime.encode_runtime.sync_encode_job_parent",
+                "mediaforce.encoding.encode_runtime.sync_encode_job_parent",
                 wraps=encode_runtime.sync_encode_job_parent,
             ) as sync_parent, patch.object(Path, "read_text", tracked_read_text):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -21718,13 +21721,13 @@ raise SystemExit(0)
             manifest_reads.clear()
             deps.host_runtime_rows.reset_mock()
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                    "mediaforce.encoding.encode_runtime.select_encode_host",
                     side_effect=[
                         (None, "waiting for an available computer"),
                         ({"key": "local", "label": "Local", "mode": "local"}, None),
                     ],
             ), patch(
-                "mediaforce.web.runtime.encode_runtime.sync_encode_job_parent",
+                "mediaforce.encoding.encode_runtime.sync_encode_job_parent",
                 wraps=encode_runtime.sync_encode_job_parent,
             ) as sync_parent, patch.object(Path, "read_text", tracked_read_text):
                 selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
@@ -21775,7 +21778,7 @@ raise SystemExit(0)
                  "source_size_bytes": 1024, "duration_seconds": 120.0},
             ],
         )
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.dispatch_encode_job = Mock()
         deps.active_encode_process_controllers = Mock(return_value=[])
@@ -21817,8 +21820,8 @@ raise SystemExit(0)
                     manifest_indexes=None,
                     item_count=2,
                     attempt_count=0,
-                    created_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             for shard_id, manifest_indexes in (("shard-a", [0]), ("shard-b", [1])):
@@ -21833,13 +21836,13 @@ raise SystemExit(0)
                         manifest_path=str(manifest_path),
                         manifest_indexes=manifest_indexes,
                         attempt_count=0,
-                        created_at=web_app._now_iso(),
-                        updated_at=web_app._now_iso(),
+                        created_at=engine_runtime._now_iso(),
+                        updated_at=engine_runtime._now_iso(),
                     ),
                 )
 
         with patch(
-                "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                "mediaforce.encoding.encode_runtime.select_encode_host",
                 side_effect=[
                     ({"key": "remote-a", "label": "Remote A", "mode": "ssh"}, None),
                     ({"key": "remote-b", "label": "Remote B", "mode": "ssh"}, None),
@@ -21880,7 +21883,7 @@ raise SystemExit(0)
         reserve_raw = copy.deepcopy(self.config.raw)
         reserve_raw["media"]["free_space_reserve"]["operating_headroom_gib"] = 16
         reserve_config = MediaforceConfig(raw=reserve_raw, paths=self.config.paths)
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=reserve_config)
         deps.dispatch_encode_job = Mock()
         deps.active_encode_process_controllers = Mock(return_value=[])
@@ -21924,7 +21927,7 @@ raise SystemExit(0)
                 )
 
         with patch(
-                "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                "mediaforce.encoding.encode_runtime.select_encode_host",
                 side_effect=[
                     (first_host, None),
                     (second_host, None),
@@ -21941,7 +21944,7 @@ raise SystemExit(0)
         self.assertEqual(probe_calls.count(staging_root), 1)
 
         free_bytes = 2 * 1024 * gib
-        with patch("mediaforce.web.runtime.encode_runtime.select_encode_host", return_value=(second_host, None)):
+        with patch("mediaforce.encoding.encode_runtime.select_encode_host", return_value=(second_host, None)):
             running_volume_offline = True
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
             deps.dispatch_encode_job.assert_called_once()
@@ -21961,7 +21964,7 @@ raise SystemExit(0)
                 self.assertEqual((job["status"], job["host"]["key"]), ("running", host["key"]))
 
     def test_process_encode_queue_once_continues_after_dispatch_failure(self) -> None:
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         deps.load_config = Mock(return_value=self.config)
         deps.dispatch_encode_job = Mock(side_effect=[OSError("spawn failed"), None])
         deps.active_encode_process_controllers = Mock(return_value=[])
@@ -21990,13 +21993,13 @@ raise SystemExit(0)
                 )
 
         with patch(
-                "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                "mediaforce.encoding.encode_runtime.select_encode_host",
                 side_effect=[
                     ({"key": "local", "label": "Local", "mode": "local"}, None),
                     ({"key": "local", "label": "Local", "mode": "local"}, None),
                 ],
         ), patch(
-                "mediaforce.web.runtime.encode_runtime.transition_encode_job_failure",
+                "mediaforce.encoding.encode_runtime.transition_encode_job_failure",
                 side_effect=OSError("database locked during recovery"),
         ):
             encode_runtime.process_encode_queue_once(config_path=self.config.paths.config_path, deps=deps)
@@ -22020,7 +22023,7 @@ raise SystemExit(0)
                  "duration_seconds": 200.0},
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(
                 connection,
@@ -22107,7 +22110,7 @@ raise SystemExit(0)
             parent = load_encode_job(connection, "folder-display")
             assert parent is not None
             resolved = encode_runtime.resolve_encode_job_for_display(connection, parent,
-                                                                     web_app._encode_queue_runtime_deps())
+                                                                     engine_runtime._encode_queue_runtime_deps())
 
         assert resolved is not None
         self.assertEqual(resolved["status"], "running")
@@ -22130,7 +22133,7 @@ raise SystemExit(0)
                  "duration_seconds": 200.0},
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(
                 connection,
@@ -22216,7 +22219,7 @@ raise SystemExit(0)
             parent = load_encode_job(connection, "folder-display-mixed-speed")
             assert parent is not None
             resolved = encode_runtime.resolve_encode_job_for_display(connection, parent,
-                                                                     web_app._encode_queue_runtime_deps())
+                                                                     engine_runtime._encode_queue_runtime_deps())
 
         assert resolved is not None
         self.assertAlmostEqual(float(resolved["progress"]["speed"]), 2.0, places=2)
@@ -22225,7 +22228,7 @@ raise SystemExit(0)
 
     def test_resolve_encode_job_for_display_keeps_host_payload_empty(self) -> None:
         manifest_path = self._write_manifest("manifest-display-single-shard.json", [{"library_item_id": 1}])
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(
@@ -22277,7 +22280,7 @@ raise SystemExit(0)
             parent = load_encode_job(connection, "folder-single-shard")
             assert parent is not None
             resolved = encode_runtime.resolve_encode_job_for_display(connection, parent,
-                                                                     web_app._encode_queue_runtime_deps())
+                                                                     engine_runtime._encode_queue_runtime_deps())
 
         assert resolved is not None
         self.assertEqual(resolved["status"], "running")
@@ -22289,7 +22292,7 @@ raise SystemExit(0)
             "manifest-quality-parent.json",
             [{"library_item_id": 1, "duration_seconds": 120.0, "source_size_bytes": 1000}],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(
@@ -22345,7 +22348,7 @@ raise SystemExit(0)
             aggregated = encode_runtime.aggregate_encode_parent_job(
                 connection,
                 parent,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
             )
 
         self.assertEqual(aggregated["progress"]["progress_state"], "quality_search")
@@ -22359,7 +22362,7 @@ raise SystemExit(0)
                 for index in range(4)
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         base = {
             "prefix": "tv/show",
             "manifest_path": str(manifest_path),
@@ -22405,7 +22408,7 @@ raise SystemExit(0)
                 },
             }
 
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(
                 connection,
@@ -22473,7 +22476,7 @@ raise SystemExit(0)
                 for index in range(len(children))
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         base = {
             "prefix": "tv/show",
             "manifest_path": str(manifest_path),
@@ -22533,7 +22536,7 @@ raise SystemExit(0)
                 )
             child = load_encode_job(connection, "breakdown-shard-5")
             assert child is not None
-            encode_runtime.sync_encode_job_parent(connection, child, web_app._encode_queue_runtime_deps())
+            encode_runtime.sync_encode_job_parent(connection, child, engine_runtime._encode_queue_runtime_deps())
             # The dashboard lists the parent from its saved row, so read it back the same way.
             stored = load_encode_job(connection, "folder-breakdown")
             assert stored is not None
@@ -22576,7 +22579,7 @@ raise SystemExit(0)
                 for index in range(len(children))
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         base = {
             "prefix": "tv/show", "manifest_path": str(manifest_path), "item_count": 1, "saved_profile_path": None,
             "last_host": {}, "notes": "", "bypass_schedule": False, "attempt_count": 1, "process_pid": None,
@@ -22604,7 +22607,7 @@ raise SystemExit(0)
             def resync() -> dict[str, Any]:
                 child = load_encode_job(connection, "waiting-shard-0")
                 assert child is not None
-                encode_runtime.sync_encode_job_parent(connection, child, web_app._encode_queue_runtime_deps())
+                encode_runtime.sync_encode_job_parent(connection, child, engine_runtime._encode_queue_runtime_deps())
                 stored = load_encode_job(connection, "folder-waiting")
                 assert stored is not None
                 return stored
@@ -22714,7 +22717,7 @@ raise SystemExit(0)
                 {"library_item_id": 2, "duration_seconds": 180.0, "source_size_bytes": 2000},
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(
@@ -22801,7 +22804,7 @@ raise SystemExit(0)
             aggregated = encode_runtime.aggregate_encode_parent_job(
                 connection,
                 parent,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
             )
 
         self.assertEqual(aggregated["status"], "running")
@@ -22821,7 +22824,7 @@ raise SystemExit(0)
                 {"library_item_id": 2, "duration_seconds": 180.0, "source_size_bytes": 2000},
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         stopped_message = "Encode queue job was stopped; its remote processes have ended."
 
         def job(job_id: str, *, status: str, kind: str = "shard", indexes: list[int] | None = None,
@@ -22838,7 +22841,7 @@ raise SystemExit(0)
                 "created_at": now, "started_at": now, "finished_at": None, "updated_at": now,
             }
 
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         with open_db(self.config.paths.db_path) as connection:
             # Restart recovery stopped the season and wrote its message on the season too.
             save_encode_job(connection, job("folder-recovered-parent", status="running", kind="folder",
@@ -22889,11 +22892,11 @@ raise SystemExit(0)
             requeued["error"] = "Encode queue job was stopped; its remote processes have ended."
             save_encode_job(connection, requeued)
             connection.commit()
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[])
 
             with patch(
-                    "mediaforce.web.runtime.encode_runtime.select_encode_host",
+                    "mediaforce.encoding.encode_runtime.select_encode_host",
                     return_value=({"key": "local", "label": "Local", "mode": "local"}, None),
             ):
                 claimed = encode_runtime.claim_next_runnable_encode_job(connection, self.config, deps)
@@ -22910,7 +22913,7 @@ raise SystemExit(0)
                 {"library_item_id": 2, "duration_seconds": 180.0, "source_size_bytes": 2000},
             ],
         )
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         def job_payload(**overrides: object) -> dict[str, object]:
             payload: dict[str, object] = {
@@ -23023,7 +23026,7 @@ raise SystemExit(0)
             aggregated = encode_runtime.aggregate_encode_parent_job(
                 connection,
                 parent,
-                web_app._encode_queue_runtime_deps(),
+                engine_runtime._encode_queue_runtime_deps(),
             )
 
         failure_analysis = object_dict(object_dict(aggregated["progress"]).get("failure_analysis"))
@@ -23043,8 +23046,8 @@ raise SystemExit(0)
                 attempt_count=1,
             )
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 return_value=({"items": [{"library_item_id": 1}]}, manifest_path),
         ):
             result = self._queue_folder_encode(
@@ -23103,8 +23106,8 @@ raise SystemExit(0)
             self._insert_staged_artifact(connection, item_id, self._staging_path("Season 2/encoded-no-queue.mkv"))
 
         manifest_path = self._write_manifest("manifest-no-encode-candidates.json", [])
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 return_value=({"items": []}, manifest_path),
         ):
             with self.assertRaises(HTTPException) as raised:
@@ -23260,9 +23263,9 @@ raise SystemExit(0)
             "verdict": "approved",
             "created_at": "2026-07-12T00:00:00+00:00",
         }
-        web_app._save_advice_state(self.config, prefix, {"quality_risk_records": [rejected]})
+        engine_runtime._save_advice_state(self.config, prefix, {"quality_risk_records": [rejected]})
 
-        merged = web_app._merge_advice_state(
+        merged = engine_runtime._merge_advice_state(
             self.config,
             prefix,
             {"quality_risk_records": [approved]},
@@ -23284,11 +23287,11 @@ raise SystemExit(0)
             "prefix": prefix,
             "created_at": "2026-07-12T00:01:00+00:00",
         }
-        web_app._save_advice_state(self.config, prefix, {"quality_risk_records": [rejected]})
+        engine_runtime._save_advice_state(self.config, prefix, {"quality_risk_records": [rejected]})
 
-        web_app._save_advice_state(self.config, prefix, {"summary": "Fresh tuning advice."})
+        engine_runtime._save_advice_state(self.config, prefix, {"summary": "Fresh tuning advice."})
 
-        saved = web_app._load_advice_state(self.config, prefix)
+        saved = engine_runtime._load_advice_state(self.config, prefix)
         self.assertEqual(object_dict(saved).get("summary"), "Fresh tuning advice.")
         self.assertEqual(
             [object_dict(record).get("verdict") for record in object_list(object_dict(saved).get("quality_risk_records"))],
@@ -23312,9 +23315,9 @@ raise SystemExit(0)
             "created_at": "2026-07-12T00:01:00+00:00",
             "details": "Stale rejection evidence.",
         }
-        web_app._save_advice_state(self.config, prefix, {"quality_risk_records": [newer]})
+        engine_runtime._save_advice_state(self.config, prefix, {"quality_risk_records": [newer]})
 
-        merged = web_app._merge_advice_state(
+        merged = engine_runtime._merge_advice_state(
             self.config,
             prefix,
             {"quality_risk_records": [stale]},
@@ -23326,21 +23329,21 @@ raise SystemExit(0)
 
     def test_queue_advice_loader_fails_closed_on_corrupt_state(self) -> None:
         prefix = "tv/show/Season 1"
-        web_app._advice_file(self.config, prefix).write_text("{not-json")
+        engine_runtime._advice_file(self.config, prefix).write_text("{not-json")
 
         with self.assertRaises(HTTPException) as raised:
-            web_app._load_advice_state_for_queue(self.config, prefix)
+            engine_runtime._load_advice_state_for_queue(self.config, prefix)
 
         self.assertEqual(raised.exception.status_code, 409)
         self.assertIn("could not read the current review evidence safely", str(raised.exception.detail))
 
     def test_advice_save_repairs_corrupt_state(self) -> None:
         prefix = "tv/show/Season 1"
-        web_app._advice_file(self.config, prefix).write_text("{not-json")
+        engine_runtime._advice_file(self.config, prefix).write_text("{not-json")
 
-        web_app._save_advice_state(self.config, prefix, {"summary": "Fresh representative-test advice."})
+        engine_runtime._save_advice_state(self.config, prefix, {"summary": "Fresh representative-test advice."})
 
-        saved = web_app._load_advice_state_for_queue(self.config, prefix)
+        saved = engine_runtime._load_advice_state_for_queue(self.config, prefix)
         self.assertEqual(object_dict(saved).get("summary"), "Fresh representative-test advice.")
 
     def test_build_manifest_shards_creates_one_file_per_shard(self) -> None:
@@ -23437,8 +23440,8 @@ raise SystemExit(0)
                         status=status,
                         manifest_path=str(self._write_manifest("active-validate.json", [{"library_item_id": 1}])),
                         manifest_indexes=None,
-                        created_at=web_app._now_iso(),
-                        updated_at=web_app._now_iso(),
+                        created_at=engine_runtime._now_iso(),
+                        updated_at=engine_runtime._now_iso(),
                     ),
                 )
 
@@ -23824,8 +23827,8 @@ raise SystemExit(0)
                         status=status,
                         manifest_path=str(self._write_manifest("active-promote.json", [{"library_item_id": 1}])),
                         manifest_indexes=None,
-                        created_at=web_app._now_iso(),
-                        updated_at=web_app._now_iso(),
+                        created_at=engine_runtime._now_iso(),
+                        updated_at=engine_runtime._now_iso(),
                     ),
                 )
 
@@ -23863,14 +23866,14 @@ raise SystemExit(0)
             connection.execute(
                 update(staged_artifacts)
                 .where(staged_artifacts.c.library_item_id == promoted_id)
-                .values(promoted_at=web_app._now_iso())
+                .values(promoted_at=engine_runtime._now_iso())
             )
 
             with patch(
-                    "mediaforce.web.app.build_manifest_item",
+                    "mediaforce.ops.engine_runtime.build_manifest_item",
                     side_effect=lambda row, _config: {"library_item_id": row["id"]},
             ):
-                items = web_app._load_folder_staged_items(
+                items = engine_runtime._load_folder_staged_items(
                     connection,
                     self.config,
                     "tv/show",
@@ -23884,10 +23887,10 @@ raise SystemExit(0)
             exact_id, sibling_id = self._insert_exact_root_staged_items(connection, status="encoded")
 
             with patch(
-                    "mediaforce.web.app.build_manifest_item",
+                    "mediaforce.ops.engine_runtime.build_manifest_item",
                     side_effect=lambda row, _config: {"library_item_id": row["id"]},
             ):
-                items = web_app._load_folder_staged_items(
+                items = engine_runtime._load_folder_staged_items(
                     connection,
                     self.config,
                     "other/Foo.mkv",
@@ -23918,13 +23921,13 @@ raise SystemExit(0)
                 return [{"passed": True}]
 
         with patch(
-                "mediaforce.web.app.build_manifest_item",
+                "mediaforce.ops.engine_runtime.build_manifest_item",
                 side_effect=lambda row, _config: {"library_item_id": row["id"]},
         ):
             result = folder_actions_runtime.validate_folder_outputs_action(
                 self.config,
                 "other/Foo.mkv",
-                load_folder_staged_items_fn=web_app._load_folder_staged_items,
+                load_folder_staged_items_fn=engine_runtime._load_folder_staged_items,
                 validate_manifest_items_fn=_ValidateManifestItems(),
             )
 
@@ -23954,13 +23957,13 @@ raise SystemExit(0)
 
         self_test = self
         with patch(
-                "mediaforce.web.app.build_manifest_item",
+                "mediaforce.ops.engine_runtime.build_manifest_item",
                 side_effect=lambda row, _config: {"library_item_id": row["id"]},
         ):
             result = self._promote_with_every_file_approved(
                 self.config,
                 "other/Foo.mkv",
-                load_folder_staged_items_fn=web_app._load_folder_staged_items,
+                load_folder_staged_items_fn=engine_runtime._load_folder_staged_items,
                 promote_manifest_items_fn=_PromoteManifestItems(),
             )
 
@@ -24000,7 +24003,7 @@ raise SystemExit(0)
             before = dict(connection.execute(select(staged_artifacts).where(
                 staged_artifacts.c.library_item_id == item_id)).mappings().one())
             folder_actions_runtime._reset_stale_prefix_encoding_items_for_requeue(
-                connection, self.config, "tv/show/removed-host.mkv", now_iso=web_app._now_iso,
+                connection, self.config, "tv/show/removed-host.mkv", now_iso=engine_runtime._now_iso,
             )
             for host in (
                     {"host": "worker", "mode": "local", "media_access": "mounted"},
@@ -24008,7 +24011,7 @@ raise SystemExit(0)
             ):
                 self.config.raw["remote_hosts"] = [host]
                 folder_actions_runtime._reset_stale_prefix_encoding_items_for_requeue(
-                    connection, self.config, "tv/show/removed-host.mkv", now_iso=web_app._now_iso,
+                    connection, self.config, "tv/show/removed-host.mkv", now_iso=engine_runtime._now_iso,
                 )
             self.assertEqual(stage.read_bytes(), b"remote-owned")
             self.assertEqual(connection.execute(select(library_items.c.status).where(
@@ -24033,7 +24036,7 @@ raise SystemExit(0)
                 staging_path="", encode_host_key="worker@example", encode_host_mode="ssh", encode_media_access="mounted",
                 encode_job_id="saved-root"))
             folder_actions_runtime._reset_stale_prefix_encoding_items_for_requeue(
-                connection, self.config, "tv/show/root.mkv", now_iso=web_app._now_iso,
+                connection, self.config, "tv/show/root.mkv", now_iso=engine_runtime._now_iso,
             )
             self.assertEqual(controller.read_bytes(), b"controller-copy")
             self.assertIsNotNone(connection.execute(select(staged_artifacts).where(
@@ -24045,7 +24048,7 @@ raise SystemExit(0)
             with patch.object(encode_runtime, "end_remote_output_writers"), patch.object(
                     encode_runtime, "run_remote_command", cleanup):
                 folder_actions_runtime._reset_stale_prefix_encoding_items_for_requeue(
-                    connection, self.config, "tv/show/root.mkv", now_iso=web_app._now_iso,
+                    connection, self.config, "tv/show/root.mkv", now_iso=engine_runtime._now_iso,
                 )
             self.assertEqual(cleanup.call_count, 2)
             for call in cleanup.call_args_list:
@@ -24071,7 +24074,7 @@ raise SystemExit(0)
                         job_id="active-exact", prefix="tv/show/owned.mkv", job_kind="single", status=status,
                         manifest_path=str(manifest), item_count=1, host_json="{}", created_at="now", updated_at="now"))
                     folder_actions_runtime._reset_stale_prefix_encoding_items_for_requeue(
-                        connection, self.config, "tv/show/owned.mkv", now_iso=web_app._now_iso,
+                        connection, self.config, "tv/show/owned.mkv", now_iso=engine_runtime._now_iso,
                     )
                     self.assertEqual(stage.read_bytes(), b"owned")
                     self.assertEqual(connection.execute(select(library_items.c.status).where(
@@ -24083,7 +24086,7 @@ raise SystemExit(0)
                                          "encode_started_at": "2026-01-01T00:00:00+00:00"})))
             with patch.object(encode_runtime, "_process_is_running", return_value=True) as live:
                 folder_actions_runtime._reset_stale_prefix_encoding_items_for_requeue(
-                    connection, self.config, "tv/show/owned.mkv", now_iso=web_app._now_iso,
+                    connection, self.config, "tv/show/owned.mkv", now_iso=engine_runtime._now_iso,
                 )
             live.assert_called()
             self.assertEqual(stage.read_bytes(), b"owned")
@@ -24098,7 +24101,7 @@ raise SystemExit(0)
                 connection,
                 self.config,
                 "other/Foo.mkv",
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
             )
 
             rows = connection.execute(
@@ -24377,7 +24380,7 @@ raise SystemExit(0)
 
     def _queue_folder_encode(self, *args: Any, **kwargs: Any) -> folder_actions_runtime.ActionPayload:
         dependencies: dict[str, Any] = {
-            "now_iso": web_app._now_iso,
+            "now_iso": engine_runtime._now_iso,
             "load_job_state": self._noop_load_job_state,
             "load_calibration_state": self._accepted_calibration_state,
             "review_gate": self._accepted_review_gate,
@@ -24409,7 +24412,7 @@ raise SystemExit(0)
                 "",
                 False,
                 True,
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
                 load_job_state=self._noop_load_job_state,
                 load_calibration_state=lambda *_args, **_kwargs: calibration,
                 review_gate=self._accepted_review_gate,
@@ -24431,7 +24434,7 @@ raise SystemExit(0)
         }
 
     def test_multi_file_remake_creates_one_parent_with_shards_and_accepts_queued_followup(self) -> None:
-        from mediaforce.web.runtime.size_held import decide_size_held_file
+        from mediaforce.encoding.size_held import decide_size_held_file
 
         queue_config = self._complete_queue_config()
         calibration = self._accepted_calibration_contract(sample_job_id="remake-sample")
@@ -24466,7 +24469,7 @@ raise SystemExit(0)
 
         def remake(item_ids: list[int]) -> dict[str, Any]:
             return decide_size_held_file(
-                queue_config, "tv/show", item_ids, keep=False, now_iso=web_app._now_iso,
+                queue_config, "tv/show", item_ids, keep=False, now_iso=engine_runtime._now_iso,
                 validate_items=lambda *_args: self.fail("no old-file check"), queue_items=queue,
                 current_approval=lambda _prefix: approval,
             )
@@ -24519,7 +24522,7 @@ raise SystemExit(0)
         self.assertEqual(self._queued_manifest_item_ids(jobs), ids[:1])
 
     def test_normal_queue_replaces_removed_remake_metadata_under_a_new_approval(self) -> None:
-        from mediaforce.web.runtime.size_held import decide_size_held_file
+        from mediaforce.encoding.size_held import decide_size_held_file
 
         queue_config = self._complete_queue_config()
         old = self._accepted_calibration_contract(sample_job_id="saved-sample")
@@ -24545,7 +24548,7 @@ raise SystemExit(0)
                 reserve_preflight=lambda *_args: ReservePreflight(False, "Waiting for space.", {}))
 
         refused = decide_size_held_file(
-            queue_config, "tv/show", item_id, keep=False, now_iso=web_app._now_iso,
+            queue_config, "tv/show", item_id, keep=False, now_iso=engine_runtime._now_iso,
             validate_items=lambda *_args: self.fail("no check"), queue_items=queue, current_approval=lambda _prefix: approval,
         )
         self.assertFalse(refused["ok"], refused)
@@ -24559,7 +24562,7 @@ raise SystemExit(0)
             for job in jobs:
                 save_encode_job(connection, {**job, "status": "stopped"})
             connection.execute(update(library_items).where(library_items.c.id == item_id).values(status="encoding"))
-            encode_runtime.clear_stale_encoding_items_when_idle(connection, queue_config, web_app._encode_queue_runtime_deps())
+            encode_runtime.clear_stale_encoding_items_when_idle(connection, queue_config, engine_runtime._encode_queue_runtime_deps())
             self.assertEqual(connection.execute(select(library_items.c.status).where(
                 library_items.c.id == item_id)).scalar_one(), "planned")
             self.assertIsNone(connection.execute(select(staged_artifacts).where(
@@ -25167,10 +25170,10 @@ raise SystemExit(0)
                 else encode_candidate_decisions(connection, show.config, prefixes=[prefix])
             )
             lifecycle = scope_lifecycle_payload_from_decisions(
-                prefix, decisions, queue_motion_holds(connection, decisions),
+                prefix, decisions, read_motion_holds(connection, decisions),
             )
-            with patch.object(web_app, "_load_calibration_state", side_effect=show.load_calibration), \
-                    patch.object(web_app, "_load_advice_state", return_value=None):
+            with patch.object(engine_runtime, "_load_calibration_state", side_effect=show.load_calibration), \
+                    patch.object(engine_runtime, "_load_advice_state", return_value=None):
                 cards = {card.prefix: card for card in web_app._list_library_detail_cards(show.config, connection)}
         status = dashboard_payloads.folder_status_payload(
             show.config,
@@ -25211,7 +25214,7 @@ raise SystemExit(0)
                 prefix,
                 "",
                 False,
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
                 load_job_state=self._noop_load_job_state,
                 load_calibration_state=show.load_calibration,
                 review_gate=review_gate,
@@ -25330,14 +25333,8 @@ raise SystemExit(0)
     @staticmethod
     def _keep_original(show: SimpleNamespace, prefix: str, *names: str) -> dict[str, Any]:
         return motion_keep_runtime.keep_motion_held_originals(
-            show.config, prefix, [show.item_ids[name] for name in names], now_iso=web_app._now_iso(),
+            show.config, prefix, [show.item_ids[name] for name in names], now_iso=engine_runtime._now_iso(),
         )
-
-    def _motion_files(self, show: SimpleNamespace, prefix: str) -> dict[str, Any] | None:
-        """The held and kept files the page lists, read the way the folder page reads them."""
-        with open_db(self.config.paths.db_path) as connection:
-            decisions = encode_candidate_decisions(connection, show.config, prefixes=[prefix])
-            return motion_hold_files_payload(connection, decisions, queue_motion_holds(connection, decisions))
 
     def _kept_rows(self) -> set[int]:
         with open_db(self.config.paths.db_path) as connection:
@@ -25368,21 +25365,12 @@ raise SystemExit(0)
         self.assertEqual(page.lifecycle["motion_kept_candidate_count"], 3)
         self.assertEqual(page.lifecycle["motion_as_is_candidate_count"], 0)
         # Each kept episode keeps its reason on the page.
-        files = self._motion_files(show, season)
-        self.assertIsNotNone(files)
-        self.assertEqual(files["held"], [])
         self.assertEqual(
-            {entry["rel_path"]: entry["reason"] for entry in files["kept"]},
-            {
-                "tv/show/Season 1/Mixed.mkv": "mixed",
-                "tv/show/Season 1/Partly.mkv": "partly_interlaced",
-                "tv/show/Season 1/Unclear.mkv": "unclear",
-            },
+            {Path(name).name: page.episodes[Path(name).name]["kept_reason"] for name in held_names},
+            {"Mixed.mkv": "mixed", "Partly.mkv": "partly_interlaced", "Unclear.mkv": "unclear"},
         )
         for name in held_names:
-            episode = page.episodes[Path(name).name]
-            self.assertEqual(episode["stage"], "kept_original")
-            self.assertIsNotNone(episode["kept_reason"])
+            self.assertEqual(page.episodes[Path(name).name]["stage"], "kept_original")
         # The queue agrees with the page: it takes none of them, checks none and holds none.
         queued = self._motion_queue(show, season)
         self.assertFalse(queued.result["ok"], queued.result)
@@ -25465,7 +25453,7 @@ raise SystemExit(0)
                 lambda: open_db(self.config.paths.db_path),
                 current_approval=lambda _prefix: hold["approval_identity"],
                 queue_held_files=lambda group: joined.append(group.library_item_ids) or {"ok": True},
-                now_iso=web_app._now_iso,
+                now_iso=engine_runtime._now_iso,
             )
 
         self.assertEqual(sweep(), [])
@@ -25474,7 +25462,7 @@ raise SystemExit(0)
 
         with open_db(self.config.paths.db_path) as connection:
             rel_path = connection.execute(select(library_items.c.rel_path).where(library_items.c.id == item_id)).scalar_one()
-            motion_keep_runtime.clear_motion_keep(connection, season, [{"id": item_id, "rel_path": rel_path}], web_app._now_iso())
+            motion_keep_runtime.clear_motion_keep(connection, season, [{"id": item_id, "rel_path": rel_path}], engine_runtime._now_iso())
         sweep()
 
         self.assertEqual(joined, [(item_id,)])
@@ -25491,7 +25479,7 @@ raise SystemExit(0)
             item = connection.execute(select(library_items).where(library_items.c.id == item_id)).mappings().one()
             connection.execute(motion_keep_decisions.insert().values(
                 library_item_id=item_id, source_fingerprint=library_item_source_fingerprint(item),
-                reason_code="mixed", prefix="tv/show", kept_at=web_app._now_iso(),
+                reason_code="mixed", prefix="tv/show", kept_at=engine_runtime._now_iso(),
             ))
 
     def test_keeping_original_refuses_a_file_with_queued_work_or_an_unpublished_copy(self) -> None:
@@ -25501,7 +25489,7 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(staged_artifacts.insert().values(
                 library_item_id=show.item_ids["Season 1/Staged.mkv"], staging_path=str(self.root / "staged.mkv"),
-                validation_json=json.dumps({"passed": True}), updated_at=web_app._now_iso(),
+                validation_json=json.dumps({"passed": True}), updated_at=engine_runtime._now_iso(),
             ))
 
         queued = self._keep_original(show, season, "Season 1/Queued.mkv")
@@ -25521,7 +25509,7 @@ raise SystemExit(0)
         self._queued_job_for("clear-job", show.item_ids["Season 1/Clear.mkv"], "tv/show/Season 1/Clear.mkv")
 
         with open_db(self.config.paths.db_path) as connection:
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.host_runtime_rows = Mock(return_value=[self._encode_host_row("worker", schedule_closes_at=None)])
             selected = encode_runtime.load_next_runnable_encode_job(connection, self.config, deps)
             kept_job = load_encode_job(connection, "kept-job")
@@ -25540,7 +25528,7 @@ raise SystemExit(0)
                 self.assertRaises(staging_runtime.PromotionWaiting) as refused:
             staging_runtime.promote_one_item(
                 connection, self.config, item, probe_media=Mock(), file_fingerprint=Mock(),
-                timestamp=web_app._now_iso, record_event=Mock(),
+                timestamp=engine_runtime._now_iso, record_event=Mock(),
                 reserve_preflight=lambda *_args, **_kwargs: ReservePreflight(True, None, {}),
             )
         self.assertEqual(refused.exception.reason_code, "kept_original")
@@ -25611,7 +25599,7 @@ raise SystemExit(0)
         def compress(*names: str, kept: bool = False) -> dict[str, Any]:
             return ambiguous_motion_runtime.accept_ambiguous_motion_action(
                 show.config, season, library_item_ids=[show.item_ids[name] for name in names], reconsider_kept=kept,
-                now_iso=web_app._now_iso(), current_approval=lambda _: None,
+                now_iso=engine_runtime._now_iso(), current_approval=lambda _: None,
             )
 
         page = item_payload(show.config, season, sound=lambda _prefix: None)
@@ -25635,13 +25623,12 @@ raise SystemExit(0)
         show = self._motion_show({"Season 1/Unclear.mkv": "as_is", "Season 1/Other.mkv": "as_is"})
         self.assertTrue(self._keep_original(show, "tv/show", "Season 1/Unclear.mkv")["ok"])
 
-        with open_db(self.config.paths.db_path) as connection:
-            offered = ambiguous_motion_runtime.ambiguous_motion_files(
-                connection, "tv/show", library_types=show.config.library_type_map,
-            )
         page = self._motion_page(show, "tv/show")
 
-        self.assertEqual([row["rel_path"] for row in offered.eligible], ["tv/show/Season 1/Other.mkv"])
+        files = self._motion_page(show, "tv/show/Season 1").episodes
+        offered = [name for name, file in files.items()
+                   if file["held_reason"] == "motion_pattern" and not file["kept_reason"] and file["can_compress_as_is"]]
+        self.assertEqual(offered, ["Other.mkv"])
         self.assertEqual(page.lifecycle["motion_kept_candidate_count"], 1)
 
     def test_a_protected_season_held_for_motion_offers_no_override_that_queueing_would_refuse(self) -> None:
@@ -25888,7 +25875,7 @@ raise SystemExit(0)
                 only_library_item_ids=group.library_item_ids,
                 clear_terminal_encode_jobs_for_prefix_fn=lambda *_args: cleared_terminal.append("cleared"),
             ),
-            now_iso=web_app._now_iso,
+            now_iso=engine_runtime._now_iso,
         )
 
         self.assertEqual([result["ok"] for result in results], [True])
@@ -25917,7 +25904,7 @@ raise SystemExit(0)
                 calibration=calibration,
                 only_library_item_ids=group.library_item_ids,
             ),
-            now_iso=web_app._now_iso,
+            now_iso=engine_runtime._now_iso,
         )
 
         self.assertEqual([result["ok"] for result in results], [True], results)
@@ -25954,7 +25941,7 @@ raise SystemExit(0)
                 calibration=calibration,
                 only_library_item_ids=group.library_item_ids,
             ),
-            now_iso=web_app._now_iso,
+            now_iso=engine_runtime._now_iso,
         )
 
         self.assertEqual([result["code"] for result in results], ["encode_already_active"])
@@ -25974,7 +25961,7 @@ raise SystemExit(0)
             lambda: open_db(self.config.paths.db_path),
             current_approval=lambda _prefix: "a-newer-approval",
             queue_held_files=unexpected_queue,
-            now_iso=web_app._now_iso,
+            now_iso=engine_runtime._now_iso,
         )
 
         self.assertEqual([result["code"] for result in results], ["approval_changed"])
@@ -25989,7 +25976,7 @@ raise SystemExit(0)
             lambda: open_db(self.config.paths.db_path),
             current_approval=lambda _prefix: production_approval_identity(calibration),
             queue_held_files=lambda _group: {"ok": False, "code": "refused", "message": "No longer eligible."},
-            now_iso=web_app._now_iso,
+            now_iso=engine_runtime._now_iso,
         )
 
         self.assertEqual(self._hold_rows()[item_ids["Episode 2.mkv"]]["status"], "refused")
@@ -26015,16 +26002,14 @@ raise SystemExit(0)
         calibration = object_dict(self._accepted_calibration_state(queue_config, "tv/show/Season 1"))
         first_jobs: list[dict[str, Any]] = []
         first = self._queue_show_folder(queue_config, first_jobs, calibration=calibration)
-        with open_db(self.config.paths.db_path) as connection:
-            offered = ambiguous_motion_runtime.ambiguous_motion_files(
-                connection, "tv/show", library_types=queue_config.library_type_map,
-            ).to_payload()
+        offered = item_payload(queue_config, "tv/show/Season 1", sound=lambda _: None)
+        assert offered is not None
 
         accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
             queue_config,
             "tv/show",
             library_item_ids=[item_ids["Episode 2.mkv"]],
-            now_iso=web_app._now_iso(),
+            now_iso=engine_runtime._now_iso(),
             current_approval=lambda _prefix: production_approval_identity(calibration),
         )
         joined_jobs: list[dict[str, Any]] = []
@@ -26034,7 +26019,7 @@ raise SystemExit(0)
             queue_held_files=lambda group: self._queue_show_folder(
                 queue_config, joined_jobs, calibration=calibration, only_library_item_ids=group.library_item_ids,
             ),
-            now_iso=web_app._now_iso,
+            now_iso=engine_runtime._now_iso,
         )
 
         self.assertEqual(self._queued_manifest_item_ids(first_jobs), [item_ids["Episode 1.mkv"]])
@@ -26043,13 +26028,8 @@ raise SystemExit(0)
             {item_ids["Episode 2.mkv"], item_ids["Episode 3.mkv"]},
         )
         self.assertEqual(
-            offered,
-            {
-                "eligible_count": 1,
-                "eligible_files": ["tv/show/Season 1/Episode 2.mkv"],
-                "partly_interlaced_count": 1,
-                "partly_interlaced_files": ["tv/show/Season 1/Episode 3.mkv"],
-            },
+            [file["rel_path"] for file in offered["files"] if file["can_compress_as_is"]],
+            ["tv/show/Season 1/Episode 2.mkv"],
         )
         self.assertEqual(accepted["accepted_count"], 1)
         self.assertEqual(self._queued_manifest_item_ids(joined_jobs), [item_ids["Episode 2.mkv"]])
@@ -26090,7 +26070,7 @@ raise SystemExit(0)
         approval = production_approval_identity(calibration)
 
         accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=engine_runtime._now_iso(),
             current_approval=lambda _prefix: approval,
         )
         holds = self._hold_rows()
@@ -26101,7 +26081,7 @@ raise SystemExit(0)
             queue_held_files=lambda group: self._queue_show_folder(
                 queue_config, joined_jobs, calibration=calibration, only_library_item_ids=group.library_item_ids,
             ),
-            now_iso=web_app._now_iso,
+            now_iso=engine_runtime._now_iso,
         )
 
         self.assertEqual(accepted["accepted_count"], 1)
@@ -26125,7 +26105,7 @@ raise SystemExit(0)
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
         ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=engine_runtime._now_iso(),
             current_approval=lambda _prefix: "approval",
         )
 
@@ -26147,7 +26127,7 @@ raise SystemExit(0)
             })
 
         accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=engine_runtime._now_iso(),
             current_approval=lambda _prefix: "approval",
         )
 
@@ -26174,7 +26154,7 @@ raise SystemExit(0)
                     save_encode_job(connection, run)
 
                 ambiguous_motion_runtime.accept_ambiguous_motion_action(
-                    queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+                    queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=engine_runtime._now_iso(),
                     current_approval=lambda _prefix: "approval",
                 )
                 holds = self._hold_rows()
@@ -26192,7 +26172,7 @@ raise SystemExit(0)
         queue_config, item_ids, _calibration = self._accepted_episode_never_held(save_run=save_run)
 
         accepted = ambiguous_motion_runtime.accept_ambiguous_motion_action(
-            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=web_app._now_iso(),
+            queue_config, "tv/show", library_item_ids=[item_ids["Episode 2.mkv"]], now_iso=engine_runtime._now_iso(),
             current_approval=lambda _prefix: approval,
         )
 
@@ -26219,11 +26199,14 @@ raise SystemExit(0)
                 .where(library_items.c.id == item_ids["Episode 1.mkv"])
                 .values(cadence_summary_json=json.dumps(ambiguous, separators=(",", ":")))
             )
-            offered = ambiguous_motion_runtime.ambiguous_motion_files(
-                connection, "tv/show", library_types=queue_config.library_type_map,
-            ).to_payload()
+            connection.commit()
 
-        self.assertEqual(offered and offered["eligible_count"], 1)
+        offered = item_payload(queue_config, "tv/show/Season 1", sound=lambda _: None)
+        assert offered is not None
+        self.assertEqual(
+            [file["rel_path"] for file in offered["files"] if file["can_compress_as_is"]],
+            ["tv/show/Season 1/Episode 1.mkv"],
+        )
 
     def test_queue_older_seasons_queues_only_cadence_cleared_items(self) -> None:
         with (Path(__file__).parent / "fixtures/defaults.toml").open("rb") as handle:
@@ -26459,13 +26442,13 @@ raise SystemExit(0)
                 return [{"passed": True}]
 
         with patch(
-                "mediaforce.web.app.build_manifest_item",
+                "mediaforce.ops.engine_runtime.build_manifest_item",
                 side_effect=lambda row, _config: {"library_item_id": row["id"]},
         ):
             result = folder_actions_runtime.validate_folder_outputs_action(
                 self.config,
                 "tv/show",
-                load_folder_staged_items_fn=web_app._load_folder_staged_items,
+                load_folder_staged_items_fn=engine_runtime._load_folder_staged_items,
                 validate_manifest_items_fn=_ValidateManifestItems(),
             )
 
@@ -26486,19 +26469,19 @@ raise SystemExit(0)
                     status="running",
                     manifest_path=str(manifest_path),
                     manifest_indexes=None,
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
 
         payload = dashboard_payloads.folder_status_payload(
             self.config,
             "tv/show",
-            load_exact_job_state=web_app._load_job_state,
-            load_overlapping_job_state=web_app._load_overlapping_job_state,
-            load_retryable_sample_job_state=web_app._load_retryable_sample_job_state,
-            load_scan_status=web_app._load_scan_status,
+            load_exact_job_state=engine_runtime._load_job_state,
+            load_overlapping_job_state=engine_runtime._load_overlapping_job_state,
+            load_retryable_sample_job_state=engine_runtime._load_retryable_sample_job_state,
+            load_scan_status=engine_runtime._load_scan_status,
             load_active_encode_job_for_prefix=load_active_encode_job_for_prefix,
         )
 
@@ -26559,7 +26542,7 @@ raise SystemExit(0)
         self.assertEqual(workflow["blockers"], [])
 
     def test_submission_cleanup_marks_escaped_calibration_task_failed(self) -> None:
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         with open_db(self.config.paths.db_path) as connection:
             save_calibration_job(
                 connection,
@@ -26581,7 +26564,7 @@ raise SystemExit(0)
 
         future: Future[object] = Future()
         future.set_exception(RuntimeError("worker escaped"))
-        web_app._submission_cleanup_callback(
+        engine_runtime._submission_cleanup_callback(
             self.config,
             {"job_id": "escaped-calibration-task", "prefix": "tv/show"},
         )(future)
@@ -26594,7 +26577,7 @@ raise SystemExit(0)
         self.assertIsNotNone(stored["finished_at"])
 
     def test_folder_status_payload_polls_while_descendant_calibration_is_active(self) -> None:
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
                 calibration_jobs.insert().values(
@@ -26617,10 +26600,10 @@ raise SystemExit(0)
         payload = dashboard_payloads.folder_status_payload(
             self.config,
             "tv/show",
-            load_exact_job_state=web_app._load_job_state,
-            load_overlapping_job_state=web_app._load_overlapping_job_state,
-            load_retryable_sample_job_state=web_app._load_retryable_sample_job_state,
-            load_scan_status=web_app._load_scan_status,
+            load_exact_job_state=engine_runtime._load_job_state,
+            load_overlapping_job_state=engine_runtime._load_overlapping_job_state,
+            load_retryable_sample_job_state=engine_runtime._load_retryable_sample_job_state,
+            load_scan_status=engine_runtime._load_scan_status,
             load_active_encode_job_for_prefix=load_active_encode_job_for_prefix,
         )
 
@@ -26674,10 +26657,10 @@ raise SystemExit(0)
         payload = dashboard_payloads.folder_status_payload(
             self.config,
             "tv/show/Season 1",
-            load_exact_job_state=web_app._load_job_state,
-            load_overlapping_job_state=web_app._load_overlapping_job_state,
-            load_retryable_sample_job_state=web_app._load_retryable_sample_job_state,
-            load_scan_status=web_app._load_scan_status,
+            load_exact_job_state=engine_runtime._load_job_state,
+            load_overlapping_job_state=engine_runtime._load_overlapping_job_state,
+            load_retryable_sample_job_state=engine_runtime._load_retryable_sample_job_state,
+            load_scan_status=engine_runtime._load_scan_status,
             load_active_encode_job_for_prefix=load_active_encode_job_for_prefix,
         )
 
@@ -26859,7 +26842,7 @@ raise SystemExit(0)
         self.assertIsNone(sibling_miss)
 
     def test_overlapping_calibration_status_expires_descendant_without_reparenting(self) -> None:
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
                 calibration_jobs.insert().values(
@@ -26879,7 +26862,7 @@ raise SystemExit(0)
                 )
             )
 
-            payload = web_app._load_overlapping_job_state(connection, self.config, "tv/show")
+            payload = engine_runtime._load_overlapping_job_state(connection, self.config, "tv/show")
             stored = connection.execute(
                 select(calibration_jobs.c.prefix, calibration_jobs.c.status)
                 .where(calibration_jobs.c.job_id == "stale-descendant-calibration")
@@ -26903,10 +26886,10 @@ raise SystemExit(0)
         payload = dashboard_payloads.folder_status_payload(
             self.config,
             "tv/show",
-            load_exact_job_state=web_app._load_job_state,
-            load_overlapping_job_state=web_app._load_overlapping_job_state,
-            load_retryable_sample_job_state=web_app._load_retryable_sample_job_state,
-            load_scan_status=web_app._load_scan_status,
+            load_exact_job_state=engine_runtime._load_job_state,
+            load_overlapping_job_state=engine_runtime._load_overlapping_job_state,
+            load_retryable_sample_job_state=engine_runtime._load_retryable_sample_job_state,
+            load_scan_status=engine_runtime._load_scan_status,
             load_active_encode_job_for_prefix=load_active_encode_job_for_prefix,
         )
 
@@ -26988,7 +26971,7 @@ raise SystemExit(0)
         source = self.root / "source" / "other" / "Foo.mkv"
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text("source")
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         manifest_path = self._write_manifest("exact-file-descendant-job.json", [{"library_item_id": 1}])
         with open_db(self.config.paths.db_path) as connection:
             self._insert_library_item(
@@ -27050,7 +27033,7 @@ raise SystemExit(0)
         self.assertEqual(parent_match["job_id"], "season-latest")
 
     def test_prefix_overlap_escapes_sql_wildcard_characters(self) -> None:
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         manifest_path = self._write_manifest("manifest-wildcard-prefix.json", [{"library_item_id": 1}])
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
@@ -27188,7 +27171,7 @@ raise SystemExit(0)
         queued_partial.write_text("still being made")
         backoff_partial = staging_runtime.partial_output_path(staging[3])
         backoff_partial.write_text("waiting for the earlier run to stop")
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
 
         def job(job_id: str, **values: Any) -> dict[str, Any]:
             return {
@@ -27395,7 +27378,7 @@ raise SystemExit(0)
             ["final_size_recovery_contract_unchanged", "settings_changed_since_queued"],
         )
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds)
     def test_queue_folder_encode_recovers_failed_files_into_active_parent(self) -> None:
         source_a = self._create_source_file("recover-active-a.mkv")
         source_b = self._create_source_file("recover-active-b.mkv")
@@ -27423,7 +27406,7 @@ raise SystemExit(0)
                 ],
                 selection=self._queued_under_accepted_calibration(),
             )
-            now = web_app._now_iso()
+            now = engine_runtime._now_iso()
             save_encode_job(
                 connection,
                 self._job_row(
@@ -27542,8 +27525,8 @@ raise SystemExit(0)
                 attempt_count=3,
             )
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 return_value=({"items": [{"library_item_id": 1}]}, manifest_path),
         ):
             result = self._queue_folder_encode(
@@ -27600,11 +27583,11 @@ raise SystemExit(0)
 
         prepared: list[str] = []
         overrides: list[str] = []
-        with patch("mediaforce.web.runtime.folder_actions.create_folder_manifest", return_value=(
+        with patch("mediaforce.encoding.folder_actions.create_folder_manifest", return_value=(
                 {"selection": {}, "items": [{"library_item_id": 1}]},
                 manifest_path,
         )), patch(
-                "mediaforce.web.runtime.folder_actions.cadence_queue_partition",
+                "mediaforce.encoding.folder_actions.cadence_queue_partition",
                 side_effect=self._cadence_clears_every_item,
         ):
             result = self._queue_folder_encode(
@@ -27680,19 +27663,19 @@ raise SystemExit(0)
             self.assertEqual(kwargs["approval_contract"]["sample_job_id"], "sample-recovery")
             kwargs["manifest"]["items"][0]["target_lineage"] = {"persistence_marker": True}
 
-        with patch("mediaforce.web.runtime.folder_actions.attach_target_lineage", side_effect=attach_lineage_stub), patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.attach_target_lineage", side_effect=attach_lineage_stub), patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 return_value=({
                     "run_id": "recovery-run",
-                    "created_at": web_app._now_iso(),
+                    "created_at": engine_runtime._now_iso(),
                     "selection": {},
                     "items": [{"library_item_id": 1}],
                 }, None),
         ), patch(
-                "mediaforce.web.runtime.folder_actions.write_manifest",
+                "mediaforce.encoding.folder_actions.write_manifest",
                 side_effect=write_manifest_stub,
         ), patch(
-                "mediaforce.web.runtime.folder_actions.cadence_queue_partition",
+                "mediaforce.encoding.folder_actions.cadence_queue_partition",
                 side_effect=self._cadence_clears_every_item,
         ):
             result = self._queue_folder_encode(
@@ -27866,7 +27849,7 @@ raise SystemExit(0)
         # Queued and running parts are never removed; the re-queue refuses while they exist instead.
         self.assertEqual(remaining_job_ids, {"completed-shard", "queued-stale-shard", "running-stale-shard"})
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds)
     def test_queue_folder_encode_retry_resets_stale_encoding_items_before_manifest(self) -> None:
         source_a = self._create_source_file("retry-a.mkv")
         source_b = self._create_source_file("retry-b.mkv")
@@ -27934,8 +27917,8 @@ raise SystemExit(0)
             }
             return manifest_payload, next_manifest
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 side_effect=create_manifest_stub,
         ):
             result = self._queue_folder_encode(
@@ -27986,11 +27969,11 @@ raise SystemExit(0)
                     error="worker restart",
                     terminal_reason="max_attempts_exhausted",
                     last_failure_kind="worker_restart",
-                    last_failure_at=web_app._now_iso(),
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
 
@@ -28024,8 +28007,8 @@ raise SystemExit(0)
             }
             return manifest_payload, next_manifest
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 side_effect=create_manifest_stub,
         ):
             result = self._queue_folder_encode(
@@ -28085,11 +28068,11 @@ raise SystemExit(0)
                     error="worker restart",
                     terminal_reason="max_attempts_exhausted",
                     last_failure_kind="worker_restart",
-                    last_failure_at=web_app._now_iso(),
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
 
@@ -28098,8 +28081,8 @@ raise SystemExit(0)
             [{"library_item_id": item_id}, {"library_item_id": other_item_id}],
         )
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 return_value=({"items": [{"library_item_id": item_id}, {"library_item_id": other_item_id}]},
                               next_manifest),
         ):
@@ -28156,11 +28139,11 @@ raise SystemExit(0)
                     error="worker restart",
                     terminal_reason="max_attempts_exhausted",
                     last_failure_kind="worker_restart",
-                    last_failure_at=web_app._now_iso(),
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             save_encode_job(
@@ -28175,19 +28158,19 @@ raise SystemExit(0)
                         self._write_manifest("manifest-active-descendant.json", [{"library_item_id": nested_item_id}])),
                     manifest_indexes=None,
                     process_pid=123,
-                    leased_at=web_app._now_iso(),
-                    heartbeat_at=web_app._now_iso(),
+                    leased_at=engine_runtime._now_iso(),
+                    heartbeat_at=engine_runtime._now_iso(),
                     worker_id="worker-1",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
 
         next_manifest = self._write_manifest("manifest-next-parent-retry.json", [{"library_item_id": parent_item_id}])
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 return_value=({"items": [{"library_item_id": parent_item_id}]}, next_manifest),
         ):
             result = self._queue_folder_encode(
@@ -28243,11 +28226,11 @@ raise SystemExit(0)
                     error="worker restart",
                     terminal_reason="max_attempts_exhausted",
                     last_failure_kind="worker_restart",
-                    last_failure_at=web_app._now_iso(),
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
 
@@ -28256,8 +28239,8 @@ raise SystemExit(0)
             [{"library_item_id": item_id}, {"library_item_id": other_item_id}],
         )
 
-        with patch("mediaforce.web.runtime.folder_actions.load_config", return_value=self.config), patch(
-                "mediaforce.web.runtime.folder_actions.create_folder_manifest",
+        with patch("mediaforce.encoding.folder_actions.load_config", return_value=self.config), patch(
+                "mediaforce.encoding.folder_actions.create_folder_manifest",
                 return_value=({"items": [{"library_item_id": item_id}, {"library_item_id": other_item_id}]},
                               next_manifest),
         ):
@@ -28311,10 +28294,10 @@ raise SystemExit(0)
                     attempt_count=0,
                     error="mixed shard result",
                     terminal_reason="max_attempts_exhausted",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             save_encode_job(
@@ -28327,10 +28310,10 @@ raise SystemExit(0)
                     status="completed",
                     manifest_path=str(manifest),
                     manifest_indexes=[0],
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             save_encode_job(
@@ -28347,11 +28330,11 @@ raise SystemExit(0)
                     error="worker restart",
                     terminal_reason="max_attempts_exhausted",
                     last_failure_kind="worker_restart",
-                    last_failure_at=web_app._now_iso(),
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
 
@@ -28360,7 +28343,7 @@ raise SystemExit(0)
             encode_runtime.prepare_terminal_encode_job_for_requeue(
                 connection,
                 parent_job,
-                deps=web_app._encode_queue_runtime_deps(),
+                deps=engine_runtime._encode_queue_runtime_deps(),
             )
 
             item_a_row = self._library_item_value(connection, item_a, library_items.c.status)
@@ -28407,10 +28390,10 @@ raise SystemExit(0)
                     attempt_count=0,
                     error="legacy terminal state",
                     terminal_reason="max_attempts_exhausted",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
             save_encode_job(
@@ -28426,11 +28409,11 @@ raise SystemExit(0)
                     error="worker restart",
                     terminal_reason="max_attempts_exhausted",
                     last_failure_kind="worker_restart",
-                    last_failure_at=web_app._now_iso(),
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    last_failure_at=engine_runtime._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
 
@@ -28439,7 +28422,7 @@ raise SystemExit(0)
             encode_runtime.prepare_terminal_encode_job_for_requeue(
                 connection,
                 parent_job,
-                deps=web_app._encode_queue_runtime_deps(),
+                deps=engine_runtime._encode_queue_runtime_deps(),
             )
 
             item_a_row = self._library_item_value(connection, item_a, library_items.c.status)
@@ -28491,10 +28474,10 @@ raise SystemExit(0)
                     attempt_count=0,
                     error="legacy folder terminal",
                     terminal_reason="max_attempts_exhausted",
-                    created_at=web_app._now_iso(),
-                    started_at=web_app._now_iso(),
-                    finished_at=web_app._now_iso(),
-                    updated_at=web_app._now_iso(),
+                    created_at=engine_runtime._now_iso(),
+                    started_at=engine_runtime._now_iso(),
+                    finished_at=engine_runtime._now_iso(),
+                    updated_at=engine_runtime._now_iso(),
                 ),
             )
 
@@ -28503,7 +28486,7 @@ raise SystemExit(0)
             encode_runtime.prepare_terminal_encode_job_for_requeue(
                 connection,
                 parent_job,
-                deps=web_app._encode_queue_runtime_deps(),
+                deps=engine_runtime._encode_queue_runtime_deps(),
             )
 
             item_a_row = self._library_item_value(connection, item_a, library_items.c.status)
@@ -28529,10 +28512,10 @@ raise SystemExit(0)
             assert job is not None
             save_encode_job(connection, {**job, "host": {**job["host"], "label": "M2 MBP"}})
             job = load_encode_job(connection, "orphan")
-            with patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_host_unreachable):
+            with patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_host_unreachable):
                 with self.assertRaises(encode_runtime.EncodeRetryWaitsForComputerError) as raised:
                     encode_runtime.prepare_terminal_encode_job_for_requeue(
-                        connection, job, deps=web_app._encode_queue_runtime_deps(),
+                        connection, job, deps=engine_runtime._encode_queue_runtime_deps(),
                     )
             self.assertEqual(raised.exception.status_code, 409)
             # The owner reads which computer it waits for, not the SSH client's words.
@@ -28541,7 +28524,7 @@ raise SystemExit(0)
             self.assertEqual(load_encode_job(connection, "orphan")["status"], "stopped")
             self.assertEqual(self._library_item_value(connection, item_id, library_items.c.status)["status"], "encoding")
 
-    @patch("mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds)
+    @patch("mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds)
     def test_retry_requeues_episodes_the_owner_stopped_once_their_computers_answer(self) -> None:
         computers = {
             "E05": ({"key": "mini", "host": "mini.example", "label": "Mac mini", "mode": "ssh"},
@@ -28572,7 +28555,7 @@ raise SystemExit(0)
             connection.commit()
 
             encode_runtime.prepare_terminal_encode_job_for_requeue(
-                connection, load_encode_job(connection, "season"), deps=web_app._encode_queue_runtime_deps(),
+                connection, load_encode_job(connection, "season"), deps=engine_runtime._encode_queue_runtime_deps(),
                 config=self.config,
             )
 
@@ -28629,7 +28612,7 @@ raise SystemExit(0)
                 load_calibration_state=lambda *_args, **_kwargs: calibration,
                 prepare_terminal_encode_job_for_requeue_fn=lambda connection, job: (
                     encode_runtime.prepare_terminal_encode_job_for_requeue(
-                        connection, job, deps=web_app._encode_queue_runtime_deps(), config=queue_config)),
+                        connection, job, deps=engine_runtime._encode_queue_runtime_deps(), config=queue_config)),
                 reserve_preflight=lambda *_args, **_kwargs: SimpleNamespace(allowed=True, waiting_reason=None),
             )
 
@@ -28670,11 +28653,11 @@ raise SystemExit(0)
         self.assertTrue(sleeping_partial.exists())
         with open_db(self.config.paths.db_path) as connection:
             season = encode_runtime.aggregate_encode_parent_job(
-                connection, load_encode_job(connection, waiting["parent_job_id"]), web_app._encode_queue_runtime_deps())
+                connection, load_encode_job(connection, waiting["parent_job_id"]), engine_runtime._encode_queue_runtime_deps())
         self.assertIn("M2 MBP", " ".join(group["label"] for group in season["progress"]["unfinished_breakdown"]))
 
         # Outside its work window the queue does not wake it, and the episode keeps waiting for it.
-        closed = replace(web_app._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(side_effect=computer.wake),
+        closed = replace(engine_runtime._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(side_effect=computer.wake),
                          scheduler_allows_encode_run=Mock(return_value=False), scratch_ready_hosts={})
         with patch.object(encode_runtime, "run_remote_command", new=computer.run_remote_command), \
                 open_db(self.config.paths.db_path) as connection:
@@ -28723,7 +28706,7 @@ raise SystemExit(0)
             passes[-1].append(command)
             return answers(host, command, **kwargs)
 
-        deps = replace(web_app._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(return_value=False),
+        deps = replace(engine_runtime._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(return_value=False),
                        scheduler_allows_encode_run=Mock(return_value=True), scratch_ready_hosts={})
         for busy in ([True] if first_pass_cleanup_busy else []) + [False, False]:
             passes.append([])
@@ -28755,7 +28738,7 @@ raise SystemExit(0)
         self.assertIn(refusal, part["error"])
         with open_db(self.config.paths.db_path) as connection:
             season = encode_runtime.aggregate_encode_parent_job(
-                connection, load_encode_job(connection, part["parent_job_id"]), web_app._encode_queue_runtime_deps())
+                connection, load_encode_job(connection, part["parent_job_id"]), engine_runtime._encode_queue_runtime_deps())
         self.assertEqual([group["needs_owner"] for group in season["progress"]["unfinished_breakdown"]], [True])
         # Once it asks the owner it is no longer retried: the next pass sends the computer nothing.
         self.assertTrue(passes[0])
@@ -28825,7 +28808,7 @@ raise SystemExit(0)
         self.assertTrue(all(passes))
         with open_db(self.config.paths.db_path) as connection:
             season = encode_runtime.aggregate_encode_parent_job(
-                connection, load_encode_job(connection, part["parent_job_id"]), web_app._encode_queue_runtime_deps())
+                connection, load_encode_job(connection, part["parent_job_id"]), engine_runtime._encode_queue_runtime_deps())
         # The season lists it as waiting for that computer, not as something for the owner.
         self.assertEqual([("M2 MBP" in group["label"], group["needs_owner"])
                           for group in season["progress"]["unfinished_breakdown"]], [(True, False)])
@@ -28947,7 +28930,7 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as db:
             db.execute(update(library_items).where(library_items.c.id == first).values(status="planned"))
             save_encode_job(db, {**self._existing_job(db, "stopped-0"), "status": "needs_attention", "error": "no_quality_safe_candidate"})
-            db.execute(item_events.insert().values(library_item_id=first, event_type="encoding_needs_review", created_at=web_app._now_iso(),
+            db.execute(item_events.insert().values(library_item_id=first, event_type="encoding_needs_review", created_at=engine_runtime._now_iso(),
                                                    details_json=json.dumps({"encode_job_id": "stopped-0", "encode_host_key": "old", "size_search_tools": "v1",
                                                                             "target_size_trace": {"selection_reason": "no_quality_safe_candidate"}})))
         season_retry = self._retry_stopped_season(queue_config)
@@ -28960,7 +28943,7 @@ raise SystemExit(0)
         self.assertEqual(result.get("queued_library_item_ids"), [first], result)
         with open_db(self.config.paths.db_path) as db:
             child, = list_child_encode_jobs(db, result["job"]["job_id"])
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             deps.encode_reserve_preflight = Mock(return_value=SimpleNamespace(allowed=True, measurable=True, required_by_volume={}))
             deps.host_runtime_rows = Mock(return_value=[*hosts[:2], {**hosts[2], "active_encode_count": 1, "queue_active": False}])
             self.assertIsNone(encode_runtime.load_next_runnable_encode_job(db, queue_config, deps))
@@ -28998,7 +28981,7 @@ raise SystemExit(0)
 
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(item_events.insert().values(
-                library_item_id=first, event_type="encoding_needs_review", created_at=web_app._now_iso(),
+                library_item_id=first, event_type="encoding_needs_review", created_at=engine_runtime._now_iso(),
                 details_json=json.dumps({"encode_job_id": "stopped-0", "encode_host_key": "first",
                                          "target_size_trace": {"selection_reason": "no_quality_safe_candidate",
                                                                "search_method": target_size_search.SIZE_SEARCH_METHOD_VERSION,
@@ -29151,7 +29134,7 @@ raise SystemExit(0)
                 encode_runtime, "run_remote_command", new=refuse):
             with self.assertRaises(HTTPException) as raised:
                 encode_runtime.prepare_terminal_encode_job_for_requeue(
-                    connection, load_encode_job(connection, "stopped-0"), deps=web_app._encode_queue_runtime_deps(),
+                    connection, load_encode_job(connection, "stopped-0"), deps=engine_runtime._encode_queue_runtime_deps(),
                     config=queue_config)
         # Waiting would not fix a refused login, so the owner sees the refusal itself.
         self.assertNotIsInstance(raised.exception, encode_runtime.EncodeRetryWaitsForComputerError)
@@ -29164,7 +29147,7 @@ raise SystemExit(0)
         computer = _SleepingComputer(str(sleeping_host["host"]))
         computer.awake = True
         item_ids, partials = self._stopped_season_on_two_computers(queue_config, [sleeping_host])
-        deps = replace(web_app._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(side_effect=computer.wake),
+        deps = replace(engine_runtime._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(side_effect=computer.wake),
                        scheduler_allows_encode_run=Mock(return_value=True), scratch_ready_hosts={})
         with patch.object(encode_runtime, "run_remote_command", new=computer.run_remote_command), \
                 open_db(self.config.paths.db_path) as connection:
@@ -29189,7 +29172,7 @@ raise SystemExit(0)
             with patch.object(encode_runtime, "run_remote_command", new=computer.run_remote_command):
                 with self.assertRaises(HTTPException) as raised:
                     encode_runtime.prepare_terminal_encode_job_for_requeue(
-                        connection, stopped, deps=web_app._encode_queue_runtime_deps(), config=queue_config)
+                        connection, stopped, deps=engine_runtime._encode_queue_runtime_deps(), config=queue_config)
         self.assertNotIsInstance(raised.exception, encode_runtime.EncodeRetryWaitsForComputerError)
         self.assertEqual(raised.exception.status_code, 409)
         self.assertTrue(next(iter(partials.values())).exists())
@@ -29214,7 +29197,7 @@ raise SystemExit(0)
                            attempt_count=1, host={"mode": "ssh", "host": "fixture"})
             self._insert_staged_artifact(connection, item_id, output)
             connection.execute(item_events.insert().values(
-                library_item_id=item_id, created_at=web_app._now_iso(), event_type="encoding_started",
+                library_item_id=item_id, created_at=engine_runtime._now_iso(), event_type="encoding_started",
                 details_json=json.dumps({"encode_origin": "cli", "encode_owner_pid": 12345})))
             connection.commit()
             old = load_encode_job(connection, "old-cli")
@@ -29224,10 +29207,10 @@ raise SystemExit(0)
                 if retry:
                     with self.assertRaises(HTTPException) as raised:
                         encode_runtime.prepare_terminal_encode_job_for_requeue(
-                            connection, old, deps=web_app._encode_queue_runtime_deps(), config=self.config)
+                            connection, old, deps=engine_runtime._encode_queue_runtime_deps(), config=self.config)
                     self.assertEqual(raised.exception.status_code, 409)
                 else:
-                    encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+                    encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
                 end_writers.assert_not_called()
             self.assertEqual(partial.read_text(), "new CLI frames")
             self.assertEqual(load_encode_job(connection, "old-cli")["status"], "stopped")
@@ -29240,8 +29223,8 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as connection:
             self._save_job(connection, job_id="orphan", manifest_name="orphan.json", status="stopped", attempt_count=1,
                            host={"mode": "ssh", "host": "fixture"})
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers") as end_writers:
-                encode_runtime.recover_encode_queue(connection, self.config, web_app._encode_queue_runtime_deps())
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers") as end_writers:
+                encode_runtime.recover_encode_queue(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             self.assertEqual({call.args[1] for call in end_writers.call_args_list},
                              {output, staging_runtime.partial_output_path(output)})
             job = load_encode_job(connection, "orphan")
@@ -29266,8 +29249,8 @@ raise SystemExit(0)
                        host=host or {"mode": "ssh", "host": "fixture", "label": "M1 mini", "media_access": "mounted"})
         job = load_encode_job(connection, job_id)
         assert job is not None
-        job.update({"terminal_reason": terminal_reason, "started_at": web_app._now_iso(),
-                    "finished_at": web_app._now_iso()})
+        job.update({"terminal_reason": terminal_reason, "started_at": engine_runtime._now_iso(),
+                    "finished_at": engine_runtime._now_iso()})
         save_encode_job(connection, job)
         connection.commit()
         return output, item_id
@@ -29278,7 +29261,7 @@ raise SystemExit(0)
             partial = staging_runtime.partial_output_path(output)
             partial.parent.mkdir(parents=True, exist_ok=True)
             partial.write_text("frames the old encode left")
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             with patch.object(encode_runtime, "end_remote_output_writers") as end_writers:
                 encode_runtime.recover_encode_queue(connection, self.config, deps)
             end_writers.assert_called()
@@ -29302,7 +29285,7 @@ raise SystemExit(0)
     def test_restart_stopped_episode_with_unconfirmed_cleanup_asks_once_and_waits(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
             self._save_restart_stopped_job(connection, "restart-unconfirmed")
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             with patch.object(encode_runtime, "end_remote_output_writers",
                               side_effect=RuntimeError("ssh: connect to host: Operation timed out")):
                 encode_runtime.recover_encode_queue(connection, self.config, deps)
@@ -29325,7 +29308,7 @@ raise SystemExit(0)
     def test_owner_stop_stays_stopped_after_its_cleanup_is_verified(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
             self._save_restart_stopped_job(connection, "owner-stop", terminal_reason=None)
-            deps = web_app._encode_queue_runtime_deps()
+            deps = engine_runtime._encode_queue_runtime_deps()
             with patch.object(encode_runtime, "end_remote_output_writers"):
                 encode_runtime.recover_encode_queue(connection, self.config, deps)
                 encode_runtime.reconcile_encode_jobs(connection, self.config, deps)
@@ -29339,13 +29322,13 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as connection:
             self._save_restart_stopped_job(connection, "restart-then-owner-stop")
             state = load_queue_state(connection)
-            state.update({"stop_requested": True, "is_paused": True, "updated_at": web_app._now_iso()})
+            state.update({"stop_requested": True, "is_paused": True, "updated_at": engine_runtime._now_iso()})
             save_queue_state(connection, state)
             connection.commit()
             # The owner's Stop runs the sweep after the computer is reachable again.
             with patch.object(encode_runtime, "end_remote_output_writers"):
                 encode_runtime.sweep_stopped_remote_encodes(
-                    connection, self.config, web_app._encode_queue_runtime_deps())
+                    connection, self.config, engine_runtime._encode_queue_runtime_deps())
             job = load_encode_job(connection, "restart-then-owner-stop")
         assert job is not None
         self.assertEqual(job["status"], "stopped")
@@ -29353,7 +29336,7 @@ raise SystemExit(0)
         self.assertTrue(job["progress"]["remote_cleanup_verified"])
 
     def test_restart_stop_on_its_last_attempt_is_not_queued_again(self) -> None:
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
         with open_db(self.config.paths.db_path) as connection:
             self._save_restart_stopped_job(connection, "restart-last", attempt_count=deps.encode_job_max_attempts)
             with patch.object(encode_runtime, "end_remote_output_writers"):
@@ -29368,7 +29351,7 @@ raise SystemExit(0)
             self._save_restart_stopped_job(connection, "restart-stream", host={
                 "mode": "ssh", "host": "fixture", "label": "chris-testing", "media_access": "stream"})
             with patch.object(encode_runtime, "end_remote_output_writers") as end_writers:
-                encode_runtime.recover_encode_queue(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.recover_encode_queue(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             end_writers.assert_not_called()
             job = load_encode_job(connection, "restart-stream")
         assert job is not None
@@ -29377,7 +29360,7 @@ raise SystemExit(0)
     def test_restart_stopped_local_episode_asks_instead_of_queueing_again(self) -> None:
         with open_db(self.config.paths.db_path) as connection:
             self._save_restart_stopped_job(connection, "restart-local", host={"mode": "local", "label": "Studio"})
-            encode_runtime.recover_encode_queue(connection, self.config, web_app._encode_queue_runtime_deps())
+            encode_runtime.recover_encode_queue(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             job = load_encode_job(connection, "restart-local")
         assert job is not None
         self.assertEqual(job["status"], "stopped")
@@ -29389,9 +29372,9 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as connection:
             self._save_job(connection, job_id="offline", manifest_name="offline.json", status="stopped",
                            attempt_count=1, host={"mode": "ssh", "host": "fixture"})
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers",
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers",
                        side_effect=RuntimeError("offline")) as end_writers:
-                deps = web_app._encode_queue_runtime_deps()
+                deps = engine_runtime._encode_queue_runtime_deps()
                 encode_runtime.reconcile_encode_jobs(connection, self.config, deps)
                 encode_runtime.reconcile_encode_jobs(connection, self.config, deps)
             end_writers.assert_not_called()
@@ -29411,7 +29394,7 @@ raise SystemExit(0)
                 with patch.object(encode_runtime, "host_config_for_key", return_value=current_host), patch.object(
                         encode_runtime, "run_remote_command", new=_remote_host_unreachable):
                     cleaned = encode_runtime.clear_stale_encoding_items_when_idle(
-                        connection, self.config, web_app._encode_queue_runtime_deps())
+                        connection, self.config, engine_runtime._encode_queue_runtime_deps())
                 self.assertEqual(cleaned, 0)
                 self.assertEqual(output.read_text(), "remote writer output")
                 self.assertEqual(self._library_item_value(connection, item_id, library_items.c.status)["status"], "encoding")
@@ -29433,7 +29416,7 @@ raise SystemExit(0)
             with patch.object(encode_runtime, "host_config_for_key", return_value={}), patch.object(
                     encode_runtime, "run_remote_command") as remote:
                 self.assertEqual(encode_runtime.clear_stale_encoding_items_when_idle(
-                    connection, self.config, web_app._encode_queue_runtime_deps()), 1)
+                    connection, self.config, engine_runtime._encode_queue_runtime_deps()), 1)
             remote.assert_not_called()
             self.assertFalse(output.exists())
             self.assertEqual(self._library_item_value(connection, item_id, library_items.c.status)["status"], "planned")
@@ -29446,7 +29429,7 @@ raise SystemExit(0)
             self._save_job(connection, job_id="host-root", manifest_name="host-root.json", status="stopped",
                            attempt_count=1, host={"mode": "ssh", "host": "fixture", "staging_root": str(host_output.parent)})
             with patch.object(encode_runtime, "end_remote_output_writers") as end_writers:
-                encode_runtime.recover_encode_queue(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.recover_encode_queue(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             self.assertEqual({call.args[1] for call in end_writers.call_args_list},
                              {host_output, staging_runtime.partial_output_path(host_output)})
 
@@ -29461,7 +29444,7 @@ raise SystemExit(0)
                 self._save_job(connection, job_id=name, manifest_name=f"{name}.json", status=status,
                                attempt_count=1, host=host)
             with patch.object(encode_runtime, "end_remote_output_writers") as end_writers:
-                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             end_writers.assert_not_called()
             job = load_encode_job(connection, "retained-root")
             self.assertNotIn("remote_cleanup_verified", object_dict(job["progress"]))
@@ -29487,7 +29470,7 @@ raise SystemExit(0)
                     encode_runtime, "run_remote_command", new=_remote_cleanup_succeeds):
                 with self.assertRaises(HTTPException) as raised:
                     encode_runtime.prepare_terminal_encode_job_for_requeue(
-                        connection, old, deps=web_app._encode_queue_runtime_deps(), config=self.config)
+                        connection, old, deps=engine_runtime._encode_queue_runtime_deps(), config=self.config)
             self.assertEqual(raised.exception.status_code, 409)
             end_writers.assert_not_called()
             self.assertEqual(partial.read_text(), "replacement frames")
@@ -29508,7 +29491,7 @@ raise SystemExit(0)
             with patch.object(encode_runtime, "_remove_stale_staging_path", return_value=
                               encode_runtime._StagingPathCleanupResult(encode_runtime._StagingPathCleanupOutcome.CLEANED)) as remove:
                 encode_runtime.prepare_terminal_encode_job_for_requeue(
-                    connection, job, deps=web_app._encode_queue_runtime_deps(), config=self.config)
+                    connection, job, deps=engine_runtime._encode_queue_runtime_deps(), config=self.config)
             output = host_root / "tv/show/host-retry.mkv"
             self.assertEqual({call.args[0] for call in remove.call_args_list},
                              {output, staging_runtime.partial_output_path(output)})
@@ -29529,16 +29512,16 @@ raise SystemExit(0)
                     replacement = load_encode_job(other, "replacement")
                     with patch.object(encode_runtime, "load_next_runnable_encode_job", return_value=replacement):
                         attempts.append(encode_runtime.claim_next_runnable_encode_job(
-                            other, self.config, web_app._encode_queue_runtime_deps()))
+                            other, self.config, engine_runtime._encode_queue_runtime_deps()))
             with patch.object(encode_runtime, "end_remote_output_writers", side_effect=try_dispatch):
-                encode_runtime.recover_encode_queue(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.recover_encode_queue(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             self.assertTrue(attempts)
             self.assertTrue(all(job is None for job in attempts))
             replacement = load_encode_job(connection, "replacement")
             self.assertEqual(replacement["status"], "queued")
             with patch.object(encode_runtime, "load_next_runnable_encode_job", return_value=replacement):
                 self.assertIsNotNone(encode_runtime.claim_next_runnable_encode_job(
-                    connection, self.config, web_app._encode_queue_runtime_deps()))
+                    connection, self.config, engine_runtime._encode_queue_runtime_deps()))
 
     def test_stop_sweep_attempts_an_offline_host_once_per_pass(self) -> None:
         self._write_manifest("offline.json", [{"staging_path": str(self._staging_path("offline.mkv"))}])
@@ -29546,9 +29529,9 @@ raise SystemExit(0)
             for index in range(3):
                 self._save_job(connection, job_id=f"offline-{index}", manifest_name="offline.json", status="stopped",
                                attempt_count=1, host={"mode": "ssh", "host": "fixture"})
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers",
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers",
                        side_effect=RuntimeError("offline")) as end_writers:
-                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             self.assertEqual(end_writers.call_count, 1)
 
     def test_stop_sweep_keeps_concurrent_requeue(self) -> None:
@@ -29564,9 +29547,9 @@ raise SystemExit(0)
                     assert job is not None
                     job.update({"status": "queued", "attempt_count": 2})
                     save_encode_job(other, job)
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers",
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers",
                        side_effect=concurrent_requeue):
-                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             job = load_encode_job(connection, "raced")
             assert job is not None
             self.assertEqual(job["status"], "queued")
@@ -29578,8 +29561,8 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as connection:
             self._save_job(connection, job_id="stream", manifest_name="stream.json", status="stopped",
                            attempt_count=1, host={"mode": "ssh", "host": "fixture", "media_access": "stream"})
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers") as end_writers:
-                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers") as end_writers:
+                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             end_writers.assert_not_called()
             job = load_encode_job(connection, "stream")
             assert job is not None
@@ -29604,23 +29587,23 @@ raise SystemExit(0)
                     stopped["status"] = "stopped"
                     save_encode_job(other, stopped)
                     other.commit()
-                    with patch("mediaforce.web.runtime.encode_runtime._remove_stale_staging_path", return_value=
+                    with patch("mediaforce.encoding.encode_runtime._remove_stale_staging_path", return_value=
                                encode_runtime._StagingPathCleanupResult(encode_runtime._StagingPathCleanupOutcome.CLEANED)):
                         try:
                             encode_runtime.prepare_terminal_encode_job_for_requeue(
-                                other, stopped, deps=web_app._encode_queue_runtime_deps())
+                                other, stopped, deps=engine_runtime._encode_queue_runtime_deps())
                         except HTTPException as exc:
                             blocked = exc.status_code == 409
             job = load_encode_job(connection, "schedule-race")
             assert job is not None
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers", side_effect=try_requeue), patch(
-                    "mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds):
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers", side_effect=try_requeue), patch(
+                    "mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds):
                 self.assertFalse(encode_runtime.transition_encode_job_schedule_close(
-                    connection, self.config, job, web_app._encode_queue_runtime_deps()))
+                    connection, self.config, job, engine_runtime._encode_queue_runtime_deps()))
                 stopped = load_encode_job(connection, "schedule-race")
                 assert stopped is not None
                 encode_runtime.prepare_terminal_encode_job_for_requeue(
-                    connection, stopped, deps=web_app._encode_queue_runtime_deps())
+                    connection, stopped, deps=engine_runtime._encode_queue_runtime_deps())
             self.assertTrue(attempted)
             self.assertTrue(blocked)
 
@@ -29638,11 +29621,11 @@ raise SystemExit(0)
             current = {**old, "status": "running", "attempt_count": 2, "worker_id": "new-worker"}
             save_encode_job(connection, current)
             connection.commit()
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers") as end_writers, patch(
-                    "mediaforce.web.runtime.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds):
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers") as end_writers, patch(
+                    "mediaforce.encoding.encode_runtime.run_remote_command", new=_remote_cleanup_succeeds):
                 with self.assertRaises(HTTPException) as caught:
                     encode_runtime.prepare_terminal_encode_job_for_requeue(
-                        connection, old, deps=web_app._encode_queue_runtime_deps())
+                        connection, old, deps=engine_runtime._encode_queue_runtime_deps())
             self.assertEqual(caught.exception.status_code, 409)
             end_writers.assert_not_called()
             self.assertEqual(partial.read_text(), "new attempt")
@@ -29655,9 +29638,9 @@ raise SystemExit(0)
             job = load_encode_job(connection, "claim-cleanup")
             assert job is not None
             with encode_runtime._locked_manifest_cleanup(manifest), patch(
-                    "mediaforce.web.runtime.encode_runtime.load_next_runnable_encode_job", return_value=job):
+                    "mediaforce.encoding.encode_runtime.load_next_runnable_encode_job", return_value=job):
                 self.assertIsNone(encode_runtime.claim_next_runnable_encode_job(
-                    connection, self.config, web_app._encode_queue_runtime_deps()))
+                    connection, self.config, engine_runtime._encode_queue_runtime_deps()))
             queued = load_encode_job(connection, "claim-cleanup")
             assert queued is not None
             self.assertEqual(queued["status"], "queued")
@@ -29677,7 +29660,7 @@ raise SystemExit(0)
             with encode_runtime._locked_encode_dispatch(connection), patch.object(
                     encode_runtime, "end_remote_output_writers") as end_writers:
                 self.assertTrue(encode_runtime.transition_encode_job_schedule_close(
-                    connection, self.config, job, web_app._encode_queue_runtime_deps()))
+                    connection, self.config, job, engine_runtime._encode_queue_runtime_deps()))
                 end_writers.assert_not_called()
             saved = load_encode_job(connection, "schedule-busy")
             self.assertEqual(saved["status"], "retry_backoff")
@@ -29699,7 +29682,7 @@ raise SystemExit(0)
                 if host["host"] == "offline":
                     raise RuntimeError("computer is unavailable")
                 return False
-            deps = replace(web_app._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(side_effect=wake),
+            deps = replace(engine_runtime._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(side_effect=wake),
                            scheduler_allows_encode_run=Mock(return_value=True), scratch_ready_hosts={})
             with patch.object(encode_runtime, "end_remote_output_writers"), patch.object(
                     encode_runtime, "run_remote_command", new=_remote_cleanup_succeeds):
@@ -29721,13 +29704,13 @@ raise SystemExit(0)
         details = manifest_runtime._encode_event_details(manifest_path=Path("local.json"), index=0,
             item={"source_size_bytes": 1}, source_path=source, host=None,
             encode_context={"origin": "cli-production"})
-        details.update(encode_owner_pid=12345, encode_started_at=web_app._now_iso())
+        details.update(encode_owner_pid=12345, encode_started_at=engine_runtime._now_iso())
         with open_db(self.config.paths.db_path) as connection:
             item_id = self._insert_library_item(connection, source, status="encoding")
-            connection.execute(item_events.insert().values(library_item_id=item_id, created_at=web_app._now_iso(),
+            connection.execute(item_events.insert().values(library_item_id=item_id, created_at=engine_runtime._now_iso(),
                 event_type="encoding_started", details_json=json.dumps(details)))
         prepared = {"mode": "ssh", "host": "fixture", "scratch_admission_started": True}
-        deps = replace(web_app._encode_queue_runtime_deps(), scratch_ready_hosts={"prepared": prepared})
+        deps = replace(engine_runtime._encode_queue_runtime_deps(), scratch_ready_hosts={"prepared": prepared})
         with patch.object(encode_runtime, "_process_is_running", return_value=True), patch.object(
                 encode_runtime, "_launch_scratch_admission_task") as lifecycle:
             encode_runtime._stop_unused_scratch_preparations(self.config, deps)
@@ -29742,7 +29725,7 @@ raise SystemExit(0)
                                attempt_count=0, retry_not_before="2000-01-01T00:00:00+00:00",
                                host={"mode": "ssh", "host": "fixture", "start_command": command})
             connection.commit()
-            deps = replace(web_app._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(return_value=True),
+            deps = replace(engine_runtime._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(return_value=True),
                            scheduler_allows_encode_run=Mock(return_value=True), scratch_ready_hosts={})
             with patch.object(encode_runtime, "end_remote_output_writers"), patch.object(
                     encode_runtime, "run_remote_command", new=_remote_cleanup_succeeds):
@@ -29771,7 +29754,7 @@ raise SystemExit(0)
             job["progress"] = {"progress_state": "schedule_waiting"}
             save_encode_job(connection, job)
             connection.commit()
-            deps = replace(web_app._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(side_effect=wake),
+            deps = replace(engine_runtime._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(side_effect=wake),
                            scheduler_allows_encode_run=Mock(return_value=True), scratch_ready_hosts={})
             with patch.object(encode_runtime, "end_remote_output_writers", side_effect=end), patch.object(
                     encode_runtime, "run_remote_command", new=_remote_cleanup_succeeds):
@@ -29796,10 +29779,10 @@ raise SystemExit(0)
                                host={"mode": "ssh", "host": "fixture", "start_command": "fixture-start",
                                      "wake_mac": "aa:bb:cc:dd:ee:ff"})
                 state = load_queue_state(connection)
-                state.update({"is_paused": reason == "paused", "stop_requested": reason == "stopping", "updated_at": web_app._now_iso()})
+                state.update({"is_paused": reason == "paused", "stop_requested": reason == "stopping", "updated_at": engine_runtime._now_iso()})
                 save_queue_state(connection, state)
                 connection.commit()
-                deps = replace(web_app._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(),
+                deps = replace(engine_runtime._encode_queue_runtime_deps(), ensure_encode_host_ready=Mock(),
                                scheduler_allows_encode_run=Mock(return_value=reason != "closed"))
                 with patch.object(encode_runtime, "end_remote_output_writers", side_effect=RuntimeError("offline")), patch.object(
                         encode_runtime, "run_remote_command") as remote:
@@ -29818,14 +29801,14 @@ raise SystemExit(0)
                            "encode_started_at": "2000-01-01T00:00:00+00:00"}
                 for kind in ("encoding_started", event_type):
                     connection.execute(item_events.insert().values(library_item_id=item_id,
-                        created_at=web_app._now_iso(), event_type=kind, details_json=json.dumps(details)))
+                        created_at=engine_runtime._now_iso(), event_type=kind, details_json=json.dumps(details)))
                 self._write_manifest(f"{event_type}.json", [{"library_item_id": item_id, "staging_path": str(output)}])
                 self._save_job(connection, job_id=event_type, manifest_name=f"{event_type}.json", status="stopped",
                                attempt_count=1, host={"mode": "ssh", "host": "fixture"})
                 connection.commit()
                 with patch.object(encode_runtime, "_process_is_running", return_value=True), patch.object(
                         encode_runtime, "end_remote_output_writers") as end_writers:
-                    encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+                    encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
                 self.assertTrue(end_writers.called)
                 self.assertIn("remote_cleanup_verified", load_encode_job(connection, event_type)["progress"])
 
@@ -29844,7 +29827,7 @@ raise SystemExit(0)
             with patch.object(encode_runtime.os, "kill"), patch.object(encode_runtime.subprocess, "run",
                     return_value=subprocess.CompletedProcess([], 0, "Fri Oct 9 14:00:00 2026\n", "")), patch.object(
                     encode_runtime, "end_remote_output_writers") as end_writers:
-                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             self.assertTrue(end_writers.called)
             self.assertIn("remote_cleanup_verified", load_encode_job(connection, "recycled-cli")["progress"])
 
@@ -29861,7 +29844,7 @@ raise SystemExit(0)
             producer = remote_cleanup._RemoteProcess(100, 1, "Fri Oct 9 14:00:00 2026 ffmpeg", f"ffmpeg {output}", "S")
             def writers(*_args: Any) -> set[int]:
                 connection.execute(item_events.insert().values(library_item_id=item_id,
-                    created_at=web_app._now_iso(), event_type="encoding_started",
+                    created_at=engine_runtime._now_iso(), event_type="encoding_started",
                     details_json=json.dumps({"encode_origin": "cli", "encode_owner_pid": 12345})))
                 connection.commit()
                 return {100}
@@ -29872,7 +29855,7 @@ raise SystemExit(0)
                     remote_cleanup, "_inventory", return_value={100: producer}), patch.object(
                     remote_cleanup, "_output_writers", side_effect=writers), patch.object(
                     remote_cleanup, "_signal") as signals, patch.object(remote_cleanup.time, "sleep"):
-                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             signals.assert_not_called()
             self.assertNotIn("remote_cleanup_verified", object_dict(load_encode_job(connection, "late-cli")["progress"]))
 
@@ -29902,8 +29885,8 @@ raise SystemExit(0)
                 with open_db(self.config.paths.db_path) as producer:
                     producer.execute(update(library_items).where(library_items.c.id == item_id).values(status="encoded"))
                     producer.execute(update(staged_artifacts).where(staged_artifacts.c.library_item_id == item_id).values(
-                        encode_completed_at=web_app._now_iso(), staging_fingerprint="completed-output"))
-                    started = web_app._now_iso()
+                        encode_completed_at=engine_runtime._now_iso(), staging_fingerprint="completed-output"))
+                    started = engine_runtime._now_iso()
                     for kind in ("encoding_started", "encoding_completed"):
                         producer.execute(item_events.insert().values(library_item_id=item_id, created_at=started,
                             event_type=kind, details_json=json.dumps({"encode_origin": "cli", "encode_owner_pid": 12345,
@@ -29912,11 +29895,11 @@ raise SystemExit(0)
                     encode_runtime, "end_remote_output_writers", side_effect=complete), patch.object(
                     encode_runtime, "run_remote_command", new=_remote_cleanup_succeeds):
                 if idle:
-                    encode_runtime.clear_stale_encoding_items_when_idle(connection, self.config, web_app._encode_queue_runtime_deps())
+                    encode_runtime.clear_stale_encoding_items_when_idle(connection, self.config, engine_runtime._encode_queue_runtime_deps())
                 else:
                     encode_runtime._cleanup_encode_retry_artifacts(connection, manifest_path=manifest,
                         host={"mode": "ssh", "host": "fixture"}, expected_job=load_encode_job(connection, "completed-handover"),
-                        deps=web_app._encode_queue_runtime_deps(), config=self.config)
+                        deps=engine_runtime._encode_queue_runtime_deps(), config=self.config)
             self.assertTrue(output.exists())
             self.assertEqual(output.read_text(), "completed CLI output")
             self.assertIsNotNone(self._staged_artifact_value(connection, item_id, staged_artifacts.c.staging_path))
@@ -29934,9 +29917,9 @@ raise SystemExit(0)
                 return encode_runtime._EncodeRetryArtifactCleanupResult(encode_runtime._EncodeRetryArtifactCleanupOutcome.CLEANED)
             job = load_encode_job(connection, "schedule-lock")
             assert job is not None
-            with patch("mediaforce.web.runtime.encode_runtime._cleanup_encode_retry_artifacts", side_effect=cleanup):
+            with patch("mediaforce.encoding.encode_runtime._cleanup_encode_retry_artifacts", side_effect=cleanup):
                 self.assertTrue(encode_runtime.transition_encode_job_schedule_close(
-                    connection, self.config, job, web_app._encode_queue_runtime_deps()))
+                    connection, self.config, job, engine_runtime._encode_queue_runtime_deps()))
 
     def test_schedule_cleanup_precedes_host_shutdown(self) -> None:
         self._write_manifest("schedule.json", [{"staging_path": str(self._staging_path("schedule.mkv"))}])
@@ -29949,11 +29932,11 @@ raise SystemExit(0)
         def cleanup(*_args: Any, **_kwargs: Any) -> encode_runtime._EncodeRetryArtifactCleanupResult:
             events.append("cleanup")
             return encode_runtime._EncodeRetryArtifactCleanupResult(encode_runtime._EncodeRetryArtifactCleanupOutcome.CLEANED)
-        deps = replace(web_app._encode_queue_runtime_deps(), load_config=lambda _path: self.config,
+        deps = replace(engine_runtime._encode_queue_runtime_deps(), load_config=lambda _path: self.config,
                        ensure_encode_host_ready=lambda *_args: True, encode_manifest_items=interrupted,
                        stop_encode_host_if_configured=lambda *_args: events.append("stop"))
-        with patch("mediaforce.web.runtime.encode_runtime.encode_job_heartbeat_loop"), patch(
-                "mediaforce.web.runtime.encode_runtime._cleanup_encode_retry_artifacts", side_effect=cleanup):
+        with patch("mediaforce.encoding.encode_runtime.encode_job_heartbeat_loop"), patch(
+                "mediaforce.encoding.encode_runtime._cleanup_encode_retry_artifacts", side_effect=cleanup):
             encode_runtime.run_encode_job(config_path=self.config.paths.config_path, job_id="schedule",
                                          process_controller=ManagedProcessController(), deps=deps)
         self.assertEqual(events, ["cleanup", "stop"])
@@ -29964,8 +29947,8 @@ raise SystemExit(0)
         with open_db(self.config.paths.db_path) as connection:
             self._save_job(connection, job_id="repeat", manifest_name="repeat.json", status="stopped",
                            attempt_count=1, host={"mode": "ssh", "host": "fixture"})
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers") as end_writers:
-                deps = web_app._encode_queue_runtime_deps()
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers") as end_writers:
+                deps = engine_runtime._encode_queue_runtime_deps()
                 encode_runtime.sweep_stopped_remote_encodes(connection, self.config, deps)
                 encode_runtime.sweep_stopped_remote_encodes(connection, self.config, deps)
                 self.assertEqual(end_writers.call_count, 2)
@@ -29981,10 +29964,10 @@ raise SystemExit(0)
         self._write_manifest("exhausted.json", [{"staging_path": str(output)}])
         with open_db(self.config.paths.db_path) as connection:
             self._save_job(connection, job_id="exhausted", manifest_name="exhausted.json", status="running",
-                           attempt_count=web_app.ENCODE_JOB_MAX_ATTEMPTS,
+                           attempt_count=engine_runtime.ENCODE_JOB_MAX_ATTEMPTS,
                            host={"mode": "ssh", "host": "fixture"})
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers") as end_writers:
-                encode_runtime.recover_encode_queue(connection, self.config, web_app._encode_queue_runtime_deps())
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers") as end_writers:
+                encode_runtime.recover_encode_queue(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             self.assertEqual({call.args[1] for call in end_writers.call_args_list},
                              {output, staging_runtime.partial_output_path(output)})
             job = load_encode_job(connection, "exhausted")
@@ -29999,8 +29982,8 @@ raise SystemExit(0)
             for job_id, status in (("old", "stopped"), ("current", "running")):
                 self._save_job(connection, job_id=job_id, manifest_name="shared.json", status=status, attempt_count=1,
                                host={"mode": "ssh", "host": "fixture"})
-            with patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers") as end_writers:
-                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, web_app._encode_queue_runtime_deps())
+            with patch("mediaforce.encoding.encode_runtime.end_remote_output_writers") as end_writers:
+                encode_runtime.sweep_stopped_remote_encodes(connection, self.config, engine_runtime._encode_queue_runtime_deps())
             end_writers.assert_not_called()
             job = load_encode_job(connection, "old")
             assert job is not None
@@ -30025,7 +30008,7 @@ raise SystemExit(0)
                 {"library_item_id": 2, "staging_path": str(staging_b)},
             ],
         )
-        deps = web_app._encode_queue_runtime_deps()
+        deps = engine_runtime._encode_queue_runtime_deps()
 
         with open_db(self.config.paths.db_path) as connection:
             item_a = self._insert_library_item(connection, source_a, status="encoding")
@@ -30076,14 +30059,14 @@ raise SystemExit(0)
 
         manifest_path.write_text(json.dumps({"items": [{"library_item_id": item_id}]}))
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.runtime.encode_runtime.run_remote_command",
+                "mediaforce.encoding.encode_runtime.run_remote_command",
                 side_effect=OSError("remote unavailable"),
         ):
             encode_runtime._cleanup_encode_retry_artifacts(
                 connection,
                 manifest_path=manifest_path,
                 host={"key": "remote", "mode": "ssh", "media_access": "mounted"},
-                deps=web_app._encode_queue_runtime_deps(),
+                deps=engine_runtime._encode_queue_runtime_deps(),
             )
             item_row = self._library_item_value(connection, item_id, library_items.c.status)
             staged_row = self._staged_artifact_value(connection, item_id, staged_artifacts.c.staging_path)
@@ -30127,7 +30110,7 @@ raise SystemExit(0)
                     writer.execute(
                         item_events.insert().values(
                             library_item_id=item_b,
-                            created_at=web_app._now_iso(),
+                            created_at=engine_runtime._now_iso(),
                             event_type="cleanup_concurrent_writer",
                             details_json="{}",
                         )
@@ -30135,14 +30118,14 @@ raise SystemExit(0)
             return remove_path(path)
 
         with open_db(self.config.paths.db_path) as connection, patch(
-            "mediaforce.web.runtime.encode_runtime._remove_path",
+            "mediaforce.encoding.encode_runtime._remove_path",
             side_effect=remove_with_concurrent_writer,
         ):
             encode_runtime._cleanup_encode_retry_artifacts(
                 connection,
                 manifest_path=cleanup_manifest,
                 indexes=[0, 1],
-                deps=web_app._encode_queue_runtime_deps(),
+                deps=engine_runtime._encode_queue_runtime_deps(),
             )
 
         with open_db(self.config.paths.db_path) as connection:
@@ -30156,14 +30139,14 @@ raise SystemExit(0)
         self.assertEqual(event_type, "cleanup_concurrent_writer")
 
     def test_calibration_queue_summary_surfaces_recent_failed_jobs(self) -> None:
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         with open_db(self.config.paths.db_path) as connection:
             for job_id, prefix, lane, status in (
                     ("sample-failed", "tv/sample-failed", "sample", "failed"),
                     ("proof-stopped", "tv/proof-stopped", "full", "stopped"),
                     ("sample-running", "tv/sample-running", "sample", "running"),
             ):
-                web_app._save_job_state(
+                engine_runtime._save_job_state(
                     connection,
                     self.config,
                     prefix,
@@ -30196,11 +30179,11 @@ raise SystemExit(0)
         self.assertEqual(summary["full"]["recent_failed"][0]["prefix"], "tv/proof-stopped")
 
     def test_calibration_queue_summary_limits_recent_failed_jobs_per_lane(self) -> None:
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         with open_db(self.config.paths.db_path) as connection:
             for index in range(4):
                 prefix = f"tv/sample-failed-{index}"
-                web_app._save_job_state(
+                engine_runtime._save_job_state(
                     connection,
                     self.config,
                     prefix,
@@ -30221,7 +30204,7 @@ raise SystemExit(0)
                         "error": "sample failed detail",
                     },
                 )
-            web_app._save_job_state(
+            engine_runtime._save_job_state(
                 connection,
                 self.config,
                 "tv/proof-failed",
@@ -30258,7 +30241,7 @@ raise SystemExit(0)
                     ("sample-duplicate-older", "tv/duplicate", "2026-05-05T12:02:00+00:00"),
                     ("sample-distinct", "tv/distinct", "2026-05-05T12:01:00+00:00"),
             ):
-                web_app._save_job_state(
+                engine_runtime._save_job_state(
                     connection,
                     self.config,
                     prefix,
@@ -30299,7 +30282,7 @@ raise SystemExit(0)
             for index in range(13):
                 updated_at = f"2026-05-05T12:{index:02d}:00+00:00"
                 prefix = f"tv/count-failed-{index}"
-                web_app._save_job_state(
+                engine_runtime._save_job_state(
                     connection,
                     self.config,
                     prefix,
@@ -30386,8 +30369,8 @@ raise SystemExit(0)
             }
         ]
         with open_db(self.config.paths.db_path) as connection:
-            with patch("mediaforce.web.app._host_runtime_rows", return_value=statuses):
-                host_payload, waiting_reason = web_app._select_encode_host(connection, self.config,
+            with patch("mediaforce.ops.engine_runtime._host_runtime_rows", return_value=statuses):
+                host_payload, waiting_reason = engine_runtime._select_encode_host(connection, self.config,
                                                                            {"bypass_schedule": False})
         self.assertIsNone(host_payload)
         self.assertEqual(waiting_reason, "waiting for a computer to finish its current work")
@@ -30395,7 +30378,7 @@ raise SystemExit(0)
     def test_load_job_state_preserves_old_stopped_sample_for_retry(self) -> None:
         prefix = "tv/show/season-1"
         stale_finished_at = (
-                    datetime.now(tz=UTC) - web_app.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
+                    datetime.now(tz=UTC) - engine_runtime.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
                 calibration_jobs.insert().values(
@@ -30416,7 +30399,7 @@ raise SystemExit(0)
                 )
             )
 
-            payload = web_app._load_job_state(connection, self.config, prefix)
+            payload = engine_runtime._load_job_state(connection, self.config, prefix)
 
         assert payload is not None
         self.assertEqual(payload["status"], "stopped")
@@ -30425,7 +30408,7 @@ raise SystemExit(0)
     def test_load_retryable_sample_job_state_ignores_newer_full_job(self) -> None:
         prefix = "tv/show/season-1-retry"
         stale_finished_at = (
-                    datetime.now(tz=UTC) - web_app.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
+                    datetime.now(tz=UTC) - engine_runtime.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
         newer_finished_at = (datetime.now(tz=UTC) - timedelta(minutes=1)).isoformat()
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
@@ -30465,8 +30448,8 @@ raise SystemExit(0)
                 )
             )
 
-            latest_payload = web_app._load_job_state(connection, self.config, prefix)
-            retryable_payload = web_app._load_retryable_sample_job_state(connection, self.config, prefix)
+            latest_payload = engine_runtime._load_job_state(connection, self.config, prefix)
+            retryable_payload = engine_runtime._load_retryable_sample_job_state(connection, self.config, prefix)
 
         assert latest_payload is not None
         self.assertEqual(latest_payload["job_id"], "stopped-full-job")
@@ -30477,7 +30460,7 @@ raise SystemExit(0)
     def test_load_retryable_sample_job_state_hides_stopped_sample_after_newer_sample_run(self) -> None:
         prefix = "tv/show/season-1-retry-newer-sample"
         stale_finished_at = (
-                    datetime.now(tz=UTC) - web_app.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
+                    datetime.now(tz=UTC) - engine_runtime.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
         newer_finished_at = (datetime.now(tz=UTC) - timedelta(minutes=1)).isoformat()
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
@@ -30517,8 +30500,8 @@ raise SystemExit(0)
                 )
             )
 
-            latest_payload = web_app._load_job_state(connection, self.config, prefix)
-            retryable_payload = web_app._load_retryable_sample_job_state(connection, self.config, prefix)
+            latest_payload = engine_runtime._load_job_state(connection, self.config, prefix)
+            retryable_payload = engine_runtime._load_retryable_sample_job_state(connection, self.config, prefix)
 
         assert latest_payload is not None
         self.assertEqual(latest_payload["job_id"], "completed-sample-job")
@@ -30557,9 +30540,9 @@ raise SystemExit(0)
                 )
             )
 
-            latest_payload = web_app._load_job_state(connection, self.config, prefix)
-            retryable_payload = web_app._load_retryable_sample_job_state(connection, self.config, prefix)
-            failed_target_payload = web_app._load_latest_failed_target_size_job_state(
+            latest_payload = engine_runtime._load_job_state(connection, self.config, prefix)
+            retryable_payload = engine_runtime._load_retryable_sample_job_state(connection, self.config, prefix)
+            failed_target_payload = engine_runtime._load_latest_failed_target_size_job_state(
                 connection,
                 self.config,
                 prefix,
@@ -30574,7 +30557,7 @@ raise SystemExit(0)
     def test_load_latest_failed_sample_job_state_keeps_context_after_newer_sample_run(self) -> None:
         prefix = "tv/show/season-1-bench-failure-context"
         older_finished_at = (
-                    datetime.now(tz=UTC) - web_app.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
+                    datetime.now(tz=UTC) - engine_runtime.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
         newer_finished_at = (datetime.now(tz=UTC) - timedelta(minutes=1)).isoformat()
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
@@ -30624,9 +30607,9 @@ raise SystemExit(0)
                 )
             )
 
-            retryable_payload = web_app._load_retryable_sample_job_state(connection, self.config, prefix)
-            failed_payload = web_app._load_latest_failed_sample_job_state(connection, self.config, prefix)
-            failed_target_payload = web_app._load_latest_failed_target_size_job_state(
+            retryable_payload = engine_runtime._load_retryable_sample_job_state(connection, self.config, prefix)
+            failed_payload = engine_runtime._load_latest_failed_sample_job_state(connection, self.config, prefix)
+            failed_target_payload = engine_runtime._load_latest_failed_target_size_job_state(
                 connection,
                 self.config,
                 prefix,
@@ -30641,7 +30624,7 @@ raise SystemExit(0)
     def test_load_job_state_still_hides_old_stopped_full_job_notice(self) -> None:
         prefix = "tv/show/season-2"
         stale_finished_at = (
-                    datetime.now(tz=UTC) - web_app.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
+                    datetime.now(tz=UTC) - engine_runtime.CALIBRATION_JOB_NOTICE_AFTER - timedelta(minutes=5)).isoformat()
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(
                 calibration_jobs.insert().values(
@@ -30662,7 +30645,7 @@ raise SystemExit(0)
                 )
             )
 
-            payload = web_app._load_job_state(connection, self.config, prefix)
+            payload = engine_runtime._load_job_state(connection, self.config, prefix)
 
         self.assertIsNone(payload)
 
@@ -30806,7 +30789,7 @@ raise SystemExit(0)
             missing: bool = False,
             size_bytes: int = 1024,
     ) -> int:
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         normalized_rel_path = rel_path or f"tv/show/{source_path.name}"
         path = Path(normalized_rel_path)
         result = connection.execute(
@@ -30855,7 +30838,7 @@ raise SystemExit(0)
             staged_artifacts.insert().values(
                 library_item_id=library_item_id,
                 staging_path=str(staging_path),
-                updated_at=web_app._now_iso(),
+                updated_at=engine_runtime._now_iso(),
             )
         )
 
@@ -30979,7 +30962,7 @@ raise SystemExit(0)
             host_cooldown_until: str | None = None,
     ) -> None:
         manifest_path = self.root / "runs" / manifest_name
-        now = web_app._now_iso()
+        now = engine_runtime._now_iso()
         save_encode_job(
             connection,
             self._job_row(

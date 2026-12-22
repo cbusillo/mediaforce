@@ -15,7 +15,7 @@ from mediaforce.core.type_defs import mapping_dict, object_dict
 from mediaforce.library.candidate_selection import NO_MOTION_HOLDS, CandidateDecision, MotionHolds, project_candidates, workflow_eligibility
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import MediaScope, resolve_media_scope, resolve_media_scopes, scope_rel_path_filter
-from mediaforce.library.motion_holds import queue_motion_holds
+from mediaforce.library.motion_holds import read_motion_holds
 from mediaforce.library.other_profiles import (
     OTHER_FOLDER_SCOPE_MAX_ITEMS,
     OTHER_LIBRARY_CATALOG_MAX_ITEMS,
@@ -102,7 +102,7 @@ def load_other_library_payload(
     )
     decisions_by_item = {decision.item_id: decision for decision in decisions}
     if motion_holds is None:
-        motion_holds = queue_motion_holds(connection, decisions) if decisions else NO_MOTION_HOLDS
+        motion_holds = read_motion_holds(connection, decisions) if decisions else NO_MOTION_HOLDS
     workflows = (
         build_folder_workflow_states_for_scopes(
             connection,

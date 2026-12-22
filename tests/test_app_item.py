@@ -15,9 +15,9 @@ from mediaforce.encoding.encode_queue import load_encode_job
 from mediaforce.library.source_intake import queue_original_intake
 from mediaforce.library.representatives import load_representative_candidate_rows
 from mediaforce.tuning.calibration_jobs import sample_failures_in_a_row
-from mediaforce.web.runtime.title_choice import set_title_choice
+from mediaforce.library.title_choice import set_title_choice
 from mediaforce.encoding.staging import FAR_BELOW_PREDICTION_CHECK
-from mediaforce.web.runtime.app_item import item_payload, player_source
+from mediaforce.library.item_facts import item_payload, player_source
 
 SEASON = "tv/Show/Season 1"
 NOW = "2026-10-25T12:00:00+00:00"

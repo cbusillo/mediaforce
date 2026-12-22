@@ -43,14 +43,14 @@ from mediaforce.tuning.content_intent_observations import (
 )
 from mediaforce.tuning.size_goals import SizeGoalIntent
 from mediaforce.tuning.stream_budget import resolve_stream_budget_ledger
-from mediaforce.web.runtime.calibration_runtime import (
+from mediaforce.tuning.calibration_runtime import (
     _content_intent_compatibility_payload,
     _review_artifact_fingerprint,
     _stable_quality_toolchain_identity,
 )
-from mediaforce.web.runtime.folder_ai_tuning import _persist_quality_risk_feedback
-from mediaforce.web.runtime.folder_state import FolderStateDeps, load_calibration_state
-from mediaforce.web.runtime.folder_tuning_advice import calibration_draft_hash
+from mediaforce.advising.folder_ai_tuning import _persist_quality_risk_feedback
+from mediaforce.tuning.folder_state import FolderStateDeps, load_calibration_state
+from mediaforce.tuning.folder_tuning_advice import calibration_draft_hash
 
 
 class ContentIntentObservationTests(unittest.TestCase):

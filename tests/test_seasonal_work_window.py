@@ -5,11 +5,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from mediaforce.web.runtime.app_computers import open_windows
-from mediaforce.web.runtime.encode_scheduler import (
+from mediaforce.encoding.encode_scheduler import (
     EncodeScheduleTransition, evaluate_encode_schedule_transition, max_encode_schedule_window_seconds,
     schedule_policy_deps,
 )
-from mediaforce.web.settings_runtime import normalize_encode_queue_scheduler
+from mediaforce.ops.settings_runtime import normalize_encode_queue_scheduler
 
 EASTERN = ZoneInfo("America/New_York")
 HOST = {"key": "mini", "timezone": "America/New_York"}

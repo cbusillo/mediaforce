@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from mediaforce.core.evidence import stable_json_hash
-from mediaforce.web.runtime import folder_actions
+from mediaforce.encoding import folder_actions
 
 
 class LegacyFinalSizeRecoveryTests(unittest.TestCase):

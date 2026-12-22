@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from mediaforce.encoding.remote_cleanup import end_remote_output_writers
-from mediaforce.web.runtime import encode_runtime
+from mediaforce.encoding import encode_runtime
 
 
 def _row(pid: int, parent: int, command: str, *, birth: str = "14:00:00", state: str = "S") -> str:
@@ -83,7 +83,7 @@ def test_stubborn_remote_writer_keeps_cleanup_unproven() -> None:
 @pytest.mark.parametrize("inventory", [_result(status=255), _result("truncated process row"), _result("")])
 def test_unknown_inventory_never_deletes_the_output(inventory: subprocess.CompletedProcess[str]) -> None:
     runner = Mock(return_value=inventory)
-    with patch("mediaforce.web.runtime.encode_runtime.run_remote_command", runner):
+    with patch("mediaforce.encoding.encode_runtime.run_remote_command", runner):
         result = encode_runtime._remove_stale_staging_path(
             Path("/staging/episode.partial.mkv"), host={"mode": "ssh", "host": "fixture"},
         )
@@ -95,7 +95,7 @@ def test_mounted_controller_file_is_kept_until_remote_writer_is_gone(tmp_path: P
     output = tmp_path / "episode.partial.mkv"
     output.write_text("unfinished")
     runner = Mock(return_value=_result(status=255))
-    with patch("mediaforce.web.runtime.encode_runtime.run_remote_command", runner):
+    with patch("mediaforce.encoding.encode_runtime.run_remote_command", runner):
         result = encode_runtime._remove_stale_staging_path(
             output, host={"mode": "ssh", "host": "fixture"},
         )
@@ -106,7 +106,7 @@ def test_mounted_controller_file_is_kept_until_remote_writer_is_gone(tmp_path: P
 def test_output_removal_follows_verified_process_exit() -> None:
     output = Path("/staging/episode.partial.mkv")
     runner = Mock(side_effect=[_result(_row(11, 1, f"ffmpeg {output}")), _result(""), _result(f"f4\naw\nn{output}\n"), _result(), _result(), _result(""), _result()])
-    with patch("mediaforce.web.runtime.encode_runtime.run_remote_command", runner), patch(
+    with patch("mediaforce.encoding.encode_runtime.run_remote_command", runner), patch(
         "mediaforce.encoding.remote_cleanup.time.sleep",
     ):
         result = encode_runtime._remove_stale_staging_path(output, host={"mode": "ssh", "host": "fixture"})
@@ -126,7 +126,7 @@ def test_unrecognised_writer_defers_cleanup() -> None:
 
 
 def test_excluded_folder_retry_uses_the_child_host() -> None:
-    from mediaforce.web.runtime import folder_actions
+    from mediaforce.encoding import folder_actions
     parent = {'job_id': 'folder', 'job_kind': 'folder', 'host': {}, 'manifest_indexes': [0, 1]}
     children = [
         {'job_id': 'kept', 'job_kind': 'single', 'status': 'stopped', 'host': {'host': 'fixture'}, 'manifest_indexes': [0]},
@@ -204,8 +204,8 @@ def test_mounted_remote_removal_counts_only_when_the_file_is_gone(tmp_path: Path
         return _result("")
 
     with (
-        patch("mediaforce.web.runtime.encode_runtime.end_remote_output_writers"),
-        patch("mediaforce.web.runtime.encode_runtime.run_remote_command", side_effect=remote_rm),
+        patch("mediaforce.encoding.encode_runtime.end_remote_output_writers"),
+        patch("mediaforce.encoding.encode_runtime.run_remote_command", side_effect=remote_rm),
     ):
         removed = encode_runtime.remove_stale_staging_path(output, host=host)
 

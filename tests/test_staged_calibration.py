@@ -19,14 +19,14 @@ from mediaforce.core.db import open_db
 from mediaforce.encoding.encode_queue import load_encode_job, save_encode_job
 from mediaforce.tuning.calibration_jobs import save_job
 from mediaforce.tuning.target_size_search import TargetSizeSearchError
-from mediaforce.web.runtime.app_samples import sample_facts
-from mediaforce.web.runtime import encode_runtime
+from mediaforce.tuning.samples import sample_facts
+from mediaforce.encoding import encode_runtime
 from mediaforce.core.process_control import ManagedProcessController, ProcessCancelledError
 from mediaforce.encoding import staged_host
 from mediaforce.encoding.quality import QualitySearchResult, SampleEncodeResult
 from mediaforce.execution import resolve_stream_budget_ledger
 from mediaforce.review import BrowserReviewClip, encode_preview_clips, render_source_review_clips
-from mediaforce.web.runtime import calibration_runtime as runtime
+from mediaforce.tuning import calibration_runtime as runtime
 
 
 @pytest.fixture
@@ -114,7 +114,7 @@ def local_stage(run: dict[str, Any], *, fault: str | None = None, free_kib: int 
         kwargs.update(run_remote_command=remote, popen=popen)
         return real_stage(*args, **kwargs)
 
-    return patch("mediaforce.web.runtime.calibration_runtime.staged_job", side_effect=stage)
+    return patch("mediaforce.tuning.calibration_runtime.staged_job", side_effect=stage)
 
 
 def test_a_size_conflict_renders_its_measured_alternative_without_approving_it(sample_run: dict[str, Any]) -> None:
@@ -385,7 +385,7 @@ def test_low_space_refuses_sample_before_copy_or_search(sample_run: dict[str, An
         kwargs.update(run_remote_command=remote, popen=processes)
         return real_stage(*args, **kwargs)
 
-    with patch("mediaforce.web.runtime.calibration_runtime.staged_job", side_effect=stage), pytest.raises(
+    with patch("mediaforce.tuning.calibration_runtime.staged_job", side_effect=stage), pytest.raises(
         staged_host.StagedScratchError, match="scratch folder has"
     ):
         runtime.run_sampled_calibration(**sample_run)

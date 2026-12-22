@@ -15,8 +15,8 @@ from mediaforce.encoding.encode_queue import EncodeRunFile, RUNNABLE_ENCODE_JOB_
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.media_scopes import catalog_media_names
 from mediaforce.web.runtime.app_computers import host_deadlines, season_title, work_duration_samples
-from mediaforce.web.runtime.app_window import season_identity
-from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _host_allows_library
+from mediaforce.library.media_identity import season_identity
+from mediaforce.encoding.encode_runtime import _encode_job_estimate_items, _host_allows_library
 
 
 

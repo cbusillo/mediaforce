@@ -121,7 +121,7 @@ quality-floor violation shows the goal is too small for one file, encode
 recovery records an item-local size exception at the smallest quality-safe
 size within the automatic allowance and queues only that file again; beyond
 the allowance it asks the user about that one file
-(`mediaforce/web/runtime/size_exception.py`).
+(`mediaforce/encoding/size_exception.py`).
 
 Production encodes verify actual output bytes against the resolved final band
 from the same size goal, currently ±5% by default. A final miss can retry only

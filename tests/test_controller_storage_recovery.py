@@ -17,8 +17,8 @@ from mediaforce.hosts.mount_runtime import (
     controller_smb_mounts_path,
     save_controller_smb_mounts,
 )
-from mediaforce.web.runtime import controller_storage_recovery as recovery
-from mediaforce.web import app as web_app
+from mediaforce.hosts import controller_storage_recovery as recovery
+from mediaforce.ops import engine_runtime
 
 
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=timezone.utc)
@@ -174,9 +174,9 @@ class ControllerStorageRecoveryTest(TestCase):
             return ControllerMountProbe(True, True, mount.mount_point, mount.source, "smbfs", True)
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.web.app._host_runtime_rows", return_value=[host],
+                "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=[host],
         ), patch.object(recovery, "_utc_now", return_value=NOW):
-            selected, reason = web_app._select_encode_host(connection, self.config, {})
+            selected, reason = engine_runtime._select_encode_host(connection, self.config, {})
             self.assertIsNone(selected)
             self.assertEqual(reason, "Controller storage at /Volumes/media has not been checked.")
 
@@ -188,10 +188,10 @@ class ControllerStorageRecoveryTest(TestCase):
 
             with patch.object(Path, "exists", return_value=True), patch.object(
                     Path, "is_dir", return_value=True,
-            ), patch("mediaforce.web.runtime.encode_runtime.os.access", side_effect=AssertionError(
+            ), patch("mediaforce.encoding.encode_runtime.os.access", side_effect=AssertionError(
                     "Volume readiness belongs to the recovery worker, not an unbounded access probe.",
             )):
-                selected, reason = web_app._select_encode_host(connection, self.config, {})
+                selected, reason = engine_runtime._select_encode_host(connection, self.config, {})
             self.assertIsNotNone(selected)
             assert selected is not None
             self.assertEqual(selected["key"], host["key"])
@@ -696,7 +696,7 @@ class ControllerStorageRecoveryTest(TestCase):
         host_check_started = threading.Event()
         release_host_check = threading.Event()
         stop_event = threading.Event()
-        supervised_loop = web_app.run_supervised_worker_loop
+        supervised_loop = engine_runtime.run_supervised_worker_loop
 
         def ready_probe(mount: ControllerSmbMount, _paths: object) -> ControllerMountProbe:
             return ControllerMountProbe(True, True, mount.mount_point, mount.source, "smbfs", True)
@@ -719,14 +719,14 @@ class ControllerStorageRecoveryTest(TestCase):
         with patch.object(recovery, "_utc_now", side_effect=lambda: clock[0]), patch.object(
             recovery, "probe_controller_mount", side_effect=ready_probe,
         ), patch.object(recovery, "mount_controller_smb_no_ui") as mount, patch.object(
-            web_app, "load_config", return_value=self.config,
+            engine_runtime, "load_config", return_value=self.config,
         ), patch.object(
-            web_app, "refresh_current_machine_host_statuses", side_effect=hanging_host_check,
-        ), patch.object(web_app, "record_recovery_alerts"), patch.object(
-            web_app, "run_supervised_worker_loop", side_effect=fast_loop,
+            engine_runtime, "refresh_current_machine_host_statuses", side_effect=hanging_host_check,
+        ), patch.object(engine_runtime, "record_recovery_alerts"), patch.object(
+            engine_runtime, "run_supervised_worker_loop", side_effect=fast_loop,
         ):
             worker = threading.Thread(
-                target=web_app._controller_storage_worker_loop,
+                target=engine_runtime._controller_storage_worker_loop,
                 kwargs={"config_path": self.config.paths.config_path, "stop_event": stop_event},
             )
             worker.start()

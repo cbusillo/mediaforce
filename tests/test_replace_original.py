@@ -27,12 +27,12 @@ from mediaforce.core.utils import content_version_fingerprint, file_fingerprint
 from mediaforce.library.candidate_selection import encode_candidate_decisions
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.library.service_keys import KeyStore
-from mediaforce.web.runtime.app_item import item_payload
-from mediaforce.web.runtime.file_encode_outcomes import file_encode_outcomes
+from mediaforce.library.item_facts import item_payload
+from mediaforce.encoding.file_encode_outcomes import file_encode_outcomes
 from mediaforce.library import picture_damage
 from mediaforce.library.picture_damage import PictureCheck, check_picture
-from mediaforce.web.runtime.replace_original import replace_original
-from mediaforce.web.runtime.size_exception import decide_size_exception
+from mediaforce.library.replace_original import replace_original
+from mediaforce.encoding.size_exception import decide_size_exception
 from mediaforce.library.replacement_state import replacements_needing_attention
 from test_app_item import NOW, SEASON, _episode, config  # noqa: F401
 import test_scanner_runtime
@@ -159,13 +159,13 @@ def test_replace_retries_only_the_search_and_releases_the_old_encode_hold(
         assert file_facts()["replacement"] is None
     with file_server(service, path, removal_delay=0.6) as (address, searches):
         config.raw["metadata"] = {service: {"base_url": address}}
-        with patch("mediaforce.web.runtime.app_item.current_picture_check", return_value=PictureCheck("checked")):
+        with patch("mediaforce.library.item_facts.current_picture_check", return_value=PictureCheck("checked")):
             assert file_facts()["replace_fingerprint"] is None
-            with patch("mediaforce.web.runtime.replace_original.FileService.find_file") as lookup:
+            with patch("mediaforce.library.replace_original.FileService.find_file") as lookup:
                 assert not replace()["ok"] and path.exists() and not searches
                 lookup.assert_not_called()
         assert not replace("stale")["ok"]
-        with patch("mediaforce.web.runtime.replace_original.check_picture", return_value=PictureCheck("checked")):
+        with patch("mediaforce.library.replace_original.check_picture", return_value=PictureCheck("checked")):
             assert not replace()["ok"] and path.exists() and not searches
         preview = replace_original(config, rel, item_id, fingerprint, key_store, confirmation=None)
         assert path.name in preview["target"] and path.exists()
@@ -300,7 +300,7 @@ def test_keep_after_an_unsuccessful_size_search_settles_only_the_named_episode(c
             status="needs_attention", created_at=NOW, updated_at=NOW, host_json="{}",
             progress_json=json.dumps({"failure_detail": "no_quality_safe_candidate"}),
         ))
-    with patch("mediaforce.web.runtime.app_item.current_picture_check", return_value=PictureCheck("checked")):
+    with patch("mediaforce.library.item_facts.current_picture_check", return_value=PictureCheck("checked")):
         facts = item_payload(config, SEASON, sound=lambda _: None)
     assert facts
     first, second = facts["files"]

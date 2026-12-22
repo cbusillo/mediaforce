@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from mediaforce.web.settings_runtime import SettingsValidationError, build_runtime_computer_settings, \
+from mediaforce.ops.settings_runtime import SettingsValidationError, build_runtime_computer_settings, \
     build_runtime_media_settings, merge_runtime_settings_payload
 
 

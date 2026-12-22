@@ -14,7 +14,7 @@ from mediaforce.tuning.content_intent_observations import (
     withdraw_content_intent_boundary_observation,
 )
 from mediaforce.tuning.target_default_context import current_target_boundary
-from mediaforce.web.runtime.calibration_runtime import _stored_sample_item_payload
+from mediaforce.tuning.calibration_runtime import _stored_sample_item_payload
 
 
 def _context() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:

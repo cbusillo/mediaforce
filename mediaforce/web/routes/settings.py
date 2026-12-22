@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from mediaforce.web.routes.folders import request_body
 from mediaforce.library.service_keys import REPLACEMENT_SERVICES
 from mediaforce.web.routes.local_requests import refusal_unless_this_mac
-from mediaforce.web.settings_runtime import SettingsValidationError
+from mediaforce.ops.settings_runtime import SettingsValidationError
 
 
 def register_settings_routes(

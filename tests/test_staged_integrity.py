@@ -25,14 +25,14 @@ from mediaforce.library.staged_integrity import (
 )
 from mediaforce.encoding.staging import FAR_BELOW_PREDICTION_CHECK, FINAL_SIZE_GOAL_CHECK, partial_output_path
 from mediaforce.execution import PromotionResult
-from mediaforce.web.runtime.archive_cleanup import archive_cleanup_summary
-from mediaforce.web.runtime.folder_actions import promote_folder_outputs_action
-from mediaforce.web.runtime.folder_tuning_advice import calibration_policy_hash
-from mediaforce.web.runtime.production_approval import effective_production_approval, production_approval_contract, \
+from mediaforce.encoding.archive_cleanup import archive_cleanup_summary
+from mediaforce.encoding.folder_actions import promote_folder_outputs_action
+from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
+from mediaforce.tuning.production_approval import effective_production_approval, production_approval_contract, \
     production_approval_matches
-from mediaforce.web.runtime import folder_actions, size_held
-from mediaforce.web.runtime.size_held import decide_size_held_file
-from mediaforce.web.settings_runtime import settings_transcode_root_value
+from mediaforce.encoding import folder_actions, size_held
+from mediaforce.encoding.size_held import decide_size_held_file
+from mediaforce.ops.settings_runtime import settings_transcode_root_value
 
 
 class StagedIntegrityTests(unittest.TestCase):
@@ -445,7 +445,7 @@ class StagedIntegrityTests(unittest.TestCase):
         self.assertEqual(after, before)
         self.config.raw["remote_hosts"] = [{"host": "worker@example", "mode": "ssh", "media_access": "stream",
                                             "staging_root": str(self.root / "changed-root")}]
-        from mediaforce.web.runtime import encode_runtime
+        from mediaforce.encoding import encode_runtime
 
         def remote_rm(_host: dict[str, Any], command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
             # The mounted share is the same file on the encode computer.
@@ -476,7 +476,7 @@ class StagedIntegrityTests(unittest.TestCase):
         with open_db(self.config.paths.db_path) as connection:
             connection.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == item_id).values(
                 encode_host_key="removed@example", encode_host_mode="ssh", encode_media_access="stream"))
-        from mediaforce.web.runtime import encode_runtime
+        from mediaforce.encoding import encode_runtime
         with patch.object(encode_runtime, "run_remote_command", side_effect=AssertionError("no SSH for stream copy")):
             result = decide_size_held_file(
                 self.config, "tv/Show/Season 1", item_id, keep=False, now_iso=lambda: "now",
@@ -493,7 +493,7 @@ class StagedIntegrityTests(unittest.TestCase):
                 library_item_id=item_id, event_type="encoding_started", created_at="2026-01-01T00:00:00+00:00",
                 details_json=json.dumps({"encode_origin": "cli", "encode_owner_pid": 12345,
                                          "encode_started_at": "2026-01-01T00:00:00+00:00"})))
-        from mediaforce.web.runtime import encode_runtime
+        from mediaforce.encoding import encode_runtime
         with patch.object(encode_runtime, "_process_is_running", return_value=True) as live:
             result = decide_size_held_file(
                 self.config, "tv/Show/Season 1", item_id, keep=False, now_iso=lambda: "now",
@@ -1366,7 +1366,7 @@ class StagedIntegrityTests(unittest.TestCase):
             path.unlink()
             return True
 
-        with patch("mediaforce.web.runtime.size_held.remove_stale_staging_path", side_effect=remove):
+        with patch("mediaforce.encoding.size_held.remove_stale_staging_path", side_effect=remove):
             result = decide_size_held_file(
                 self.config, "tv/Show/Season 1", item_id, keep=False, now_iso=lambda: "now",
                 validate_items=lambda *_args: self.fail("no validation"), queue_items=lambda *_args: self.fail("no queue"),
@@ -1378,7 +1378,7 @@ class StagedIntegrityTests(unittest.TestCase):
 
     def test_failed_removal_retains_record_and_does_not_queue(self) -> None:
         item_id, stage, _manifest = self._final_size_file()
-        with patch("mediaforce.web.runtime.size_held.remove_stale_staging_path", return_value=False):
+        with patch("mediaforce.encoding.size_held.remove_stale_staging_path", return_value=False):
             result = decide_size_held_file(
                 self.config, "tv/Show/Season 1", item_id, keep=False, now_iso=lambda: "now",
                 validate_items=lambda *_args: self.fail("no validation"), queue_items=lambda *_args: self.fail("no queue"),

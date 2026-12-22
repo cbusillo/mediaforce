@@ -1,8 +1,12 @@
 import errno
 import os
 import stat
+from collections.abc import Collection
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+
+from mediaforce.core.utils import file_stat_signature
 
 STORAGE_WAIT_REASON = "Waiting for shared storage. Mediaforce will try again."
 
@@ -68,3 +72,27 @@ def probe_media_path(path: Path) -> MediaPathProbe:
         return MediaPathProbe(None)
     except OSError as exc:
         return MediaPathProbe(None, error=exc)
+
+
+watched_media_files: ContextVar[dict[Path, object] | None] = ContextVar("detail_files", default=None)
+
+
+def probe_detail_file(path: Path) -> MediaPathProbe:
+    probe = probe_media_path(path)
+    files = watched_media_files.get()
+    if files is not None:
+        files.setdefault(path, _probe_inputs(probe))
+    return probe
+
+
+def watch_detail_file(path: Path) -> None:
+    if watched_media_files.get() is not None:
+        probe_detail_file(path)
+
+
+def _probe_inputs(probe: MediaPathProbe) -> object:
+    return file_stat_signature(probe.info) if probe.info is not None else probe.problem
+
+
+def _probe_detail_paths(paths: Collection[Path]) -> dict[Path, object]:
+    return {path: _probe_inputs(probe_media_path(path)) for path in paths}

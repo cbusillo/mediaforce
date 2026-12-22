@@ -24,24 +24,25 @@ from mediaforce.encoding.encode_queue import (
     RUNNABLE_ENCODE_JOB_KINDS, count_pending_encode_work, list_encode_jobs, load_queue_state,
 )
 from mediaforce.library.calculation_reuse import LibraryCalculations, reuse_library_calculation
-from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, SEASON_PATTERN, project_candidates, workflow_eligibility
+from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, project_candidates, workflow_eligibility
 from mediaforce.library.background_work import background_work_is_paused
 from mediaforce.library.evidence_queue import original_check_wait_reasons, paused_check_folders
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
+from mediaforce.library.media_identity import file_identity, season_identity
 from mediaforce.library.media_scopes import (
     CatalogName, MediaScopeConflict, catalog_media_names, media_scope_from_prefix, resolve_media_scopes,
 )
 from mediaforce.library.source_evidence import HISTORICAL_OUTPUT_PROFILES, current_admission_filter, current_owner_admissions_query
 from mediaforce.library.workflow_state import ENCODE_CANDIDATE_STATUSES, build_folder_workflow_states_for_scopes, unfinished_file_states
 from mediaforce.library.other_profiles import other_group_scope_for_rel_path
-from mediaforce.library.motion_holds import queue_motion_holds
-from mediaforce.web.runtime.episode_progress import load_season_episode_progress
+from mediaforce.library.motion_holds import read_motion_holds
+from mediaforce.encoding.episode_progress import load_season_episode_progress
 from mediaforce.library.motion_keep_state import kept_original_clause, library_item_source_sql
-from mediaforce.web.runtime.completed_runtime import confirmed_originals_removed_item_ids
-from mediaforce.web.runtime.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
-from mediaforce.web.runtime.host_runtime import running_encode_counts_by_host
-from mediaforce.web.runtime.host_status import is_awaiting_first_check
-from mediaforce.web.runtime.page_state import PageStateSources, SAMPLE_RUNNING_STATUSES, SAMPLE_WAITING_STATUSES, card_page_states, title_workflow
+from mediaforce.encoding.completed_runtime import confirmed_originals_removed_item_ids
+from mediaforce.encoding.encode_runtime import _encode_job_estimate_items, _encode_job_library_key, _host_allows_library
+from mediaforce.hosts.host_runtime import running_encode_counts_by_host
+from mediaforce.hosts.host_status import is_awaiting_first_check
+from mediaforce.library.page_state import PageStateSources, SAMPLE_RUNNING_STATUSES, SAMPLE_WAITING_STATUSES, card_page_states, title_workflow
 
 SCHEMA_VERSION = 1
 RECENT_SEASON_LIMIT = 12
@@ -322,23 +323,6 @@ def _seasons(items: list[_Item]) -> dict[str, _Season]:
         if prefix is not None:
             seasons.setdefault(prefix, _Season(prefix)).item_ids.append(item.item_id)
     return seasons
-
-
-def season_identity(prefix: str) -> dict[str, Any]:
-    parts = PurePosixPath(prefix).parts
-    match = SEASON_PATTERN.match(parts[2]) if len(parts) >= 3 else None
-    return {
-        "prefix": prefix,
-        "show_prefix": "/".join(parts[:2]),
-        "show": parts[1] if len(parts) >= 2 else prefix,
-        "season_folder": parts[2] if len(parts) >= 3 else None,
-        "season": int(match.group(1)) if match else None,
-    }
-
-
-def file_identity(prefix: str, title: str, media_type: str) -> dict[str, Any]:
-    return {"prefix": prefix, "show": title, "show_prefix": "/".join(prefix.split("/")[:2]) if media_type == "movie" else prefix,
-            "media_type": media_type, "season": None, "season_folder": None}
 
 
 def _tv_show_prefixes(items: Iterable[_Item]) -> set[str]:
@@ -793,7 +777,7 @@ def library_questions(
             ambiguous = prefixes.difference(valid)
             files = [item for item in files if groups.get(item.rel_path, item.parts[0]) not in ambiguous]
             decisions = project_candidates(connection, config, prefixes=valid) if valid else []
-        motion = queue_motion_holds(connection, decisions)
+        motion = read_motion_holds(connection, decisions)
     file_decisions = [decision for decision in decisions if decision.row["status"] in ENCODE_CANDIDATE_STATUSES]
     items = unfinished_file_states(connection, (item.item_id for item in files), workflow_eligibility(file_decisions, motion))
     by_path = {item.rel_path: item for item in files}

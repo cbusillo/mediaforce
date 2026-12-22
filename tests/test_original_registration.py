@@ -606,7 +606,7 @@ def test_exhausted_checks_use_existing_explicit_retry_without_reconfirming(origi
 def test_idle_controller_discovers_a_saved_av1_confirmation(originals: tuple[MediaforceConfig, int, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     from test_source_intake import _work
     from mediaforce.library.evidence_worker import default_evidence_worker_deps
-    from mediaforce.web.runtime.operator_work import BoundedEvidenceRunner
+    from mediaforce.ops.operator_work import BoundedEvidenceRunner
 
     config, item, _path = originals
     preview = _confirmed_av1_preview(config, item, monkeypatch)
@@ -1158,7 +1158,7 @@ def test_bad_receipt_date_does_not_stop_another_files_confirmation(originals: tu
 def test_saved_confirmation_never_restarts_a_paused_or_cancelled_batch(originals: tuple[MediaforceConfig, int, Path], monkeypatch: pytest.MonkeyPatch, cancelled: bool) -> None:
     from mediaforce.library.evidence_queue import cancel_evidence_queue, load_evidence_queue_state, pause_evidence_queue, resume_evidence_queue
     from mediaforce.library.evidence_worker import default_evidence_worker_deps
-    from mediaforce.web.runtime.operator_work import BoundedEvidenceRunner
+    from mediaforce.ops.operator_work import BoundedEvidenceRunner
     from test_source_intake import _work
 
     config, item, _path = originals
@@ -1588,7 +1588,7 @@ def test_library_reuse_observes_native_confirmation_and_original_move(originals:
     from mediaforce.library.content_kinds import season_kind_report
 
     from mediaforce.library.source_evidence import record_current_measurement
-    from mediaforce.web.runtime.kind_approvals import SeasonKinds
+    from mediaforce.tuning.kind_approvals import SeasonKinds
     from test_content_kinds import _fingerprint
 
     config, item, path = originals

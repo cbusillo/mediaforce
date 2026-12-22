@@ -19,6 +19,7 @@ from test_web_route_security import _get_response, _json_request, _route_endpoin
 
 from mediaforce.core.config import MediaforceConfig, load_config
 from mediaforce.tuning.compression_intent import CompressionIntentV1
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
 from mediaforce.web.app import create_app
 from mediaforce.core.db import DBClient, open_db
@@ -32,11 +33,11 @@ from mediaforce.library.background_work import background_work_is_paused, set_ba
 from mediaforce.library.evidence_hosts import ControllerDigestWindow
 from mediaforce.library.evidence_queue import evidence_queue_summary
 from mediaforce.library.replacement_state import record_movie_search, record_replacement, requested_movie_folders
-from mediaforce.web.runtime import host_status
-from mediaforce.web.runtime.app_samples import SAMPLE_REMAKE_LIMIT, samples_to_remake
+from mediaforce.hosts import host_status
+from mediaforce.tuning.samples import SAMPLE_REMAKE_LIMIT, samples_to_remake
 from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, space_saved_facts, tv_title_facts
-from mediaforce.web.runtime.host_runtime import running_encode_jobs_for_hosts
-from mediaforce.web.runtime.encode_scheduler import format_eta_seconds
+from mediaforce.hosts.host_runtime import running_encode_jobs_for_hosts
+from mediaforce.encoding.encode_scheduler import format_eta_seconds
 
 LIBRARY_TYPES = {"tv": "tv", "movies": "movie", "other": "other"}
 READY_STORAGE = {"mounts": [{"mount_point": "/Volumes/media", "status": "ready", "last_failure_kind": None}]}
@@ -919,8 +920,8 @@ def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_c
                                                      encode_origin="queue", updated_at=NOW))
         _item(db, "other/Clips/clip.mkv")
     app = create_app(window_config.paths.config_path)
-    with patch("mediaforce.web.runtime.episode_progress.controller_work_schedule", return_value=ControllerDigestWindow(admitted=False)), \
-            patch("mediaforce.web.runtime.episode_progress.controller_storage_admission_issue", return_value="storage offline"):
+    with patch("mediaforce.encoding.episode_progress.controller_work_schedule", return_value=ControllerDigestWindow(admitted=False)), \
+            patch("mediaforce.encoding.episode_progress.controller_storage_admission_issue", return_value="storage offline"):
         detail = _detail(app, "item")(movie)
         file = json.loads(detail.body)["facts"]["files"][0]
         assert file["stage"] == "waiting" and file["additional_wait_reasons"] and not file["needs_file_decision"]
@@ -966,17 +967,17 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
         with open_db(config.paths.db_path) as db:
             for prefix in scopes:
                 job = f"{prefix}-{attempt}"
-                web_app._save_calibration_state(config, prefix, {"mode": "sample", "job_id": job})
+                engine_runtime._save_calibration_state(config, prefix, {"mode": "sample", "job_id": job})
                 db.execute(calibration_jobs.insert().values(
                     job_id=job, prefix=prefix, status="failed", lane="sample", action="sample", error="Sample interrupted",
                     host_json="{}", policy_json="{}", sample_item_json="{}", created_at=NOW, updated_at=NOW, finished_at=NOW,
                 ))
 
     async def check_sweep() -> None:
-        with patch.object(web_app, "_start_background_workers", return_value=None) as workers, \
-                patch.object(web_app, "_safe_collect_host_statuses", return_value=[]), patch.object(web_app, "learn_controller_smb_mounts"), \
+        with patch.object(engine_runtime, "_start_background_workers", return_value=None) as workers, \
+                patch.object(engine_runtime, "_safe_collect_host_statuses", return_value=[]), patch.object(web_app, "learn_controller_smb_mounts"), \
                 patch.object(web_app, "migrate_config_state"), patch.object(web_app, "reserve_mediaforce_database_identity"), \
-                patch.object(web_app, "_refresh_metric_support"), patch.object(web_app, "purge_transient_artifacts"), \
+                patch.object(engine_runtime, "_refresh_metric_support"), patch.object(web_app, "purge_transient_artifacts"), \
                 patch.object(web_app, "make_sample", return_value={"ok": True}) as make:
             async with app.router.lifespan_context(app):
                 sweep = workers.call_args.kwargs["sample_remake_sweep"]
@@ -1172,7 +1173,7 @@ def test_reconciliation_during_a_stalled_summary_read_waits_for_post_action_fact
 
 
 def test_library_facts_share_one_build_and_ignore_encode_progress(window_config: MediaforceConfig) -> None:
-    from mediaforce.web.runtime import kind_approvals
+    from mediaforce.tuning import kind_approvals
     from starlette.types import Message
     from test_release_work import request_over_http
 

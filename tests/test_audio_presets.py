@@ -25,10 +25,10 @@ from mediaforce.encoding.streams import (
     resolve_stream_plan,
 )
 from mediaforce.tuning.quality_risk import compile_allow_listed_transform_fragment
-from mediaforce.web.runtime.folder_ai_tuning import _tuning_base_policy
-from mediaforce.web.runtime.folder_tuning_advice import apply_policy_fragment, operator_request_from_intent
-from mediaforce.web.runtime.audio_preset_runtime import show_audio_preset_payload
-from mediaforce.web.settings_runtime import SettingsValidationError, normalize_submitted_library_policy
+from mediaforce.advising.folder_ai_tuning import _tuning_base_policy
+from mediaforce.tuning.folder_tuning_advice import apply_policy_fragment, operator_request_from_intent
+from mediaforce.library.audio_preset_runtime import show_audio_preset_payload
+from mediaforce.ops.settings_runtime import SettingsValidationError, normalize_submitted_library_policy
 
 BASE_AUDIO: dict[str, Any] = {
     "keep_languages": ["eng"],

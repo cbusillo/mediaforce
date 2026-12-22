@@ -22,7 +22,7 @@ from mediaforce.library.external_metadata import PlexClient, PlexPathMapping, Pr
     FetchImage, FetchJson, JSONPayload, map_plex_part_path, plex_thumb_path, tmdb_id_from_guids
 from mediaforce.library.metadata_sync import MetadataSyncStats, cached_poster, sync_external_metadata
 from mediaforce.web.routes.posters import register_poster_routes
-from mediaforce.web.settings_runtime import normalize_metadata_settings
+from mediaforce.ops.settings_runtime import normalize_metadata_settings
 
 
 OBSERVED_AT = datetime(2026, 7, 12, 12, 0, tzinfo=UTC)

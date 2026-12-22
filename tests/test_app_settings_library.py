@@ -12,6 +12,7 @@ from starlette.routing import Route
 from mediaforce.core.db import open_db
 from mediaforce.core.config import load_config
 from mediaforce.library.library_settings import normalize_library_definition
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
 
 OTHER_SECTIONS = ("remote_hosts", "encode_queue", "video", "metadata", "folder_policy_overrides")
@@ -100,10 +101,10 @@ def library_app(tmp_path: Path) -> Iterator[tuple[FastAPI, Path]]:
     )
     with (
         patch("mediaforce.web.app.purge_transient_artifacts"),
-        patch("mediaforce.web.app._start_calibration_queue_worker"),
-        patch("mediaforce.web.app._start_encode_queue_worker"),
-        patch("mediaforce.web.app._refresh_host_status_cache", return_value=[]),
-        patch("mediaforce.web.app._maybe_schedule_scan"),
+        patch("mediaforce.ops.engine_runtime._start_calibration_queue_worker"),
+        patch("mediaforce.ops.engine_runtime._start_encode_queue_worker"),
+        patch("mediaforce.ops.engine_runtime._refresh_host_status_cache", return_value=[]),
+        patch("mediaforce.ops.engine_runtime._maybe_schedule_scan"),
     ):
         yield web_app.create_app(config_path), runtime_settings_path
 
@@ -133,7 +134,7 @@ def test_genre_sound_remembers_the_first_answer(library_app: tuple[FastAPI, Path
         pass
 
     def needs_answer() -> bool:
-        with patch.object(web_app, "_host_runtime_rows", return_value=[]):
+        with patch.object(engine_runtime, "_host_runtime_rows", return_value=[]):
             window = asyncio.run(_endpoint(app, "GET", "/api/app/summary")())
         return json.loads(window.body)["facts"]["work"]["needs_genre_sound_decision"]
 
@@ -430,7 +431,7 @@ def test_library_save_rescans_when_a_plex_path_in_effect_changes(
     body = _facts_body(app)
     change(body["libraries"])
 
-    with patch("mediaforce.web.app._maybe_schedule_scan") as schedule_scan:
+    with patch("mediaforce.ops.engine_runtime._maybe_schedule_scan") as schedule_scan:
         assert _save(app, body)[0] == 200
 
     assert schedule_scan.called is rescans
@@ -447,7 +448,7 @@ def test_saved_roots_defer_durably_instead_of_failing_when_the_controller_window
 ) -> None:
     from functools import partial
 
-    from mediaforce.web.runtime.job_runtime import maybe_schedule_scan
+    from mediaforce.ops.job_runtime import maybe_schedule_scan
 
     app, settings_path = library_app
     settings = json.loads(settings_path.read_text())
@@ -458,10 +459,10 @@ def test_saved_roots_defer_durably_instead_of_failing_when_the_controller_window
     changed_root = str(tmp_path / "changed-tv")
     body["libraries"][0]["folder"] = changed_root
     with patch("mediaforce.library.evidence_hosts._controller_target_matches", return_value=True), patch(
-        "mediaforce.web.app._start_scan_job_thread"
-    ) as start, patch("mediaforce.web.app._refresh_host_status_cache") as refresh, patch(
-        "mediaforce.web.app._maybe_schedule_scan",
-        side_effect=partial(maybe_schedule_scan, deps=web_app._job_runtime_deps()),
+        "mediaforce.ops.engine_runtime._start_scan_job_thread"
+    ) as start, patch("mediaforce.ops.engine_runtime._refresh_host_status_cache") as refresh, patch(
+        "mediaforce.ops.engine_runtime._maybe_schedule_scan",
+        side_effect=partial(maybe_schedule_scan, deps=engine_runtime._job_runtime_deps()),
     ):
         status, result = _save(app, body)
     assert status == 200 and result["ok"]

@@ -20,7 +20,7 @@ from mediaforce.ops import controller_deploy as deploy
 from mediaforce.ops.login_item import LoginItemPaths, render_login_item_plist
 from mediaforce.ops.runtime_install import read_update_intent, retain_deploy_stage, retained_deploy_stage
 from mediaforce.ops.service_settings import move_release_settings
-from mediaforce.web.runtime.queue_actions import resume_encode_queue_action
+from mediaforce.encoding.queue_actions import resume_encode_queue_action
 
 
 class FakeServer:

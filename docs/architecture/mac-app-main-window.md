@@ -71,7 +71,7 @@ and keeps the last facts and their timestamp until a refresh succeeds.
   `needs_help` for a sample. The Library topic supplies `approved_not_started`
   (`ready_to_make`). `state`,
   `action` and `failure` are the folder page's own codes, from
-  `mediaforce/web/runtime/page_state.py`. Their
+  `mediaforce/library/page_state.py`. Their
   waiting-list membership is selected from the season's canonical `needs_you`
   fact. Movie and VR & 3D files and folders with a recorded sample use the
   same page states. The read checks those scopes only while present files

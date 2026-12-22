@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from starlette.routing import Match
 
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import open_db, reset_engine_cache
@@ -19,8 +20,9 @@ from mediaforce.core.db_tables import evidence_queue_state, scan_runs
 from mediaforce.encoding.encode_queue import load_queue_state, save_queue_state
 from mediaforce.library.background_work import background_work_is_paused, set_background_work_paused
 from mediaforce.library.evidence_queue import DEFAULT_EVIDENCE_QUEUE_NAME, EvidenceQueueConflict, load_evidence_queue_state
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime import tool_capabilities
+from mediaforce.core import tool_capabilities
 
 
 class ReadPathPurityTests(unittest.TestCase):
@@ -70,8 +72,8 @@ class ReadPathPurityTests(unittest.TestCase):
         self.tempdir.cleanup()
 
     def test_metric_support_reads_never_probe_an_uninitialized_cache(self) -> None:
-        with patch("mediaforce.web.runtime.tool_capabilities.ffmpeg_binary") as binary_mock, patch(
-            "mediaforce.web.runtime.tool_capabilities.subprocess.run",
+        with patch("mediaforce.core.tool_capabilities.ffmpeg_binary") as binary_mock, patch(
+            "mediaforce.core.tool_capabilities.subprocess.run",
         ) as run_mock:
             support = tool_capabilities.metric_support()
 
@@ -92,10 +94,10 @@ class ReadPathPurityTests(unittest.TestCase):
             stderr="",
         )
         with patch(
-            "mediaforce.web.runtime.tool_capabilities.ffmpeg_binary",
+            "mediaforce.core.tool_capabilities.ffmpeg_binary",
             return_value=str(binary),
         ), patch(
-            "mediaforce.web.runtime.tool_capabilities.subprocess.run",
+            "mediaforce.core.tool_capabilities.subprocess.run",
             return_value=completed,
         ) as run_mock:
             refreshed = tool_capabilities.refresh_metric_support()
@@ -110,7 +112,7 @@ class ReadPathPurityTests(unittest.TestCase):
 
     def test_reading_interrupted_scan_status_does_not_repair_persisted_state(self) -> None:
         started_at = "2026-07-19T08:00:00+00:00"
-        web_app._save_scan_job_state(
+        engine_runtime._save_scan_job_state(
             self.config,
             None,
             {
@@ -139,11 +141,11 @@ class ReadPathPurityTests(unittest.TestCase):
             )
             connection.commit()
 
-            with patch.object(web_app, "_scan_process_is_alive", return_value=False):
-                status = web_app._load_scan_status(connection, self.config, None)
+            with patch.object(engine_runtime, "_scan_process_is_alive", return_value=False):
+                status = engine_runtime._load_scan_status(connection, self.config, None)
             scan_row = connection.execute(select(scan_runs)).mappings().one()
 
-        stored_job = web_app._load_scan_job_state(self.config, None)
+        stored_job = engine_runtime._load_scan_job_state(self.config, None)
         self.assertIsNotNone(status)
         assert status is not None
         self.assertEqual(status["status"], "failed")
@@ -177,9 +179,9 @@ class ReadPathPurityTests(unittest.TestCase):
             "subprocess.Popen",
             side_effect=unexpected_process,
         ) as popen_mock, patch(
-            "mediaforce.web.runtime.job_runtime.threading.Thread",
+            "mediaforce.ops.job_runtime.threading.Thread",
         ) as scan_thread_mock, patch(
-            "mediaforce.web.runtime.host_status._schedule_host_status_refresh",
+            "mediaforce.hosts.host_status._schedule_host_status_refresh",
         ) as host_refresh_mock:
             dashboard_response = dashboard_endpoint()
             dashboard_scan_job_response = dashboard_scan_job_endpoint()
@@ -212,7 +214,7 @@ class ReadPathPurityTests(unittest.TestCase):
         with open_db(self.config.paths.db_path):
             pass
         with (patch.object(web_app, "load_config", return_value=self.config),
-              patch("mediaforce.web.runtime.folder_cards._load_savings_history", side_effect=AssertionError("unused estimate"))):
+              patch("mediaforce.library.folder_cards._load_savings_history", side_effect=AssertionError("unused estimate"))):
             self.assertEqual(asyncio.run(self._read_facts(app, "savings")).status_code, 200)
 
     def test_deployment_dashboard_serves_pause_and_worker_evidence(self) -> None:
@@ -229,6 +231,15 @@ class ReadPathPurityTests(unittest.TestCase):
         self.assertEqual(payload["encode_queue"]["running_count"], 0)
         for lane in ("sample", "full"):
             self.assertEqual(payload["calibration_queue"][lane], {"running": [], "running_count": 0})
+
+    def test_the_local_api_does_not_serve_the_browser_schema_ui(self) -> None:
+        with patch.object(web_app, "load_config", return_value=self.config):
+            app = web_app.create_app(self.config.paths.config_path)
+
+        for path in ("/openapi.json", "/docs", "/redoc"):
+            with self.subTest(path=path):
+                request = {"type": "http", "path": path, "method": "GET"}
+                self.assertFalse(any(route.matches(request)[0] is Match.FULL for route in app.routes))
 
     def test_activity_reuses_the_season_measurements_the_summary_made(self) -> None:
         with patch("mediaforce.web.app.load_config", return_value=self.config):
@@ -301,7 +312,7 @@ class ReadPathPurityTests(unittest.TestCase):
         endpoint = self._endpoint(app, "/api/encode-queue/resume", "api_resume_encode_queue")
 
         with patch(
-            "mediaforce.web.runtime.queue_actions.resume_evidence_queue",
+            "mediaforce.encoding.queue_actions.resume_evidence_queue",
             side_effect=EvidenceQueueConflict,
         ), self.assertRaises(EvidenceQueueConflict):
             endpoint()

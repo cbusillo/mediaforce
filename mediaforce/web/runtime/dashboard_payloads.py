@@ -3,8 +3,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from mediaforce.tuning.calibration_jobs import list_pending_review_sample_jobs, list_queue_summary, \
-    resolve_pending_review_job
+from mediaforce.tuning.calibration_jobs import list_queue_summary
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_db
 from mediaforce.core.media_storage import MediaPathProbe, probe_media_path
@@ -12,13 +11,13 @@ from mediaforce.encoding.encode_queue import count_running_encode_runs, load_que
 from mediaforce.library.media_scopes import resolve_media_scope
 from mediaforce.library.movie_library import adapt_movie_workflow_payload, load_movie_scope_payload
 from mediaforce.library.other_library import load_other_scope_payload
-from mediaforce.web.runtime.page_state import title_workflow
+from mediaforce.library.page_state import title_workflow
 from mediaforce.library.staged_integrity import staged_integrity_report_for_scope
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.library.candidate_selection import encode_candidate_decisions, project_candidates, \
     scope_lifecycle_payload_from_decisions, workflow_eligibility
-from mediaforce.library.motion_holds import queue_motion_holds
-from mediaforce.web.runtime.job_runtime import calibration_job_progress_payload, calibration_job_public_payload, calibration_scope_relation
+from mediaforce.library.motion_holds import read_motion_holds
+from mediaforce.ops.job_runtime import calibration_job_progress_payload, calibration_job_public_payload, calibration_scope_relation
 
 
 def deployment_queue_payload(
@@ -41,31 +40,6 @@ def deployment_queue_payload(
         },
         "encode_queue": encode_queue,
     }
-
-
-def reconcile_pending_review_samples(
-        connection: DBClient,
-        config: MediaforceConfig,
-        *,
-        load_calibration_state: Any,
-        review_gate: Any,
-        updated_at: str,
-) -> int:
-    resolved_count = 0
-    for job in list_pending_review_sample_jobs(connection):
-        prefix = str(job.get("prefix") or "").strip()
-        try:
-            calibration = load_calibration_state(config, prefix) if prefix else None
-        except (OSError, ValueError):
-            continue
-        current_job_id = str(job.get("job_id") or "")
-        calibration_job_id = str((calibration or {}).get("job_id") or "")
-        gate_status = review_gate(calibration).get("status") if calibration is not None else "missing_sample"
-        if calibration_job_id == current_job_id and gate_status == "needs_approval":
-            continue
-        if resolve_pending_review_job(connection, current_job_id, updated_at=updated_at):
-            resolved_count += 1
-    return resolved_count
 
 
 def folder_status_payload(
@@ -115,7 +89,7 @@ def folder_status_payload(
             if media_scope.domain == "movie" or media_scope.kind == "tv_series"
             else encode_candidate_decisions(connection, config, prefixes=[normalized_prefix], now=now)
         )
-        motion_holds = queue_motion_holds(connection, lifecycle_decisions)
+        motion_holds = read_motion_holds(connection, lifecycle_decisions)
         lifecycle = (
             scope_lifecycle_payload_from_decisions(normalized_prefix, lifecycle_decisions, motion_holds)
             if media_scope.domain == "tv"

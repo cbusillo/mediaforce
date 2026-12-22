@@ -13,8 +13,9 @@ from starlette.routing import Route
 from mediaforce.core.config import load_config
 from mediaforce.core.db import open_db
 from mediaforce.hosts.types import HostStatus
+from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
-from mediaforce.web.runtime.encode_runtime import _selected_encode_schedule_close_deadline
+from mediaforce.encoding.encode_runtime import _selected_encode_schedule_close_deadline
 
 from test_app_settings_library import _json_request, library_app  # noqa: F401  (`library_app` is the fixture)
 
@@ -296,8 +297,8 @@ def test_saved_night_window_reaches_dispatch_for_only_the_selected_computer(
     )
     for hour, minute, second, allowed in [(23, 59, 59, False), (0, 0, 0, True), (4, 59, 59, True), (5, 0, 0, False)]:
         now = datetime.fromisoformat(day).replace(hour=hour, minute=minute, second=second, tzinfo=ZoneInfo("America/New_York"))
-        with open_db(config.paths.db_path) as connection, patch("mediaforce.web.app._safe_collect_host_statuses", return_value=[status]):
-            rows = web_app._host_runtime_rows(connection, config, now=now)
+        with open_db(config.paths.db_path) as connection, patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]):
+            rows = engine_runtime._host_runtime_rows(connection, config, now=now)
         assert rows[0]["queue_active"] is allowed
         assert rows[0]["finish_current_file"] is finish_current_file
         if allowed:

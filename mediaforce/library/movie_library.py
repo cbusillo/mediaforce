@@ -18,7 +18,7 @@ from mediaforce.core.utils import filesystem_collision_key
 from mediaforce.library.candidate_selection import CandidateDecision, MotionHolds, project_candidates, workflow_eligibility
 from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
 from mediaforce.library.media_scopes import resolve_media_scope, resolve_media_scopes, scope_rel_path_filter
-from mediaforce.library.motion_holds import queue_motion_holds
+from mediaforce.library.motion_holds import read_motion_holds
 from mediaforce.library.movie_workflow import MovieMembership, classify_movie_path, missing_movie_state, movie_item_included
 from mediaforce.library.replacement_state import requested_movie_folders
 from mediaforce.library.planner import build_manifest_item
@@ -310,7 +310,7 @@ def load_movie_library_payload(
     )
     decisions_by_item = {decision.item_id: decision for decision in decisions}
     # A movie the queue leaves out for its motion pattern is held here too, so the library never offers it.
-    motion = motion_holds if motion_holds is not None else queue_motion_holds(connection, decisions)
+    motion = motion_holds if motion_holds is not None else read_motion_holds(connection, decisions)
     eligibility = workflow_eligibility(decisions, motion)
     for grouped in grouped_rows.values():
         for row, membership in grouped:

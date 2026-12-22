@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 
 from mediaforce.core.config import base_config_digest
-from mediaforce.web.settings_runtime import settings_section_revision
+from mediaforce.ops.settings_runtime import settings_section_revision
 from test_app_settings_computers import _endpoint
 from test_app_settings_library import _json_request, library_app  # noqa: F401  (`library_app` is the fixture)
 

@@ -35,9 +35,9 @@ from mediaforce.ops.runtime_install import (
     require_own_support, require_private_credentials, retain_deploy_stage, retained_deploy_stage, runtime_activity, saved_file_arguments, saved_service_config,
 )
 from mediaforce.ops.service_settings import migrate_launch_item, relocate_rollback_items
-from mediaforce.web.runtime.controller_storage_recovery import READY_FRESHNESS_SECONDS
-from mediaforce.web.runtime.release_work import release_work_payload
-from mediaforce.web.runtime_lock import exclusive_mediaforce_runtime_lock, reserve_mediaforce_database_identity
+from mediaforce.hosts.controller_storage_recovery import READY_FRESHNESS_SECONDS
+from mediaforce.ops.release_work import release_work_payload
+from mediaforce.core.runtime_lock import exclusive_mediaforce_runtime_lock, reserve_mediaforce_database_identity
 
 
 _logger = logging.getLogger(__name__)

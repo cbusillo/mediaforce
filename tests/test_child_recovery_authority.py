@@ -13,8 +13,8 @@ from mediaforce.core.db import DBClient, open_db, reset_engine_cache
 from mediaforce.core.db_tables import library_items
 from mediaforce.encoding.cadence import analyze_cadence
 from mediaforce.library.motion_holds import CadenceSafetyPartition
-from mediaforce.web.runtime import folder_actions
-from mediaforce.web.runtime.production_approval import production_approval_contract
+from mediaforce.encoding import folder_actions
+from mediaforce.tuning.production_approval import production_approval_contract
 
 
 def test_recovery_approval_is_the_current_contract_behind_show_gates() -> None:
