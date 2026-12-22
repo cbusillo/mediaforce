@@ -7,7 +7,7 @@
   shaping.
 - `mediaforce/core/evidence.py` owns the reusable versioned evidence envelope,
   stable hashing, and source/policy/tool staleness checks.
-- `mediaforce/web/app.py::_sample_item` remains a thin compatibility wrapper for
+- `mediaforce/ops/engine_runtime.py::_sample_item` remains a thin compatibility wrapper for
   calibration and test patch points.
 
 ## Selection policy

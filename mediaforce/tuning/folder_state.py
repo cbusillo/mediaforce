@@ -409,13 +409,3 @@ def pending_proposal_public_view(
         "quality_risk": quality_risk_public_view(object_dict(payload.get("quality_risk_contract"))),
         "trace": deps.pending_proposal_trace_public_view(trace),
     }
-
-
-def load_scan_job_state(scan_job_file: Path) -> dict[str, Any] | None:
-    if not scan_job_file.exists():
-        return None
-    return json.loads(scan_job_file.read_text(encoding="utf-8"))
-
-
-def save_scan_job_state(scan_job_file: Path, payload: dict[str, Any]) -> None:
-    scan_job_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

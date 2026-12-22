@@ -109,6 +109,8 @@ from mediaforce.tuning.target_size_search import QUALITY_SAFE_BRACKET_MISS_REASO
 from mediaforce.review import BrowserReviewClip, CompareClip, EncodedPreviewClip
 from mediaforce.reviewing.helpers import ReviewMoment
 from mediaforce.ops import engine_runtime
+from mediaforce.encoding.encode_scheduler import decorate_encode_job_for_scheduler
+from mediaforce.library.media_scopes import series_context_for_prefix
 from mediaforce.web import app as web_app
 from mediaforce.core import runtime_lock as runtime_lock_module
 from mediaforce.ops import settings_runtime
@@ -116,7 +118,7 @@ from mediaforce.encoding import encode_runtime, folder_actions as folder_actions
 from mediaforce.hosts import host_runtime as host_runtime_module
 from mediaforce.ops import job_runtime
 from mediaforce.tuning import calibration_runtime
-from mediaforce.web.runtime import dashboard_payloads
+from mediaforce.library import folder_status
 from mediaforce.library import folder_cards as folder_cards_runtime
 from mediaforce.library import ambiguous_motion as ambiguous_motion_runtime
 from mediaforce.encoding import production_holds as production_holds_runtime
@@ -5091,7 +5093,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         manifest = self._write_manifest("old-attention.json", [{"rel_path": path} for path in paths])
         with open_db(self.config.paths.db_path) as connection:
             ids = [self._insert_library_item(connection, Path(path), rel_path=path) for path in paths]
-            default_badge = web_app._folder_review_badge(self.config, "tv/show", connection)
+            default_badge = engine_runtime._folder_review_badge(self.config, "tv/show", connection)
             self._save_job(connection, job_id="old", manifest_name=manifest.name,
                            host={}, status="needs_attention", attempt_count=1)
             old = load_encode_job(connection, "old")
@@ -5128,9 +5130,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             self.assertEqual(summary["needs_attention"], [])
             self.assertEqual(summary["needs_attention_count"], 0)
             self.assertFalse(build_folder_workflow_state(connection, "tv/show").needs_owner)
-            self.assertNotIn("tv/show", web_app._folder_needs_attention_badges(connection))
+            self.assertNotIn("tv/show", engine_runtime._folder_needs_attention_badges(connection))
             for precomputed in (None, {}):
-                self.assertEqual(web_app._folder_review_badge(
+                self.assertEqual(engine_runtime._folder_review_badge(
                     self.config, "tv/show", connection, needs_attention_badges=precomputed,
                 ), default_badge)
             historical = load_encode_job(connection, "old")
@@ -5166,7 +5168,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     queue = engine_runtime._decorate_encode_queue_for_scheduler(self.config, summarize_encode_queue(connection))
                     self.assertEqual(queue["telemetry"]["left_out_needs_attention_item_count"], 1)
                     self.assertEqual(queue["telemetry"]["left_out_failed_item_count"], 1)
-                    self.assertEqual(web_app._folder_needs_attention_badges(connection)["tv/show"]["detail"],
+                    self.assertEqual(engine_runtime._folder_needs_attention_badges(connection)["tv/show"]["detail"],
                                      unfinished_items_summary(queue["telemetry"]))
             connection.execute(update(library_items).where(library_items.c.id == ids[0]).values(status="promoted"))
             parent["status"] = "needs_attention"
@@ -5191,7 +5193,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             assert job is not None
             job["prefix"] = prefix
             save_encode_job(connection, job)
-            self.assertIn(prefix, web_app._folder_needs_attention_badges(connection))
+            self.assertIn(prefix, engine_runtime._folder_needs_attention_badges(connection))
 
     def test_encode_queue_summary_exposes_every_attention_job(self) -> None:
         self._write_manifest("manifest-attention-list.json", [])
@@ -5420,7 +5422,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     "_folder_review_badge",
                     return_value={"label": None, "tone": None, "detail": None},
             ):
-                cards = web_app._list_library_detail_cards(self.config, connection)
+                cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         self.assertEqual([card.prefix for card in cards], ["shows/Example/Season 1"])
 
@@ -5497,10 +5499,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.config.raw["media"]["staging_root"] = {"bad": "shape"}
         self.config.raw["remote_hosts"] = ["not-a-host-row"]
 
-        library_rows = engine_runtime._settings_library_rows_for_config(self.config)
-        remote_rows = engine_runtime._settings_remote_rows_for_config(self.config)
-        transcode_root = engine_runtime._settings_transcode_root_value(self.config)
-        archive_root = engine_runtime._settings_archive_root(transcode_root)
+        library_rows = settings_runtime.settings_library_rows_for_config(self.config)
+        remote_rows = settings_runtime.settings_remote_rows_for_config(self.config)
+        transcode_root = settings_runtime.settings_transcode_root_value(self.config)
+        archive_root = settings_runtime.settings_archive_root(transcode_root)
         host_statuses = engine_runtime._safe_collect_host_statuses(self.config)
 
         self.assertEqual(library_rows[0]["key"], "")
@@ -5556,7 +5558,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             }
         ]
 
-        remote_rows = engine_runtime._settings_remote_rows_for_config(self.config)
+        remote_rows = settings_runtime.settings_remote_rows_for_config(self.config)
 
         self.assertEqual(remote_rows[0]["schedule_profile"], "always")
         self.assertEqual(remote_rows[0]["capabilities"], ["encode_queue", "sample_calibration"])
@@ -6691,7 +6693,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 "progress": {},
             }
             payload.update(overrides)
-            result = engine_runtime._decorate_encode_job_for_scheduler(self.config, payload)
+            result = decorate_encode_job_for_scheduler(self.config, payload, engine_runtime._encode_scheduler_deps())
             assert result is not None
             return result
 
@@ -6996,7 +6998,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     )
                 )
 
-            cards = web_app._list_library_detail_cards(self.config, connection)
+            cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         matching_cards = [card for card in cards if card.prefix == "tv/show/Season 1"]
         self.assertEqual(len(matching_cards), 1)
@@ -7023,10 +7025,9 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
             )
 
-            library_cards = web_app._list_library_detail_cards(self.config, connection)
+            library_cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         self.assertEqual([card.prefix for card in library_cards], ["tv/show/Season 1"])
-        self.assertFalse(library_cards[0].details_loading)
 
     def test_library_detail_cards_keep_pending_seasons_with_negative_measured_savings(self) -> None:
         source = self._create_source_file("library-detail-larger-output.mkv")
@@ -7058,7 +7059,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
             )
 
-            cards = web_app._list_library_detail_cards(self.config, connection)
+            cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         self.assertEqual([card.prefix for card in cards], ["tv/show/Season 2"])
         self.assertEqual(cards[0].known_saved_bytes, -1024)
@@ -7091,7 +7092,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     "scope_lifecycle_payload_from_decisions",
                     side_effect=capture_payload,
             ):
-                cards = web_app._list_library_detail_cards(self.config, connection)
+                cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         self.assertEqual(
             decision_counts,
@@ -7125,8 +7126,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     .values(rel_path=rel_path, parent_dir=rel_path.rsplit("/", 1)[0])
                 )
 
-            self.assertEqual(engine_runtime._folder_series_context("tv/show/Season 2"), {"prefix": "tv/show", "title": "show"})
-            self.assertIsNone(engine_runtime._folder_series_context("tv/show"))
+            self.assertEqual(series_context_for_prefix("tv/show/Season 2"), {"prefix": "tv/show", "title": "show"})
+            self.assertIsNone(series_context_for_prefix("tv/show"))
             self.assertEqual(engine_runtime._folder_encode_candidate_count(connection, self.config, "tv/show/Season 2"), 0)
             self.assertEqual(engine_runtime._folder_encode_candidate_count(connection, self.config, "tv/show"), 1)
 
@@ -7180,7 +7181,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
             )
 
-            cards = web_app._list_library_detail_cards(self.config, connection)
+            cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         matching_cards = [card for card in cards if card.prefix == "tv/show/Season 5"]
         self.assertEqual(len(matching_cards), 1)
@@ -7235,10 +7236,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 return 300 * 1024 * 1024
 
             with (
-                    patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
-                    patch.object(web_app, "_estimate_savings_bytes", autospec=True, side_effect=fake_estimate_savings),
+                    patch.object(engine_runtime, "_age_days", autospec=True, return_value=42.0),
+                    patch.object(engine_runtime, "_estimate_savings_bytes", autospec=True, side_effect=fake_estimate_savings),
             ):
-                cards = web_app._list_library_detail_cards(self.config, connection)
+                cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
             self.assertEqual([card.prefix for card in cards], ["tv/show/Season B", "tv/show/Season A"])
 
@@ -7286,10 +7287,10 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
 
             with (
-                    patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
-                    patch.object(web_app, "_estimate_savings_bytes", autospec=True, return_value=0),
+                    patch.object(engine_runtime, "_age_days", autospec=True, return_value=42.0),
+                    patch.object(engine_runtime, "_estimate_savings_bytes", autospec=True, return_value=0),
             ):
-                cards = web_app._list_library_detail_cards(self.config, connection)
+                cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
             self.assertEqual([card.prefix for card in cards], ["tv/show/Season C", "tv/show/Season D"])
 
@@ -7332,7 +7333,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
 
             with (
-                    patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
+                    patch.object(engine_runtime, "_age_days", autospec=True, return_value=42.0),
                     patch.object(
                         web_app,
                         "_estimate_savings_bytes",
@@ -7340,7 +7341,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                         side_effect=[50 * 1024 * 1024, 2 * 1024 * 1024 * 1024],
                     ),
             ):
-                cards = web_app._list_library_detail_cards(self.config, connection)
+                cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
             self.assertEqual([card.prefix for card in cards], ["tv/show/Season A", "tv/show/Season B"])
 
@@ -7386,8 +7387,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     )
                 )
 
-            with patch.object(web_app, "_estimate_savings_bytes", autospec=True, return_value=0):
-                cards = web_app._list_library_detail_cards(self.config, connection)
+            with patch.object(engine_runtime, "_estimate_savings_bytes", autospec=True, return_value=0):
+                cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         matching_cards = [card for card in cards if card.prefix == "tv/show/Season 6"]
         self.assertEqual(len(matching_cards), 1)
@@ -7437,7 +7438,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     )
                 )
 
-            cards = web_app._list_library_detail_cards(self.config, connection)
+            cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         matching_cards = [card for card in cards if card.prefix == "tv/show/Season 1"]
         self.assertEqual(len(matching_cards), 1)
@@ -7470,7 +7471,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             cards = folder_cards_runtime.list_folder_cards(
                 connection,
                 minimum_recommended_savings_bytes=100 * 1024 * 1024,
-                folder_group=web_app._folder_group,
+                folder_group=engine_runtime._folder_group,
                 age_days=lambda _path: 1.0,
                 estimate_savings_bytes=Mock(return_value=2 * 1024 * 1024 * 1024),
                 review_badge_for_prefix=Mock(return_value={"label": "Approved draft", "tone": "ok"}),
@@ -7506,7 +7507,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             cards = folder_cards_runtime.list_folder_cards(
                 connection,
                 minimum_recommended_savings_bytes=100 * 1024 * 1024,
-                folder_group=web_app._folder_group,
+                folder_group=engine_runtime._folder_group,
                 age_days=lambda _path: 1.0,
                 estimate_savings_bytes=Mock(return_value=2 * 1024 * 1024 * 1024),
                 review_badge_for_prefix=Mock(return_value={"label": "Approved draft", "tone": "ok"}),
@@ -7540,7 +7541,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             cards = folder_cards_runtime.list_folder_cards(
                 connection,
                 minimum_recommended_savings_bytes=100 * 1024 * 1024,
-                folder_group=web_app._folder_group,
+                folder_group=engine_runtime._folder_group,
                 age_days=age_days,
                 estimate_savings_bytes=Mock(return_value=200 * 1024 * 1024),
                 review_badge_for_prefix=Mock(return_value={"label": None, "tone": None}),
@@ -8606,7 +8607,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     .values(**update_values)
                 )
 
-            cards = web_app._list_library_detail_cards(self.config, connection)
+            cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         matching_cards = [card for card in cards if card.prefix == "tv/show/Season 2"]
         self.assertEqual(len(matching_cards), 1)
@@ -8654,8 +8655,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             )
 
             fallback_bytes = 425_000_000
-            with patch.object(web_app, "_estimate_savings_bytes", return_value=fallback_bytes):
-                cards = web_app._list_library_detail_cards(self.config, connection)
+            with patch.object(engine_runtime, "_estimate_savings_bytes", return_value=fallback_bytes):
+                cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         matching_cards = [card for card in cards if card.prefix == "tv/show/Season 3"]
         self.assertEqual(len(matching_cards), 1)
@@ -8710,7 +8711,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     .values(**update_values)
                 )
 
-            cards = web_app._list_library_detail_cards(self.config, connection)
+            cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         matching_cards = [card for card in cards if card.prefix == "tv/show/Season 4"]
         self.assertEqual(len(matching_cards), 1)
@@ -8757,7 +8758,7 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
             )
 
-            cards = web_app._list_library_detail_cards(self.config, connection)
+            cards = engine_runtime._list_library_detail_cards(self.config, connection)
 
         matching_cards = [card for card in cards if card.prefix == "tv/show/Season 2"]
         self.assertEqual(len(matching_cards), 1)
@@ -10798,11 +10799,11 @@ raise SystemExit(0)
         )
 
         self.assertEqual(
-            web_app._folder_review_badge(self.config, "tv/show-ready"),
+            engine_runtime._folder_review_badge(self.config, "tv/show-ready"),
             {"label": "Ready to review", "tone": "attention"},
         )
         self.assertEqual(
-            web_app._folder_review_badge(self.config, "tv/show-refresh"),
+            engine_runtime._folder_review_badge(self.config, "tv/show-refresh"),
             {"label": "Refresh review", "tone": "warning"},
         )
 
@@ -10814,7 +10815,7 @@ raise SystemExit(0)
         )
 
         self.assertEqual(
-            web_app._folder_review_badge(self.config, "tv/show-plan"),
+            engine_runtime._folder_review_badge(self.config, "tv/show-plan"),
             {
                 "label": "Sample plan ready",
                 "tone": "attention",
@@ -10873,7 +10874,7 @@ raise SystemExit(0)
             )
 
             self.assertEqual(
-                web_app._folder_review_badge(self.config, "tv/show", connection),
+                engine_runtime._folder_review_badge(self.config, "tv/show", connection),
                 {
                     "label": "Sample running",
                     "tone": "attention",
@@ -10905,7 +10906,7 @@ raise SystemExit(0)
             )
 
             self.assertEqual(
-                web_app._folder_review_badge(self.config, "tv/show", connection),
+                engine_runtime._folder_review_badge(self.config, "tv/show", connection),
                 {
                     "label": "Sample failed",
                     "tone": "warning",
@@ -10942,7 +10943,7 @@ raise SystemExit(0)
             )
 
             self.assertEqual(
-                web_app._folder_review_badge(self.config, "tv/show", connection),
+                engine_runtime._folder_review_badge(self.config, "tv/show", connection),
                 {
                     "label": "Needs attention",
                     "tone": "warning",
@@ -11002,7 +11003,7 @@ raise SystemExit(0)
                 job_payload("latest-attention", "tv/latest", "needs_attention", latest_attention_at),
             )
 
-            badges = web_app._folder_needs_attention_badges(connection)
+            badges = engine_runtime._folder_needs_attention_badges(connection)
 
         self.assertNotIn("tv/stale", badges)
         self.assertEqual(
@@ -11094,15 +11095,6 @@ raise SystemExit(0)
 
         self.assertEqual(selected_key, "cbusillo@m1-mini")
         recovery_supported.assert_called_once_with(self.config, host_config, status)
-
-    def test_sample_host_choices_fall_back_past_offline_host_to_recoverable_host(self) -> None:
-        choices = [
-            {"key": "offline", "available": False},
-            {"key": "recoverable", "available": True, "storage_recovery_available": True},
-        ]
-
-        self.assertEqual(engine_runtime._sample_host_key_from_choices("", choices), "recoverable")
-        self.assertEqual(engine_runtime._sample_host_key_from_choices("explicit", choices), "explicit")
 
     def test_resolve_sample_host_defers_storage_recovery_to_worker(self) -> None:
         host_config = {
@@ -18770,7 +18762,7 @@ raise SystemExit(0)
         ), patch(
                 "mediaforce.ops.engine_runtime._safe_collect_host_statuses", safe_collect_mock
         ), patch(
-                "mediaforce.web.app.backfill_quality_search_observations",
+                "mediaforce.ops.engine_runtime.backfill_quality_search_observations",
                 observation_backfill_mock,
         ), patch(
                 "mediaforce.ops.engine_runtime._active_calibration_process_controllers",
@@ -18880,7 +18872,7 @@ raise SystemExit(0)
         ), patch("mediaforce.ops.engine_runtime._start_encode_queue_worker"), patch(
                 "mediaforce.ops.engine_runtime._safe_collect_host_statuses", Mock(return_value=[])
         ), patch(
-                "mediaforce.web.app.backfill_quality_search_observations",
+                "mediaforce.ops.engine_runtime.backfill_quality_search_observations",
                 _tracking_backfill,
         ):
             app = web_app.create_app(self.config.paths.config_path)
@@ -22613,7 +22605,7 @@ raise SystemExit(0)
                 return stored
 
             working = resync()
-            badge = web_app._folder_needs_attention_badges(connection).get("tv/show")
+            badge = engine_runtime._folder_needs_attention_badges(connection).get("tv/show")
             working_state = workflow_state_runtime._load_encode_job_state(connection, scope).overlapping[:2]
 
             def complete(*indexes: int) -> None:
@@ -25174,8 +25166,8 @@ raise SystemExit(0)
             )
             with patch.object(engine_runtime, "_load_calibration_state", side_effect=show.load_calibration), \
                     patch.object(engine_runtime, "_load_advice_state", return_value=None):
-                cards = {card.prefix: card for card in web_app._list_library_detail_cards(show.config, connection)}
-        status = dashboard_payloads.folder_status_payload(
+                cards = {card.prefix: card for card in engine_runtime._list_library_detail_cards(show.config, connection)}
+        status = folder_status.folder_status_payload(
             show.config,
             prefix,
             load_exact_job_state=lambda *_args: None,
@@ -26475,7 +26467,7 @@ raise SystemExit(0)
                 ),
             )
 
-        payload = dashboard_payloads.folder_status_payload(
+        payload = folder_status.folder_status_payload(
             self.config,
             "tv/show",
             load_exact_job_state=engine_runtime._load_job_state,
@@ -26500,7 +26492,7 @@ raise SystemExit(0)
             "blockers": [],
         }
 
-        dashboard_payloads._apply_staged_access_to_workflow(
+        folder_status._apply_staged_access_to_workflow(
             workflow,
             {
                 "counts": {
@@ -26533,7 +26525,7 @@ raise SystemExit(0)
             "blockers": [],
         }
 
-        dashboard_payloads._apply_staged_access_to_workflow(
+        folder_status._apply_staged_access_to_workflow(
             workflow,
             {"counts": {"unvalidated": 1, "not_started": 49}},
         )
@@ -26597,7 +26589,7 @@ raise SystemExit(0)
                 )
             )
 
-        payload = dashboard_payloads.folder_status_payload(
+        payload = folder_status.folder_status_payload(
             self.config,
             "tv/show",
             load_exact_job_state=engine_runtime._load_job_state,
@@ -26654,7 +26646,7 @@ raise SystemExit(0)
                     },
                 )
 
-        payload = dashboard_payloads.folder_status_payload(
+        payload = folder_status.folder_status_payload(
             self.config,
             "tv/show/Season 1",
             load_exact_job_state=engine_runtime._load_job_state,
@@ -26883,7 +26875,7 @@ raise SystemExit(0)
                 self._staging_path("status-ready-to-validate.mkv"),
             )
 
-        payload = dashboard_payloads.folder_status_payload(
+        payload = folder_status.folder_status_payload(
             self.config,
             "tv/show",
             load_exact_job_state=engine_runtime._load_job_state,
@@ -26910,7 +26902,7 @@ raise SystemExit(0)
                 rel_path="other/Foo.mkv",
             )
 
-        payload = dashboard_payloads.folder_status_payload(
+        payload = folder_status.folder_status_payload(
             self.config,
             "other/Foo.mkv",
             load_exact_job_state=lambda _connection, _config, _prefix: None,

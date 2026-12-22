@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
-from test_web_route_security import _get_response, _json_request, _route_endpoint
+from test_web_route_security import _json_request, _route_endpoint
 from test_page_state import _review_ready
 from sqlalchemy import create_engine, select
 from test_content_kinds import _admit_historical_original, _fingerprint, _item as _content_item, _save_probe
@@ -18,7 +18,7 @@ from test_content_kinds import _admit_historical_original, _fingerprint, _item a
 from mediaforce.core.config import ConfigPaths, MediaforceConfig, upsert_runtime_folder_policy_override
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
 from mediaforce.core.db_tables import animation_sorts, calibration_jobs, encode_jobs, library_item_evidence_state, library_items, metadata, motion_keep_decisions, series_metadata, source_measurements, \
-    source_transitions, staged_artifacts
+    staged_artifacts
 from mediaforce.encoding.encode_queue import DEFAULT_QUEUE_NAME, clear_terminal_encode_jobs_for_prefix, encode_run_manifest_files, \
     encode_run_manifest_rel_paths, load_encode_job, save_encode_job, save_queue_state
 from mediaforce.encoding.free_space import ReservePreflight
@@ -27,14 +27,15 @@ from mediaforce.encoding.encode_runtime import CONTROLLER_RESTART_STOP_REASON, K
 from mediaforce.library.animation_probe import ANIMATION_PROBE
 from mediaforce.library.calculation_reuse import LibraryCalculations
 from mediaforce.library.content_kinds import look_group
-from mediaforce.library.source_evidence import append_measurement, append_version
+from mediaforce.library.source_evidence import append_measurement
 from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.encoding.staging import FAR_BELOW_PREDICTION_CHECK
 from mediaforce.encoding.episode_progress import load_season_episode_progress
 from mediaforce.tuning.samples import approve_sample, kind_sample_candidates, sample_moments
 from mediaforce.encoding.folder_actions import queue_folder_encode_action
 from mediaforce.tuning.folder_state import save_calibration_state
-from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards
+from mediaforce.library.page_state import library_file_sample_cards
+from mediaforce.web.runtime.app_window import app_window_payload
 from mediaforce.web.routes.app_window import register_app_window_routes
 from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash, review_gate
 from mediaforce.tuning.kind_approvals import APPROVABLE_KINDS, APPROVAL_NOT_CURRENT_CODE, KIND_IS_ONE_TIME_CODE, \

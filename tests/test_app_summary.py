@@ -401,7 +401,7 @@ def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
     monkeypatch.setattr(app_summary, "DETAIL_PROBE_INTERVAL", 0)
     monkeypatch.setattr(app_summary, "OBSERVATION_INTERVAL", 0)
     preparations = SamplePreparations()
-    monkeypatch.setattr("mediaforce.web.app.SamplePreparations", lambda: preparations)
+    monkeypatch.setattr("mediaforce.ops.engine_actions.SamplePreparations", lambda: preparations)
     prefix = "tv/Show/Season 1"
     topic = f"sample/{prefix}"
     with open_db(window_config.paths.db_path) as writer:

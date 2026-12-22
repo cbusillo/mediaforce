@@ -19,7 +19,7 @@ from test_web_route_security import _get_response, _json_request, _route_endpoin
 
 from mediaforce.core.config import MediaforceConfig, load_config
 from mediaforce.tuning.compression_intent import CompressionIntentV1
-from mediaforce.ops import engine_runtime
+from mediaforce.ops import engine_actions, engine_runtime
 from mediaforce.web import app as web_app
 from mediaforce.web.app import create_app
 from mediaforce.core.db import DBClient, open_db
@@ -35,7 +35,8 @@ from mediaforce.library.evidence_queue import evidence_queue_summary
 from mediaforce.library.replacement_state import record_movie_search, record_replacement, requested_movie_folders
 from mediaforce.hosts import host_status
 from mediaforce.tuning.samples import SAMPLE_REMAKE_LIMIT, samples_to_remake
-from mediaforce.web.runtime.app_window import app_window_payload, library_file_sample_cards, space_saved_facts, tv_title_facts
+from mediaforce.library.page_state import library_file_sample_cards
+from mediaforce.web.runtime.app_window import app_window_payload, space_saved_facts, tv_title_facts
 from mediaforce.hosts.host_runtime import running_encode_jobs_for_hosts
 from mediaforce.encoding.encode_scheduler import format_eta_seconds
 
@@ -978,7 +979,7 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
                 patch.object(engine_runtime, "_safe_collect_host_statuses", return_value=[]), patch.object(web_app, "learn_controller_smb_mounts"), \
                 patch.object(web_app, "migrate_config_state"), patch.object(web_app, "reserve_mediaforce_database_identity"), \
                 patch.object(engine_runtime, "_refresh_metric_support"), patch.object(web_app, "purge_transient_artifacts"), \
-                patch.object(web_app, "make_sample", return_value={"ok": True}) as make:
+                patch.object(engine_actions, "make_sample", return_value={"ok": True}) as make:
             async with app.router.lifespan_context(app):
                 sweep = workers.call_args.kwargs["sample_remake_sweep"]
                 sweep()
@@ -1131,14 +1132,13 @@ def test_reconciliation_during_a_stalled_summary_read_waits_for_post_action_fact
 
     from starlette.types import Message
     from test_release_work import request_over_http
-    from mediaforce.web import app as web_app
 
     with open_db(window_config.paths.db_path):
         pass
     app = create_app(window_config.paths.config_path)
     read_window = _route_endpoint(app, "/api/app/summary", "GET")
     release, reading = Event(), Event()
-    original = web_app._list_library_detail_cards
+    original = engine_runtime._list_library_detail_cards
 
     def stalled(*args: Any, **kwargs: Any) -> Any:
         reading.set()
@@ -1147,7 +1147,7 @@ def test_reconciliation_during_a_stalled_summary_read_waits_for_post_action_fact
         return original(*args, **kwargs)
 
     async def check() -> None:
-        with patch.object(web_app, "_list_library_detail_cards", side_effect=stalled) as calculate:
+        with patch.object(engine_runtime, "_list_library_detail_cards", side_effect=stalled) as calculate:
             try:
                 with patch("mediaforce.web.routes.app_summary.FACT_WAIT_SECONDS", 0.05):
                     first = asyncio.create_task(read_window())
@@ -1463,7 +1463,8 @@ def test_library_rebuilds_when_an_acquisition_hold_expires(window_config: Mediaf
     async def check() -> None:
         nonlocal now
         try:
-            with patch.object(web_app, "datetime", Clock), patch.object(app.state.summary_read, "_now", lambda: now):
+            with (patch.object(web_app, "datetime", Clock), patch.object(engine_actions, "datetime", Clock),
+                  patch.object(app.state.summary_read, "_now", lambda: now)):
                 before = await app.state.summary_read.response(name="library-tv")
                 summary = await app.state.summary_read.response()
                 assert datetime.fromisoformat(before.headers["X-Mediaforce-Valid-Until"]) == expected
@@ -1594,7 +1595,7 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
                 host_json="{}", policy_json="{}", sample_item_json="{}", created_at=NOW, updated_at=NOW, finished_at=NOW,
             ))
         config = load_config(window_config.paths.config_path)
-        cards = library_file_sample_cards(db, config, web_app._page_state_sources(), set())
+        cards = library_file_sample_cards(db, config, engine_runtime._page_state_sources(), set())
         assert {card["prefix"]: card["show"] for card in cards} == {prefix: titles[prefix] for prefix in (collection, second_collection)}
     work = json.loads(_get_response(app, "/api/app/summary").body)["facts"]["work"]
     assert {row["prefix"]: row["show"] for row in work["running_seasons"]} == {card["prefix"]: card["show"] for card in cards}

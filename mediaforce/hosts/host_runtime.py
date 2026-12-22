@@ -497,17 +497,6 @@ def _recover_host_mounts(
     return fresh_host_status_for_key(config, host_key) or status
 
 
-def stop_encode_host_if_configured(host_payload: dict[str, Any] | None, *,
-                                   lifecycle_command_timeout_seconds: int) -> None:
-    host = object_dict(host_payload)
-    stop_command = host_lifecycle_stop_command(host)
-    if not stop_command:
-        return
-    result = run_host_lifecycle_command(host, stop_command, timeout=lifecycle_command_timeout_seconds)
-    if result.returncode != 0:
-        raise RuntimeError(lifecycle_command_error_detail(result, "host stop command failed"))
-
-
 def default_sample_host_key(
         config: MediaforceConfig,
         *,
@@ -551,18 +540,6 @@ def sample_calibration_host_statuses(config: MediaforceConfig, *, safe_collect_s
         if "sample_calibration" in capabilities:
             hosts.append(status)
     return hosts
-
-
-def sample_host_options(
-        config: MediaforceConfig,
-        *,
-        safe_collect_statuses: Any,
-        schedule_fields_for_host: Any | None = None,
-) -> list[dict[str, Any]]:
-    return sample_host_options_from_statuses(
-        sample_calibration_host_statuses(config, safe_collect_statuses=safe_collect_statuses),
-        schedule_fields_for_host=schedule_fields_for_host,
-    )
 
 
 def sample_host_options_from_statuses(

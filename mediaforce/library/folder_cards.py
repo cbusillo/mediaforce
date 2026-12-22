@@ -45,7 +45,6 @@ class FolderCard:
     workflow_state: WorkflowPayload | None = None
     lifecycle: dict[str, object] | None = None
     media_scope: dict[str, object] | None = None
-    details_loading: bool = False
     estimate_unavailable_count: int = 0
     page_state: dict[str, object] | None = None
 
@@ -531,16 +530,6 @@ def _history_video_codec_key(codec: object) -> str | None:
     if canonical == "unknown":
         return None
     return canonical
-
-
-def _age_multiplier(age_days: float) -> float:
-    if age_days >= 3650:
-        return 1.35
-    if age_days >= 1825:
-        return 1.25
-    if age_days >= 730:
-        return 1.15
-    return 1.0
 
 
 def _age_days_from_mtime_ns(value: object) -> float | None:

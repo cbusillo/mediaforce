@@ -142,6 +142,8 @@ retain their controller checks.
 
 ### `mediaforce/ops/`
 
+- `engine_actions.py` owns queue admission, background sample preparation,
+  automatic publication and the recovery actions both workers and routes use.
 - `engine_runtime.py` assembles the queue workers, host coordinators and
   scan services, including process registration, startup and shutdown.
 - `settings_runtime.py` validates and persists the controller's settings.

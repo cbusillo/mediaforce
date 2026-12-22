@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from mediaforce.core.db import DBClient, open_readonly_db
-from mediaforce.core.media_storage import _probe_detail_paths, watched_media_files
+from mediaforce.core.media_storage import probe_detail_paths, watched_media_files
 from mediaforce.core.utils import file_stat_signature
 from mediaforce.library.calculation_reuse import LibraryCalculations
 
@@ -263,7 +263,7 @@ class AppSummaryRead:
         return response
 
     async def _probe_details(self, watched: dict[str, dict[Path, object]]) -> None:
-        current = await run_in_threadpool(_probe_detail_paths, {path for files in watched.values() for path in files})
+        current = await run_in_threadpool(probe_detail_paths, {path for files in watched.values() for path in files})
         for name, previous in watched.items():
             topic = self._topics.get(name)
             if topic is not None and topic.read.files is previous:

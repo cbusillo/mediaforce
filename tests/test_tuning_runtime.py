@@ -18,6 +18,7 @@ from storage_outage import storage_outage
 from sqlalchemy import select
 
 from mediaforce.ops import engine_runtime
+from mediaforce.advising.folder_tuning_runtime import planned_audio_review_context
 from mediaforce.advisor import (
     RUN_VERDICT_PROMPT_VERSION,
     REVIEW_ARTIFACT_CRITIQUE_PROMPT_VERSION,
@@ -67,8 +68,9 @@ from mediaforce.tuning.calibration_jobs import list_queue_summary, load_job, \
     load_latest_failed_target_size_sample_job, sample_failures_in_a_row, save_job, update_job_telemetry
 from mediaforce.tuning.compression_intent import CompressionIntentV1
 from mediaforce.tuning.target_size_search import TargetSizeSearchError
-from mediaforce.web.app import _folder_display_policy, _request_triggers_periodic_cleanup
-from mediaforce.ops.engine_runtime import _build_multimodal_review_pack, _maybe_seed_baseline_policy, _build_tuning_runtime_toolbelt, _run_periodic_cleanup, _multimodal_review_pack_public_view, _operator_requested_experiment, _planned_audio_review_context, _review_pack_dir, _upsert_override
+from mediaforce.web.app import _request_triggers_periodic_cleanup
+from mediaforce.ops.engine_runtime import _folder_display_policy
+from mediaforce.ops.engine_runtime import _build_multimodal_review_pack, _maybe_seed_baseline_policy, _build_tuning_runtime_toolbelt, _run_periodic_cleanup, _multimodal_review_pack_public_view, _operator_requested_experiment, _review_pack_dir, _upsert_override
 from mediaforce.encoding.archive_cleanup import BackupDeletion, archive_cleanup_summary, clear_archive_cleanup_action
 from mediaforce.tuning.calibration_runtime import CalibrationRunDeps, calibration_completion_status, \
     run_calibration_job
@@ -1223,7 +1225,6 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertFalse(result["archive_cleanup"]["has_cleanup"])
 
     def test_deleting_backups_records_removal_so_the_folder_is_cleaned(self) -> None:
-        from mediaforce.web import app as web_app
 
         for episode in ("Episode 01.mkv", "Episode 02.mkv"):
             self._insert_promoted_artifact(
@@ -1240,12 +1241,12 @@ class TuningRuntimeTests(unittest.TestCase):
         )
         with open_db(self.config.paths.db_path) as connection:
             recorded = record_deleted_original_backups(
-                connection, removed_paths, folder_group=web_app._folder_group,
+                connection, removed_paths, folder_group=engine_runtime._folder_group,
             )
             repeated = record_deleted_original_backups(
-                connection, removed_paths, folder_group=web_app._folder_group,
+                connection, removed_paths, folder_group=engine_runtime._folder_group,
             )
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime._folder_group)
 
         self.assertEqual(result["removed_count"], 2)
         self.assertEqual((recorded, repeated), (2, 0))
@@ -1268,7 +1269,6 @@ class TuningRuntimeTests(unittest.TestCase):
             self.assertEqual(sample_failures_in_a_row(connection, "tv/Show", limit=1), 1)
 
     def test_completed_folders_groups_promoted_folders_and_active_backups(self) -> None:
-        from mediaforce.web import app as web_app
 
         self._insert_promoted_artifact(
             rel_path="tv/Example Show/Season 1/Episode 01.mkv",
@@ -1291,7 +1291,7 @@ class TuningRuntimeTests(unittest.TestCase):
         )
 
         with open_db(self.config.paths.db_path) as connection:
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime._folder_group)
 
         first, second = folders
         self.assertEqual(first.prefix, "tv/Example Show/Season 1")
@@ -1302,7 +1302,6 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(second.archived_backup_count, 0)
 
     def test_completed_folders_ignores_archived_paths_outside_active_archive_root(self) -> None:
-        from mediaforce.web import app as web_app
 
         self._insert_promoted_artifact(
             rel_path="tv/Example Show/Season 1/Episode 01.mkv",
@@ -1321,7 +1320,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 .where(staged_artifacts.c.library_item_id == 1)
             )
             connection.commit()
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime._folder_group)
 
         self.assertEqual(folders[0].archived_backup_count, 0)
         self.assertTrue(outside_archive.is_file())
@@ -8407,7 +8406,7 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(decision_defaults["max_height"], 1080)
 
     def test_planned_audio_review_context_uses_planner_primary_audio_track(self) -> None:
-        context = _planned_audio_review_context(
+        context = planned_audio_review_context(
             sample_item={
                 "audio_summary": [
                     {"codec_name": "commentary", "channels": 2, "language": "spa", "default": 1, "index": 1},
@@ -8430,7 +8429,7 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertEqual(context["target_bitrate"], "224k")
 
     def test_planned_audio_review_context_marks_copy_vs_transcode(self) -> None:
-        transcode_context = _planned_audio_review_context(
+        transcode_context = planned_audio_review_context(
             sample_item={"audio_summary": [{"codec_name": "eac3", "channels": 6, "language": "eng"}]},
             current_policy={
                 "audio": {
@@ -8440,7 +8439,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 }
             },
         )
-        copy_context = _planned_audio_review_context(
+        copy_context = planned_audio_review_context(
             sample_item={"audio_summary": [{"codec_name": "aac", "channels": 2, "language": "eng"}]},
             current_policy={
                 "audio": {

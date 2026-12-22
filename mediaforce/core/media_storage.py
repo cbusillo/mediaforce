@@ -94,5 +94,5 @@ def _probe_inputs(probe: MediaPathProbe) -> object:
     return file_stat_signature(probe.info) if probe.info is not None else probe.problem
 
 
-def _probe_detail_paths(paths: Collection[Path]) -> dict[Path, object]:
+def probe_detail_paths(paths: Collection[Path]) -> dict[Path, object]:
     return {path: _probe_inputs(probe_media_path(path)) for path in paths}

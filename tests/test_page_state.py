@@ -19,8 +19,7 @@ from mediaforce.encoding.encode_queue import load_latest_encode_job
 from mediaforce.library.workflow_state import EncodeEligibility, build_folder_workflow_state
 from mediaforce.tuning.calibration_jobs import list_queue_summary, save_job
 from mediaforce.ops import engine_runtime
-from mediaforce.web import app as web_app
-from mediaforce.web.runtime import dashboard_payloads
+from mediaforce.library import folder_status
 from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
 from mediaforce.library.page_state import PageStateFacts, PageStateSources, card_page_states, \
     decide_page_state, folder_page_state, title_workflow
@@ -626,7 +625,7 @@ def test_case_4_a_seasons_sample_state_ignores_an_episodes_sample(config: Mediaf
         _insert_item(connection, EPISODE)
         _insert_sample_job(connection, "episode-sample", prefix=EPISODE, status="running", finished_at=None)
         connection.commit()
-    status = dashboard_payloads.folder_status_payload(
+    status = folder_status.folder_status_payload(
         config,
         SEASON,
         load_exact_job_state=engine_runtime._load_job_state,
@@ -698,7 +697,7 @@ def test_library_cards_carry_the_page_state(config: MediaforceConfig, monkeypatc
     with open_db(config.paths.db_path) as connection:
         _insert_item(connection, f"{SEASON}/episode.mkv")
         connection.commit()
-        cards = web_app._list_library_detail_cards(config, connection)
+        cards = engine_runtime._list_library_detail_cards(config, connection)
 
     assert [(card.prefix, (card.page_state or {}).get("key")) for card in cards] == [(SEASON, "ready_to_make")]
 

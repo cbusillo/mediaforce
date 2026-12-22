@@ -5,12 +5,12 @@ from pathlib import Path
 
 from sqlalchemy import event, select
 
+from mediaforce.ops import engine_runtime
 from mediaforce.core.db import DBClient, open_db, reset_engine_cache
 from mediaforce.core.db_tables import library_items
 from mediaforce.library.media_scopes import MediaScopeConflict, media_group_scope_for_rel_path, \
     media_scope_from_prefix, path_matches_scope, resolve_media_scope, resolve_media_scopes, \
     scope_prefix_overlap_filter, scope_rel_path_filter, scopes_overlap, tv_series_scope_for_rel_path
-from mediaforce.web import app as web_app
 
 
 class MediaScopeTests(unittest.TestCase):
@@ -52,23 +52,23 @@ class MediaScopeTests(unittest.TestCase):
 
     def test_web_grouping_preserves_tv_and_exposes_exact_root_files(self) -> None:
         self.assertEqual(
-            web_app._folder_group("tv/Show/Season 2/Episode 1.mkv"),
+            engine_runtime._folder_group("tv/Show/Season 2/Episode 1.mkv"),
             ("tv/Show/Season 2", "Show · Season 2", "Show", "Season"),
         )
         self.assertEqual(
-            web_app._folder_group("movies/Foo.mkv"),
+            engine_runtime._folder_group("movies/Foo.mkv"),
             ("movies/Foo.mkv", "Foo", "Movies", "Title"),
         )
         self.assertEqual(
-            web_app._folder_group("other/Concert.mkv"),
+            engine_runtime._folder_group("other/Concert.mkv"),
             ("other/Concert.mkv", "Concert", "Other", "File"),
         )
         self.assertEqual(
-            web_app._folder_group("tv/Show/Episode 1.mkv"),
+            engine_runtime._folder_group("tv/Show/Episode 1.mkv"),
             ("tv/Show/Episode 1.mkv", "Episode 1", "TV", "File"),
         )
         self.assertEqual(
-            web_app._folder_group("tv/Show/Season 2/Extras/Clip.mkv"),
+            engine_runtime._folder_group("tv/Show/Season 2/Extras/Clip.mkv"),
             ("tv/Show/Season 2", "Show · Season 2", "Show", "Season"),
         )
 

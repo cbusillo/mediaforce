@@ -3,6 +3,16 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, get_args
 
+from pathlib import PurePosixPath
+
+from sqlalchemy import select
+
+from mediaforce.core.db_tables import calibration_jobs, library_items
+from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
+from mediaforce.library.media_identity import file_identity
+from mediaforce.library.media_scopes import catalog_media_names, media_scope_from_prefix
+from mediaforce.library.motion_keep_state import kept_original_clause
+from mediaforce.library.workflow_state import build_folder_workflow_states_for_scopes
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient
 from mediaforce.core.type_defs import object_dict, object_list
@@ -728,3 +738,57 @@ def _failure_from_error(error: Any) -> FailureKind:
     if "stopped" in normalized:
         return "stopped"
     return "other"
+
+
+def catalog_title_cards(
+        connection: DBClient, config: MediaforceConfig, sources: PageStateSources,
+        titles: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    workflows = [(title["prefix"], title_workflow(title, title.get("workflow_state") or {}), None) for title in titles]
+    states = card_page_states(connection, config, workflows, sources)
+    file_name = catalog_media_names(connection, config.library_type_map)
+    cards = []
+    for title in titles:
+        state = states[title["prefix"]]
+        card: dict[str, Any] = {**title, "page_state": state}
+        if title.get("scope_mode") in {"exact_file", "single_file", "folder"}:
+            card["title"] = file_name(title["prefix"], folder=title["scope_mode"] == "folder")
+        if state["key"] == "needs_file_choice":
+            card["file_choice_names"] = {member["prefix"]: file_name(member["prefix"]) for member in title.get("members", [])
+                                         if member["role"] in {"extra", "uncertain"} and (member.get("workflow_state") or {}).get("state") == "held"}
+        cards.append(card)
+    return cards
+
+
+def library_file_sample_cards(
+        connection: DBClient, config: MediaforceConfig, sources: PageStateSources, title_prefixes: set[str],
+) -> list[dict[str, Any]]:
+    types = config.library_type_map
+    sampled = connection.execute(select(calibration_jobs.c.prefix).where(calibration_jobs.c.lane == "sample").distinct()).scalars()
+    roots = {root for root in config.source_root_map if types.get(root) in {"movie", "other"}}
+    sampled_prefixes = {prefix for prefix in sampled if prefix.partition("/")[0] in roots and prefix not in title_prefixes}
+    if not sampled_prefixes:
+        return []
+    exact: set[str] = set()
+    folders: set[str] = set()
+    roots = {prefix.partition("/")[0] for prefix in sampled_prefixes}
+    paths = connection.scalars(select(library_items.c.rel_path).where(
+        LIBRARY_ITEM_PRESENT, library_items.c.media_root.in_(roots), library_items.c.status != "promoted",
+        ~kept_original_clause(library_items.c.id),
+    ))
+    for path in paths:
+        if path in sampled_prefixes:
+            exact.add(path)
+        folders.update(parent.as_posix() for parent in PurePosixPath(path).parents if parent.as_posix() in sampled_prefixes)
+    scopes = [media_scope_from_prefix(prefix, match="exact_item" if prefix in exact else "descendants", library_types=types)
+              for prefix in sorted(exact ^ folders)]
+    if not scopes:
+        return []
+    workflows = build_folder_workflow_states_for_scopes(connection, scopes)
+    states = card_page_states(connection, config, [(scope.prefix, workflows[scope.prefix].to_payload(), None) for scope in scopes], sources)
+    file_name = catalog_media_names(connection, types)
+    return [
+        {**file_identity(scope.prefix, scope.display_title(file_name), scope.domain),
+         "page_state": states[scope.prefix]}
+        for scope in scopes
+    ]

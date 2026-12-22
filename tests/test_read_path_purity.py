@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -17,9 +18,11 @@ from starlette.routing import Match
 from mediaforce.core.config import ConfigPaths, MediaforceConfig
 from mediaforce.core.db import open_db, reset_engine_cache
 from mediaforce.core.db_tables import evidence_queue_state, scan_runs
-from mediaforce.encoding.encode_queue import load_queue_state, save_queue_state
+from mediaforce.encoding.encode_queue import load_queue_state, save_encode_job, save_queue_state
 from mediaforce.library.background_work import background_work_is_paused, set_background_work_paused
 from mediaforce.library.evidence_queue import DEFAULT_EVIDENCE_QUEUE_NAME, EvidenceQueueConflict, load_evidence_queue_state
+from mediaforce.ops.controller_deploy import require_paused_idle_dashboard
+from mediaforce.tuning.calibration_jobs import save_job, update_job_telemetry
 from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
 from mediaforce.core import tool_capabilities
@@ -218,19 +221,45 @@ class ReadPathPurityTests(unittest.TestCase):
             self.assertEqual(asyncio.run(self._read_facts(app, "savings")).status_code, 200)
 
     def test_deployment_dashboard_serves_pause_and_worker_evidence(self) -> None:
+        now = datetime.now(UTC).isoformat()
         with open_db(self.config.paths.db_path) as connection:
-            save_queue_state(connection, {**load_queue_state(connection), "is_paused": True, "updated_at": "2026-01-01T00:00:00+00:00"})
+            save_queue_state(connection, {**load_queue_state(connection), "is_paused": True, "updated_at": now})
             connection.commit()
         with patch.object(web_app, "load_config", return_value=self.config):
             app = web_app.create_app(self.config.paths.config_path)
 
-        response = self._endpoint(app, "/api/dashboard", "api_dashboard")()
-        payload = json.loads(response.body)
-        self.assertEqual(set(payload), {"scan_job", "encode_queue", "calibration_queue"})
-        self.assertTrue(payload["encode_queue"]["state"]["is_paused"])
-        self.assertEqual(payload["encode_queue"]["running_count"], 0)
-        for lane in ("sample", "full"):
-            self.assertEqual(payload["calibration_queue"][lane], {"running": [], "running_count": 0})
+        dashboard = self._endpoint(app, "/api/dashboard", "api_dashboard")
+        idle = json.loads(dashboard().body)
+        require_paused_idle_dashboard(idle)
+        self.assertNotIn("folders_preview", idle)
+
+        encode = {
+            "job_id": "encode", "prefix": "tv/Show/Season 1", "job_kind": "single", "status": "running",
+            "manifest_path": str(self.config.paths.run_manifest_dir / "encode.json"), "created_at": now,
+            "updated_at": now, "item_count": 1,
+        }
+        with open_db(self.config.paths.db_path) as connection:
+            save_encode_job(connection, encode)
+            connection.commit()
+        running = json.loads(dashboard().body)
+        self.assertEqual(running["encode_queue"]["running_count"], 1)
+        with self.assertRaises(RuntimeError):
+            require_paused_idle_dashboard(running)
+
+        sample = {"job_id": "sample", "prefix": encode["prefix"], "status": "running", "created_at": now}
+        with open_db(self.config.paths.db_path) as connection:
+            save_encode_job(connection, {**encode, "status": "completed"})
+            save_job(connection, sample)
+            update_job_telemetry(connection, sample["job_id"], heartbeat_at=now, progress={"stage": "measuring"})
+            connection.commit()
+        running = json.loads(dashboard().body)
+        self.assertEqual(running["encode_queue"]["running_count"], 0)
+        lane = running["calibration_queue"]["sample"]
+        self.assertEqual(lane["running_count"], 1)
+        self.assertEqual(lane["running"][0]["job_id"], sample["job_id"])
+        self.assertEqual(lane["running"][0]["progress"]["stage"], "measuring")
+        with self.assertRaises(RuntimeError):
+            require_paused_idle_dashboard(running)
 
     def test_the_local_api_does_not_serve_the_browser_schema_ui(self) -> None:
         with patch.object(web_app, "load_config", return_value=self.config):
