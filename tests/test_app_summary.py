@@ -622,10 +622,15 @@ def test_bad_detail_config_leaves_the_other_topics_readable(database: Path) -> N
     asyncio.run(check())
 
 
-def test_detail_reuses_facts_during_another_titles_validation_retry(window_config: MediaforceConfig) -> None:
+def test_detail_reuses_facts_when_publish_only_retries(window_config: MediaforceConfig) -> None:
     prefix = "tv/Show/Season 1"
     other = "tv/Other Show/Season 1"
     db_path = window_config.paths.db_path
+    def validation(retry_after: int) -> str:
+        return json.dumps({"passed": True, "automatic_publish": {
+            "state": "waiting", "reason": "Waiting for storage", "retry_after": retry_after,
+        }})
+
     stages = {}
     with open_db(db_path) as fixture_db:
         for title in (prefix, other):
@@ -636,7 +641,7 @@ def test_detail_reuses_facts_during_another_titles_validation_retry(window_confi
             stage.write_bytes(b"finished")
             fixture_db.execute(staged_artifacts.insert().values(
                 library_item_id=stages[title], staging_path=str(stage), updated_at=NOW,
-                validation_json='{"passed":true}', validated_at=NOW,
+                validation_json=validation(10), validated_at=NOW,
             ))
     app = create_app(window_config.paths.config_path)
     observer = app.state.summary_read
@@ -654,7 +659,7 @@ def test_detail_reuses_facts_during_another_titles_validation_retry(window_confi
                 ).values(validation_json='{"passed":false}', updated_at="later"))
                 writer.execute(staged_artifacts.update().where(
                     staged_artifacts.c.library_item_id == stages[prefix],
-                ).values(updated_at="later"))
+                ).values(validation_json=validation(40), updated_at="later"))
             assert await read("item", prefix, request) is item
             assert await read("sample", prefix, request) is sample
             with open_db(db_path) as writer:

@@ -1500,8 +1500,14 @@ def create_app(
             ("starting", "running") if is_sample else ("running",),
         )).order_by(jobs.c.job_id)
 
+        validation = staged_artifacts.c.validation_json
+        validation_inputs = case(
+            (func.json_valid(validation), func.json_remove(validation, "$.automatic_publish.retry_after")),
+            else_=validation,
+        )
         staged = (
-            select(*(column for column in staged_artifacts.c if column.name != "updated_at"))
+            select(*(column for column in staged_artifacts.c if column.name not in {"updated_at", "validation_json"}),
+                   validation_inputs)
             .join(library_items, library_items.c.id == staged_artifacts.c.library_item_id)
             .where(scope_rel_path_filter(library_items.c.rel_path, prefix))
             .order_by(staged_artifacts.c.library_item_id)
