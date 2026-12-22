@@ -260,10 +260,10 @@ def test_service_reopens_its_update_app_after_it_exits(bundle_paths: LoginItemPa
     ):
         config = load_config(bundle_paths.config_path)
         monkeypatch.delenv("XPC_SERVICE_NAME", raising=False)
-        engine_runtime._start_background_workers(config)
+        engine_runtime.start_background_workers(config)
         worker_start.assert_not_called()
         monkeypatch.setenv("XPC_SERVICE_NAME", bundle_paths.label)
-        engine_runtime._start_background_workers(config)
+        engine_runtime.start_background_workers(config)
         worker_start.assert_called_once()
         check = worker_start.call_args.kwargs["process_once_fn"]
         check()

@@ -42,7 +42,7 @@ class OperatorWorkTests(unittest.TestCase):
     def test_catalog_schedule_defers_automatic_work_and_retains_a_manual_refresh(self) -> None:
         self.config.raw["remote_hosts"] = [{"host": "localhost", "mode": "local", "schedule_profile": "never"}]
         with patch("mediaforce.ops.engine_runtime._start_scan_job_thread") as start:
-            deps = engine_runtime._job_runtime_deps()
+            deps = engine_runtime.job_runtime_deps()
             with open_db(self.config.paths.db_path) as connection:
                 self.assertIsNone(maybe_schedule_scan(connection, self.config, None, deps))
                 start.assert_not_called()
@@ -1370,7 +1370,7 @@ class OperatorWorkTests(unittest.TestCase):
                 engine_runtime.SCAN_JOB_PROCESS_CONTROLLERS["stuck-scan"] = process_controller
             with self.assertLogs(web_app.LOGGER.name, level="CRITICAL") as captured:
                 with self.assertRaisesRegex(RuntimeError, "terminator returned"):
-                    engine_runtime._wait_for_scan_job_threads(
+                    engine_runtime.wait_for_scan_job_threads(
                         grace_seconds=0,
                         terminate_process=record_exit,
                     )
@@ -1390,7 +1390,7 @@ class OperatorWorkTests(unittest.TestCase):
             process_once_fn()
             process_once_fn()
 
-        with patch("mediaforce.ops.engine_runtime._refresh_host_status_cache", side_effect=lambda _config: events.append("checked")), patch(
+        with patch("mediaforce.ops.engine_runtime.refresh_host_status", side_effect=lambda _config: events.append("checked")), patch(
             "mediaforce.ops.engine_runtime.start_ready_evidence_work", side_effect=lambda *_args: events.append("start")
         ), patch("mediaforce.ops.engine_runtime.run_supervised_worker_loop", side_effect=loop):
             engine_runtime._evidence_autostart_worker_loop(config=self.config, runner=Mock(), stop_event=threading.Event())
@@ -1402,7 +1402,7 @@ class OperatorWorkTests(unittest.TestCase):
         def loop(*, process_once_fn: Callable[[], None], **_kwargs: object) -> None:
             process_once_fn()
 
-        with patch("mediaforce.ops.engine_runtime._refresh_host_status_cache", side_effect=lambda _config: stop.set()), patch(
+        with patch("mediaforce.ops.engine_runtime.refresh_host_status", side_effect=lambda _config: stop.set()), patch(
             "mediaforce.ops.engine_runtime.start_ready_evidence_work"
         ) as start, patch("mediaforce.ops.engine_runtime.run_supervised_worker_loop", side_effect=loop):
             engine_runtime._evidence_autostart_worker_loop(config=self.config, runner=Mock(), stop_event=stop)

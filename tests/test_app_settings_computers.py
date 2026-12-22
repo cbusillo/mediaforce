@@ -297,8 +297,8 @@ def test_saved_night_window_reaches_dispatch_for_only_the_selected_computer(
     )
     for hour, minute, second, allowed in [(23, 59, 59, False), (0, 0, 0, True), (4, 59, 59, True), (5, 0, 0, False)]:
         now = datetime.fromisoformat(day).replace(hour=hour, minute=minute, second=second, tzinfo=ZoneInfo("America/New_York"))
-        with open_db(config.paths.db_path) as connection, patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[status]):
-            rows = engine_runtime._host_runtime_rows(connection, config, now=now)
+        with open_db(config.paths.db_path) as connection, patch("mediaforce.ops.engine_runtime.collect_host_statuses_safely", return_value=[status]):
+            rows = engine_runtime.computer_rows(connection, config, now=now)
         assert rows[0]["queue_active"] is allowed
         assert rows[0]["finish_current_file"] is finish_current_file
         if allowed:

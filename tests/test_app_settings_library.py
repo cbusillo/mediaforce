@@ -103,8 +103,8 @@ def library_app(tmp_path: Path) -> Iterator[tuple[FastAPI, Path]]:
         patch("mediaforce.web.app.purge_transient_artifacts"),
         patch("mediaforce.ops.engine_runtime._start_calibration_queue_worker"),
         patch("mediaforce.ops.engine_runtime._start_encode_queue_worker"),
-        patch("mediaforce.ops.engine_runtime._refresh_host_status_cache", return_value=[]),
-        patch("mediaforce.ops.engine_runtime._maybe_schedule_scan"),
+        patch("mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]),
+        patch("mediaforce.ops.engine_runtime.maybe_schedule_scan"),
     ):
         yield web_app.create_app(config_path), runtime_settings_path
 
@@ -134,7 +134,7 @@ def test_genre_sound_remembers_the_first_answer(library_app: tuple[FastAPI, Path
         pass
 
     def needs_answer() -> bool:
-        with patch.object(engine_runtime, "_host_runtime_rows", return_value=[]):
+        with patch.object(engine_runtime, "computer_rows", return_value=[]):
             window = asyncio.run(_endpoint(app, "GET", "/api/app/summary")())
         return json.loads(window.body)["facts"]["work"]["needs_genre_sound_decision"]
 
@@ -431,7 +431,7 @@ def test_library_save_rescans_when_a_plex_path_in_effect_changes(
     body = _facts_body(app)
     change(body["libraries"])
 
-    with patch("mediaforce.ops.engine_runtime._maybe_schedule_scan") as schedule_scan:
+    with patch("mediaforce.ops.engine_runtime.maybe_schedule_scan") as schedule_scan:
         assert _save(app, body)[0] == 200
 
     assert schedule_scan.called is rescans
@@ -460,9 +460,9 @@ def test_saved_roots_defer_durably_instead_of_failing_when_the_controller_window
     body["libraries"][0]["folder"] = changed_root
     with patch("mediaforce.library.evidence_hosts._controller_target_matches", return_value=True), patch(
         "mediaforce.ops.engine_runtime._start_scan_job_thread"
-    ) as start, patch("mediaforce.ops.engine_runtime._refresh_host_status_cache") as refresh, patch(
-        "mediaforce.ops.engine_runtime._maybe_schedule_scan",
-        side_effect=partial(maybe_schedule_scan, deps=engine_runtime._job_runtime_deps()),
+    ) as start, patch("mediaforce.ops.engine_runtime.refresh_host_status") as refresh, patch(
+        "mediaforce.ops.engine_runtime.maybe_schedule_scan",
+        side_effect=partial(maybe_schedule_scan, deps=engine_runtime.job_runtime_deps()),
     ):
         status, result = _save(app, body)
     assert status == 200 and result["ok"]

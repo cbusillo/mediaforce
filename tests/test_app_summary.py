@@ -392,7 +392,7 @@ def test_sample_facts_follow_in_memory_preparation_and_missing_clips(
 ) -> None:
     from threading import Event
 
-    from mediaforce.ops.engine_runtime import _save_calibration_state
+    from mediaforce.ops.engine_runtime import write_calibration_state as _save_calibration_state
     from mediaforce.tuning.samples import SamplePreparations
 
     offset = 0.0

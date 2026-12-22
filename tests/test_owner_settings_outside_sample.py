@@ -105,7 +105,7 @@ def _approve_sample(config: MediaforceConfig, prefix: str, *, before_the_fix: bo
     }
     calibration["accepted_policy_hash"] = calibration_policy_hash(calibration)
     saved = policy if before_the_fix else policy_with_owner_settings(policy, config, prefix)
-    engine_runtime._upsert_override(config.paths.runtime_settings_path, prefix, saved)
+    engine_runtime.upsert_override(config.paths.runtime_settings_path, prefix, saved)
     return calibration
 
 
@@ -164,7 +164,7 @@ def _queue(
             load_job_state=lambda *_args: None,
             load_calibration_state=lambda _config, requested: calibration if requested == prefix else None,
             review_gate=lambda _calibration: {"can_confirm_full": True, "message": "Ready"},
-            upsert_override=engine_runtime._upsert_override,
+            upsert_override=engine_runtime.upsert_override,
             load_active_encode_job_for_prefix_fn=lambda *_args: None,
             clear_terminal_encode_jobs_for_prefix_fn=lambda *_args: None,
             prepare_terminal_encode_job_for_requeue_fn=lambda *_args: None,

@@ -554,7 +554,7 @@ def test_case_1_an_episodes_fresh_sample_outranks_its_older_stopped_encode(confi
                            error="Final output size missed the approved target band.")
         _insert_sample_job(connection, "sample-new", prefix=EPISODE, status="completed")
         connection.commit()
-        notice = engine_runtime._load_job_state(connection, config, EPISODE)
+        notice = engine_runtime.load_job_state(connection, config, EPISODE)
         state = _page_state(connection, config, EPISODE, {EPISODE: _review_ready()})
 
     # On main the page read the sample's order from this notice, which is gone an hour after it finished.
@@ -628,9 +628,9 @@ def test_case_4_a_seasons_sample_state_ignores_an_episodes_sample(config: Mediaf
     status = folder_status.folder_status_payload(
         config,
         SEASON,
-        load_exact_job_state=engine_runtime._load_job_state,
-        load_overlapping_job_state=engine_runtime._load_overlapping_job_state,
-        load_retryable_sample_job_state=engine_runtime._load_retryable_sample_job_state,
+        load_exact_job_state=engine_runtime.load_job_state,
+        load_overlapping_job_state=engine_runtime.load_overlapping_job_state,
+        load_retryable_sample_job_state=engine_runtime.read_retryable_sample_job,
         load_scan_status=lambda *_args, **_kwargs: None,
         load_active_encode_job_for_prefix=lambda *_args: None,
         page_state=lambda connection, prefix, workflow, integrity, lifecycle: folder_page_state(
@@ -693,11 +693,11 @@ def test_status_payload_and_card_agree(config: MediaforceConfig) -> None:
 
 
 def test_library_cards_carry_the_page_state(config: MediaforceConfig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(engine_runtime, "_load_calibration_state", lambda _config, prefix: {SHOW: _approved()}.get(prefix))
+    monkeypatch.setattr(engine_runtime, "read_calibration_state", lambda _config, prefix: {SHOW: _approved()}.get(prefix))
     with open_db(config.paths.db_path) as connection:
         _insert_item(connection, f"{SEASON}/episode.mkv")
         connection.commit()
-        cards = engine_runtime._list_library_detail_cards(config, connection)
+        cards = engine_runtime.list_library_detail_cards(config, connection)
 
     assert [(card.prefix, (card.page_state or {}).get("key")) for card in cards] == [(SEASON, "ready_to_make")]
 

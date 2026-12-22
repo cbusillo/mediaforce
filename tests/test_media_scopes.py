@@ -52,23 +52,23 @@ class MediaScopeTests(unittest.TestCase):
 
     def test_web_grouping_preserves_tv_and_exposes_exact_root_files(self) -> None:
         self.assertEqual(
-            engine_runtime._folder_group("tv/Show/Season 2/Episode 1.mkv"),
+            engine_runtime.folder_group("tv/Show/Season 2/Episode 1.mkv"),
             ("tv/Show/Season 2", "Show · Season 2", "Show", "Season"),
         )
         self.assertEqual(
-            engine_runtime._folder_group("movies/Foo.mkv"),
+            engine_runtime.folder_group("movies/Foo.mkv"),
             ("movies/Foo.mkv", "Foo", "Movies", "Title"),
         )
         self.assertEqual(
-            engine_runtime._folder_group("other/Concert.mkv"),
+            engine_runtime.folder_group("other/Concert.mkv"),
             ("other/Concert.mkv", "Concert", "Other", "File"),
         )
         self.assertEqual(
-            engine_runtime._folder_group("tv/Show/Episode 1.mkv"),
+            engine_runtime.folder_group("tv/Show/Episode 1.mkv"),
             ("tv/Show/Episode 1.mkv", "Episode 1", "TV", "File"),
         )
         self.assertEqual(
-            engine_runtime._folder_group("tv/Show/Season 2/Extras/Clip.mkv"),
+            engine_runtime.folder_group("tv/Show/Season 2/Extras/Clip.mkv"),
             ("tv/Show/Season 2", "Show · Season 2", "Show", "Season"),
         )
 

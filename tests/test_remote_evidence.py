@@ -603,7 +603,7 @@ class RemoteEvidenceWorkerTests(unittest.TestCase):
                             capabilities=["encode_queue"], available=True, message="Ready", missing_paths=[])
         fallback = HostStatus(key=status.key, label=status.label, mode="ssh", priority=status.priority,
                               capabilities=status.capabilities, available=False, message="Checking", missing_paths=[])
-        with patch("mediaforce.ops.engine_runtime._safe_collect_host_statuses", return_value=[fallback]), patch(
+        with patch("mediaforce.ops.engine_runtime.collect_host_statuses_safely", return_value=[fallback]), patch(
             "mediaforce.hosts.host_status.current_host_statuses", return_value=[status]
         ):
             rows = collect_evidence_host_rows(config)

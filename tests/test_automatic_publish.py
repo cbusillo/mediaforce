@@ -460,7 +460,7 @@ def test_app_supervises_automatic_delivery_with_its_leadership(config: Mediaforc
         patch.object(engine_runtime, "_start_catalog_refresh_worker"),
         patch.object(engine_runtime, "_start_supervised_worker") as start,
     ):
-        runtime = engine_runtime._start_background_workers(config, automatic_publish_sweep=sweep)
+        runtime = engine_runtime.start_background_workers(config, automatic_publish_sweep=sweep)
     assert runtime is not None
     start.call_args.kwargs["process_once_fn"]()
     assert sweep.call_args.args == (start.call_args.kwargs["stop_event"],)
@@ -663,7 +663,7 @@ def test_retained_rollback_is_counted_and_owner_cleanup_reaches_it(
         folders = list_completed_folders(
             connection,
             archive_root=config.archive_root,
-            folder_group=engine_runtime._folder_group,
+            folder_group=engine_runtime.folder_group,
         )
     assert folders[0].archived_backup_count == 2
     assert folders[0].archived_backup_size_bytes == len(b"earlier rollback") + len(
@@ -779,7 +779,7 @@ def test_retained_rollback_count_survives_best_effort_history_failure(config: Me
     with patch.object(execution, "_record_event", side_effect=fail_history):
         _run(config)
     with open_db(config.paths.db_path) as connection:
-        folders = list_completed_folders(connection, archive_root=config.archive_root, folder_group=engine_runtime._folder_group)
+        folders = list_completed_folders(connection, archive_root=config.archive_root, folder_group=engine_runtime.folder_group)
     assert folders[0].archived_backup_count == 2
     assert Path(item["source_path"]).read_bytes() == b"av1"
 
@@ -820,7 +820,7 @@ def test_loose_file_rollback_counts_and_cleanup_follow_owner(config: MediaforceC
     archive.write_bytes(b"earlier rollback")
     _run(config)
     with open_db(config.paths.db_path) as connection:
-        folders = list_completed_folders(connection, archive_root=config.archive_root, folder_group=engine_runtime._folder_group)
+        folders = list_completed_folders(connection, archive_root=config.archive_root, folder_group=engine_runtime.folder_group)
     assert folders[0].archived_backup_count == 2
     result = clear_archive_cleanup_action(config)
     assert result["removed_count"] == 2

@@ -233,7 +233,7 @@ def create_app(
                         name="transient-cleanup",
                     ),
                     threading.Thread(
-                        target=engine_runtime._refresh_metric_support,
+                        target=engine_runtime.refresh_metric_support,
                         name="metric-support-refresh",
                     ),
                 ):
@@ -241,26 +241,26 @@ def create_app(
                     startup_threads.append(thread)
                 engine_runtime.recover_startup(config)
                 background_runtime = actions.start_workers(evidence_runner)
-                engine_runtime._safe_collect_host_statuses(config)
+                engine_runtime.collect_host_statuses_safely(config)
                 yield
             finally:
                 shutdown_event.set()
-                for controller in engine_runtime._active_calibration_process_controllers():
+                for controller in engine_runtime.active_calibration_process_controllers():
                     controller.cancel()
-                engine_runtime._cancel_encode_processes_for_shutdown()
-                engine_runtime._cancel_active_scan_processes()
+                engine_runtime.cancel_encode_processes_for_shutdown()
+                engine_runtime.cancel_active_scan_processes()
                 if background_runtime is not None:
                     background_runtime.stop()
                     background_runtime.join()
-                for controller in engine_runtime._active_calibration_process_controllers():
+                for controller in engine_runtime.active_calibration_process_controllers():
                     controller.cancel()
-                engine_runtime._cancel_encode_processes_for_shutdown()
-                engine_runtime._cancel_active_scan_processes()
-                engine_runtime._wait_for_calibration_submissions()
-                engine_runtime._wait_for_encode_queue_threads()
-                engine_runtime._wait_for_scan_job_threads()
+                engine_runtime.cancel_encode_processes_for_shutdown()
+                engine_runtime.cancel_active_scan_processes()
+                engine_runtime.wait_for_calibration_submissions()
+                engine_runtime.wait_for_encode_queue_threads()
+                engine_runtime.wait_for_scan_job_threads()
                 evidence_runner.join()
-                engine_runtime._wait_for_periodic_cleanup_threads()
+                engine_runtime.wait_for_periodic_cleanup_threads()
                 for thread in startup_threads:
                     thread.join()
                 if background_runtime is not None:
@@ -298,7 +298,7 @@ def create_app(
             if reason := update_hold_reason(config.paths.db_path.parent, allow_during_drain=True):
                 return JSONResponse({"ok": False, "message": reason}, status_code=409)
         if _request_triggers_periodic_cleanup(request.method, request.url.path):
-            engine_runtime._run_periodic_cleanup(
+            engine_runtime.run_periodic_cleanup(
                 config,
                 cleanup_lock,
                 shutdown_event=shutdown_event,
@@ -325,7 +325,7 @@ def create_app(
 
     def _dashboard_scan_job_payload() -> dict[str, Any] | None:
         with open_db(config.paths.db_path) as connection:
-            return engine_runtime._load_scan_status(connection, config, prefix=None)
+            return engine_runtime.load_scan_status(connection, config, prefix=None)
 
     def _saved_library_context() -> dict[str, Any]:
         """What the settings builders compare a submitted library list against."""
@@ -403,8 +403,8 @@ def create_app(
         app.state.config = config
         if catalog_refresh_needed:
             with open_db(config.paths.db_path) as connection:
-                engine_runtime._maybe_schedule_scan(connection, config, prefix=None, force=True)
-        engine_runtime._refresh_host_status_cache(config, requested=True)
+                engine_runtime.maybe_schedule_scan(connection, config, prefix=None, force=True)
+        engine_runtime.refresh_host_status(config, requested=True)
 
     def _settings_snapshot(section: str) -> tuple[MediaforceConfig, str]:
         """Loaded settings and the stored `section` revision, both from one stored state.
@@ -671,13 +671,13 @@ def create_app(
         nonlocal config
         config = load_config(config.paths.config_path)
         app.state.config = config
-        engine_runtime._refresh_host_status_cache(config, requested=True)
+        engine_runtime.refresh_host_status(config, requested=True)
         notice = result.message if not result.detail else f"{result.message} Details: {result.detail}"
         return {"ok": result.ok, "message": notice, "kind": "success" if result.ok else "error"}
 
     def _hosts_payload(compact: int = 0) -> dict[str, Any]:
         with open_db(config.paths.db_path) as connection:
-            hosts = engine_runtime._cached_computers(connection, config)
+            hosts = engine_runtime.cached_computers(connection, config)
         return {
             "compact": bool(compact),
             "hosts": hosts,
@@ -735,7 +735,7 @@ def create_app(
         inputs = snapshot.raw, snapshot.paths, _kind_inputs(connection), app_summary.reconciled_at
         with ExitStack() as stack:
             with kinds_lock:
-                stack.enter_context(kind_snapshot(connection, snapshot, engine_runtime._load_calibration_state, inputs=inputs))
+                stack.enter_context(kind_snapshot(connection, snapshot, engine_runtime.read_calibration_state, inputs=inputs))
             yield inputs
 
     def _kind_inputs(connection: DBClient) -> object:
@@ -747,7 +747,7 @@ def create_app(
         with kinds_lock:
             return reuse_library_calculation(
                 connection, "app_kinds", (), inputs,
-                lambda: kinds_payload(connection, snapshot, load_calibration_state=engine_runtime._load_calibration_state),
+                lambda: kinds_payload(connection, snapshot, load_calibration_state=engine_runtime.read_calibration_state),
                 copy_result=lambda result: {**result, "kinds": _sample_start_status(result["kinds"])},
             )
 
@@ -790,14 +790,14 @@ def create_app(
         with (open_readonly_db(snapshot.paths.db_path) as connection, library_calculations.request(connection),
               file_name_snapshot(connection, snapshot.library_type_map), _app_kind_snapshot(connection, snapshot) as kind_inputs):
             deadlines: list[datetime] = []
-            cards = engine_runtime._list_library_detail_cards(snapshot, connection, window_summary=True, deadlines=deadlines, now=observed_at)
+            cards = engine_runtime.list_library_detail_cards(snapshot, connection, window_summary=True, deadlines=deadlines, now=observed_at)
             payload = app_window_payload(
                 connection,
                 production_roots=snapshot.source_root_map.keys(),
                 library_types=snapshot.library_type_map,
                 season_cards=[asdict(card) for card in cards],
                 library_questions=partial(library_questions, connection, snapshot, file_calculations, partial(_catalog_title_rows, connection, snapshot)),
-                file_sample_cards=partial(library_file_sample_cards, connection, snapshot, engine_runtime._page_state_sources()),
+                file_sample_cards=partial(library_file_sample_cards, connection, snapshot, engine_runtime.page_state_sources()),
                 sample_retries=partial(_remaking_samples, connection),
                 computers=[] if library else _app_computer_rows(connection, snapshot, observed_at, include_windows=False),
                 controller_storage={} if library else controller_storage_recovery_snapshot(snapshot),
@@ -831,7 +831,7 @@ def create_app(
             now = datetime.now(UTC)
             deadlines: list[datetime] = []
             if kind == "tv":
-                cards = [asdict(card) for card in engine_runtime._list_library_detail_cards(snapshot, connection, deadlines=deadlines, now=now)]
+                cards = [asdict(card) for card in engine_runtime.list_library_detail_cards(snapshot, connection, deadlines=deadlines, now=now)]
                 facts = tv_title_facts(connection, library_types=snapshot.library_type_map, season_cards=cards,
                                        remaking_samples=_remaking_samples(connection, cards))
             else:
@@ -842,7 +842,7 @@ def create_app(
 
     register_dashboard_routes(
         app,
-        dashboard_payload=lambda: deployment_queue_payload(config, load_scan_status=engine_runtime._load_scan_status),
+        dashboard_payload=lambda: deployment_queue_payload(config, load_scan_status=engine_runtime.load_scan_status),
         dashboard_scan_job_payload=_dashboard_scan_job_payload,
     )
     register_settings_routes(
@@ -893,7 +893,7 @@ def create_app(
             record_deleted_original_backups(
                 connection,
                 removed_paths,
-                folder_group=lambda rel_path: engine_runtime._folder_group(
+                folder_group=lambda rel_path: engine_runtime.folder_group(
                     rel_path,
                     library_types=config.library_type_map,
                 ),
@@ -959,14 +959,14 @@ def create_app(
             return blocker
         return accept_ambiguous_motion_action(
             config, normalized_prefix, library_item_ids=library_item_ids, reconsider_kept=reconsider_kept,
-            now_iso=engine_runtime._now_iso(), current_approval=actions._held_files_current_approval,
+            now_iso=engine_runtime.now_iso(), current_approval=actions.held_files_current_approval,
         )
 
     def _keep_motion_held_originals_action(normalized_prefix: str, library_item_ids: list[int]) -> ActionPayload:
         blocker = production_action_blocker(config, normalized_prefix)
         if blocker is not None:
             return blocker
-        return keep_motion_held_originals(config, normalized_prefix, library_item_ids, now_iso=engine_runtime._now_iso())
+        return keep_motion_held_originals(config, normalized_prefix, library_item_ids, now_iso=engine_runtime.now_iso())
 
     def _put_original_back_action(normalized_prefix: str, library_item_id: int, check_cancelled: Callable[[], None]) -> ActionPayload:
         blocker = production_action_blocker(config, normalized_prefix)
@@ -982,7 +982,7 @@ def create_app(
             config,
             normalized_prefix,
             load_active_encode_job_for_prefix_fn=load_active_encode_job_for_prefix,
-            load_folder_staged_items_fn=engine_runtime._load_folder_staged_items,
+            load_folder_staged_items_fn=engine_runtime.load_folder_staged_items,
             validate_manifest_items_fn=validate_manifest_items,
             validate_scope_action=lambda connection, prefix: other_scope_action_blocker(
                 connection,
@@ -1004,7 +1004,7 @@ def create_app(
                 config,
                 prefix,
                 load_active_encode_job_for_prefix_fn=load_active_encode_job_for_prefix,
-                load_folder_staged_items_fn=engine_runtime._load_folder_staged_items,
+                load_folder_staged_items_fn=engine_runtime.load_folder_staged_items,
                 validate_manifest_items_fn=validate_manifest_items,
                 only_library_item_ids=item_ids,
             )
@@ -1014,7 +1014,7 @@ def create_app(
             normalized_prefix,
             library_item_id,
             keep=keep,
-            now_iso=engine_runtime._now_iso,
+            now_iso=engine_runtime.now_iso,
             validate_items=validate_items,
             queue_items=lambda prefix, mode, item_ids, approval: actions.queue_remade_files(
                 prefix, mode, item_ids, approval,
@@ -1031,8 +1031,8 @@ def create_app(
             config,
             normalized_prefix,
             load_active_encode_job_for_prefix_fn=load_active_encode_job_for_prefix,
-            load_calibration_state_fn=engine_runtime._load_calibration_state,
-            load_folder_staged_items_fn=engine_runtime._load_folder_staged_items,
+            load_calibration_state_fn=engine_runtime.read_calibration_state,
+            load_folder_staged_items_fn=engine_runtime.load_folder_staged_items,
             promote_manifest_items_fn=promote_manifest_items,
             validate_scope_action=lambda connection, prefix: other_scope_action_blocker(
                 connection,
@@ -1057,17 +1057,17 @@ def create_app(
         return save_profile_action(
             config,
             normalized_prefix,
-            now_iso=engine_runtime._now_iso,
-            load_sample_item=engine_runtime._sample_item,
-            load_calibration_state=engine_runtime._load_calibration_state_for_boundary,
-            calibration_draft_hash=engine_runtime._calibration_draft_hash,
-            save_calibration_state=engine_runtime._save_calibration_state,
-            load_advice_state=engine_runtime._load_advice_state,
+            now_iso=engine_runtime.now_iso,
+            load_sample_item=engine_runtime.sample_item,
+            load_calibration_state=engine_runtime.load_calibration_state_for_boundary,
+            calibration_draft_hash=engine_runtime.calibration_draft_hash,
+            save_calibration_state=engine_runtime.write_calibration_state,
+            load_advice_state=engine_runtime.load_advice_state,
             record_visual_approval_artifact=record_visual_approval_artifact,
-            merge_advice_state=engine_runtime._merge_advice_state,
-            upsert_override=engine_runtime._upsert_override,
-            clear_pending_proposal=engine_runtime._clear_pending_proposal,
-            load_latest_failed_target_size_job_state=engine_runtime._load_latest_failed_target_size_job_state,
+            merge_advice_state=engine_runtime.merge_advice_state,
+            upsert_override=engine_runtime.upsert_override,
+            clear_pending_proposal=engine_runtime.discard_pending_proposal,
+            load_latest_failed_target_size_job_state=engine_runtime.read_latest_failed_target_size_job,
             confirm_high_impact=confirm_high_impact,
             confirm_size_tradeoff=confirm_size_tradeoff,
             reviewed_draft_hash=reviewed_draft_hash,
@@ -1084,9 +1084,9 @@ def create_app(
             def approval(parent: dict[str, Any], _manifest: dict[str, Any]) -> dict[str, Any]:
                 return child_recovery_approval(
                     current_config, parent,
-                    load_calibration_state=engine_runtime._load_calibration_state,
-                    review_gate=engine_runtime._review_gate,
-                    load_advice_state=engine_runtime._load_advice_state_for_queue,
+                    load_calibration_state=engine_runtime.read_calibration_state,
+                    review_gate=engine_runtime.review_gate,
+                    load_advice_state=engine_runtime.load_advice_state_for_queue,
                 )
 
             def candidates(
@@ -1105,9 +1105,9 @@ def create_app(
                 connection, current_config, parent_job_id, child_ids=child_ids,
                 expected_token=token, approval_contract=approval, candidate_eligibility=candidates,
                 sync_parent=lambda current_connection, child: sync_encode_job_parent(
-                    current_connection, child, engine_runtime._encode_queue_runtime_deps(),
+                    current_connection, child, engine_runtime.encode_queue_runtime_deps(),
                 ),
-                now_iso=engine_runtime._now_iso,
+                now_iso=engine_runtime.now_iso,
             )
 
     def _decide_size_exception_action(job_id: str, allow: bool, larger_goal_bytes: int | None) -> dict[str, Any]:
@@ -1118,9 +1118,9 @@ def create_app(
                 job_id,
                 allow=allow,
                 larger_goal_bytes=larger_goal_bytes,
-                now_iso=engine_runtime._now_iso,
+                now_iso=engine_runtime.now_iso,
                 sync_parent=lambda current_connection, child: sync_encode_job_parent(
-                    current_connection, child, engine_runtime._encode_queue_runtime_deps(),
+                    current_connection, child, engine_runtime.encode_queue_runtime_deps(),
                 ),
             )
 
@@ -1128,14 +1128,14 @@ def create_app(
         return pause_encode_queue_action(
             connection_factory=lambda: open_db(config.paths.db_path),
             config=config,
-            now_iso=engine_runtime._now_iso,
+            now_iso=engine_runtime.now_iso,
         )
 
     def _resume_encode_queue_action() -> dict[str, Any]:
         return resume_encode_queue_action(
             connection_factory=lambda: open_db(config.paths.db_path),
             config=config,
-            now_iso=engine_runtime._now_iso,
+            now_iso=engine_runtime.now_iso,
         )
 
     def _save_series_lifecycle_action(normalized_prefix: str, mode: str) -> dict[str, Any]:
@@ -1175,7 +1175,7 @@ def create_app(
         }
 
     def _audio_preset_payload(normalized_prefix: str, snapshot: MediaforceConfig) -> dict[str, Any] | None:
-        approval = effective_production_approval(snapshot, normalized_prefix, engine_runtime._load_calibration_state)
+        approval = effective_production_approval(snapshot, normalized_prefix, engine_runtime.read_calibration_state)
         sample_policy = object_dict(approval.calibration.get("policy")) if approval and approval.current else None
         return show_audio_preset_payload(snapshot, normalized_prefix, sample_policy=sample_policy)
 
@@ -1242,7 +1242,7 @@ def create_app(
 
     def _app_sample_kind(prefix: str) -> str | None:
         return sample_approval_kind(
-            config, _kinds_payload(), prefix, engine_runtime._load_calibration_state(config, prefix), kind_of=engine_runtime._season_kinds,
+            config, _kinds_payload(), prefix, engine_runtime.read_calibration_state(config, prefix), kind_of=engine_runtime.season_kinds,
         )
 
     def _app_sample_payload(normalized_prefix: str) -> dict[str, Any] | None:
@@ -1251,7 +1251,7 @@ def create_app(
         if payloads is None:
             return None
         folder, status = payloads
-        deps = engine_runtime._job_runtime_deps()
+        deps = engine_runtime.job_runtime_deps()
         expirations = (folder["hold_deadline"], *(
             calibration_notice_deadline(object_dict(status.get(key)), deps)
             for key in ("exact_calibration_job", "calibration_job")
@@ -1268,8 +1268,8 @@ def create_app(
 
     def _approve_app_kind(kind: str, from_prefix: str, reviewed_draft_hash: str | None = None) -> dict[str, Any]:
         return approve_kind_action(
-            config, kind, from_prefix, load_calibration_state=engine_runtime._load_calibration_state, kind_of=engine_runtime._season_kinds,
-            approved_at=engine_runtime._now_iso(), reviewed_draft_hash=reviewed_draft_hash,
+            config, kind, from_prefix, load_calibration_state=engine_runtime.read_calibration_state, kind_of=engine_runtime.season_kinds,
+            approved_at=engine_runtime.now_iso(), reviewed_draft_hash=reviewed_draft_hash,
         )
 
     def _make_app_sample_action(
@@ -1328,7 +1328,7 @@ def create_app(
             connection: DBClient, snapshot: MediaforceConfig, now: datetime, *, include_windows: bool = True,
     ) -> list[dict[str, Any]]:
         def collect() -> WorkHosts:
-            rows = engine_runtime._host_runtime_rows(connection, snapshot, collect_statuses=engine_runtime._cached_host_statuses, now=now, include_progress=False)
+            rows = engine_runtime.computer_rows(connection, snapshot, collect_statuses=engine_runtime.known_host_statuses, now=now, include_progress=False)
             deadlines = [deadline for row in rows for deadline in host_deadlines(row, now)]
             return WorkHosts(rows, now, min(deadlines, default=datetime.max.replace(tzinfo=UTC)))
 
@@ -1346,7 +1346,7 @@ def create_app(
 
     def _running_files(connection: DBClient, snapshot: MediaforceConfig) -> dict[str, list[dict[str, Any]]]:
         def collect() -> dict[str, list[dict[str, Any]]]:
-            jobs = running_encode_jobs_for_hosts(connection, format_eta_seconds=engine_runtime._format_eta_seconds)
+            jobs = running_encode_jobs_for_hosts(connection, format_eta_seconds=engine_runtime.format_eta_seconds)
             file_name = catalog_media_names(connection, snapshot.library_type_map)
             files: dict[str, list[dict[str, Any]]] = {}
             for job in jobs:
@@ -1383,7 +1383,7 @@ def create_app(
         now = datetime.now(UTC)
         with (open_readonly_db(config.paths.db_path) as connection, library_calculations.request(connection),
               _app_kind_snapshot(connection, snapshot)):
-            following = next_approved_season(connection, snapshot, load_calibration_state=engine_runtime._load_calibration_state, now=now.timestamp())
+            following = next_approved_season(connection, snapshot, load_calibration_state=engine_runtime.read_calibration_state, now=now.timestamp())
             forecast = work_forecast(
                 connection, snapshot, _app_computer_rows(connection, snapshot, now), observed_at=now,
                 next_season=following.season if following else None,
@@ -1407,7 +1407,7 @@ def create_app(
         with open_readonly_db(snapshot.paths.db_path) as connection:
             folders = list_completed_folders(
                 connection, archive_root=archive_root_for_cleanup(snapshot),
-                folder_group=lambda path: engine_runtime._folder_group(path, library_types=snapshot.library_type_map),
+                folder_group=lambda path: engine_runtime.folder_group(path, library_types=snapshot.library_type_map),
             )
         fields = ("prefix", "title", "subtitle", "scope_label", "archived_backup_count", "archived_backup_size_bytes")
         totals["folders"] = [
@@ -1474,7 +1474,7 @@ def create_app(
         return (
             library_calculations.committed_inputs(connection, exclude=library_exclusions),
             _library_file_inputs(snapshot),
-            file_inputs(engine_runtime._scan_job_file(snapshot, None)), _summary_storage_inputs(),
+            file_inputs(engine_runtime.scan_job_file(snapshot, None)), _summary_storage_inputs(),
             window.is_open, window.next_opens_at, _library_deadline(connection, now, []),
         )
 
@@ -1508,7 +1508,7 @@ def create_app(
                 progress_checked = now
             return (
                 progress_rows,
-                file_inputs(engine_runtime._scan_job_file(config, prefix)) if is_sample else None,
+                file_inputs(engine_runtime.scan_job_file(config, prefix)) if is_sample else None,
                 (prefix in actions.sample_preparations, tuple(wait for wait in actions.sample_start_waits.values() if wait.prefix == prefix)) if is_sample else None,
             )
 
@@ -1517,7 +1517,7 @@ def create_app(
                 return _app_sample_payload(prefix)
             snapshot = actions.fresh_config()
             return item_payload(snapshot, prefix, sound=partial(_audio_preset_payload, snapshot=snapshot),
-                                load_calibration_state=engine_runtime._load_calibration_state, computers=engine_runtime._cached_computers,
+                                load_calibration_state=engine_runtime.read_calibration_state, computers=engine_runtime.cached_computers,
                                 watch_file=watch_detail_file, now=datetime.now(UTC))
 
         app_summary.retain_detail(f"{kind}/{prefix}", payload, _detail_inputs, inputs, *(() if is_sample else (_item_detail_inputs,)))
@@ -1533,7 +1533,7 @@ def create_app(
         resume_encode_queue_action=_resume_encode_queue_action,
         stop_running_file_action=lambda job_id, run: stop_running_file_action(
             job_id, run, connection_factory=lambda: open_db(config.paths.db_path),
-            live_encode_job_controller=engine_runtime._live_encode_job_controller,
+            live_encode_job_controller=engine_runtime.live_encode_job_controller,
         ),
     )
 
@@ -1664,7 +1664,7 @@ def _lifespan_owner_payload(
     return {
         "host": host or _default_web_host(),
         "port": port if port is not None else _default_web_port(),
-        "started_at": engine_runtime._now_iso(),
+        "started_at": engine_runtime.now_iso(),
     }
 
 

@@ -311,7 +311,7 @@ class BackgroundWorkerRuntime:
 
 _parse_audio_bitrate_kbps = runtime_parse_audio_bitrate_kbps
 _operator_requested_experiment = runtime_operator_requested_experiment
-_apply_policy_fragment = runtime_apply_policy_fragment
+apply_policy_fragment = runtime_apply_policy_fragment
 
 
 def _read_advice_state(path: Path, *, strict: bool) -> ActionPayload | None:
@@ -330,11 +330,11 @@ def _read_advice_state(path: Path, *, strict: bool) -> ActionPayload | None:
     return None
 
 
-def _load_advice_state(config: MediaforceConfig, prefix: str) -> ActionPayload | None:
+def load_advice_state(config: MediaforceConfig, prefix: str) -> ActionPayload | None:
     return _read_advice_state(_advice_file(config, prefix), strict=False)
 
 
-def _load_advice_state_for_queue(config: MediaforceConfig, prefix: str) -> ActionPayload | None:
+def load_advice_state_for_queue(config: MediaforceConfig, prefix: str) -> ActionPayload | None:
     try:
         return _read_advice_state(_advice_file(config, prefix), strict=True)
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
@@ -393,7 +393,7 @@ def _advice_record_timestamp(value: Any) -> datetime:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
-def _merge_advice_state(config: MediaforceConfig, prefix: str, patch: ActionPayload) -> ActionPayload:
+def merge_advice_state(config: MediaforceConfig, prefix: str, patch: ActionPayload) -> ActionPayload:
     with _locked_advice_state(config, prefix) as path:
         existing = _read_advice_state(path, strict=True) or {}
         merged = {**existing, **patch}
@@ -414,25 +414,25 @@ def _record_run_verdict(config: MediaforceConfig, prefix: str, calibration_paylo
         project_root=config.paths.project_root,
         prefix=prefix,
         calibration_payload=calibration_payload,
-        advice_state=_load_advice_state(config, prefix) or {},
-        merge_advice_state=lambda proposal_prefix, patch: _merge_advice_state(config, proposal_prefix, patch),
-        now_iso=_now_iso,
+        advice_state=load_advice_state(config, prefix) or {},
+        merge_advice_state=lambda proposal_prefix, patch: merge_advice_state(config, proposal_prefix, patch),
+        now_iso=now_iso,
     )
 
 
-def _refresh_host_status_cache(config: MediaforceConfig, *, requested: bool = False) -> list[HostStatus]:
+def refresh_host_status(config: MediaforceConfig, *, requested: bool = False) -> list[HostStatus]:
     return refresh_host_status_cache(config, requested=requested)
 
 
-def _safe_collect_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
+def collect_host_statuses_safely(config: MediaforceConfig) -> list[HostStatus]:
     return safe_collect_host_statuses(config)
 
 
-def _cached_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
+def known_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
     return cached_host_statuses(config)
 
 
-def _host_runtime_rows(
+def computer_rows(
         connection: DBClient,
         config: MediaforceConfig,
         *,
@@ -444,12 +444,12 @@ def _host_runtime_rows(
     rows = host_runtime_rows(
         connection,
         config,
-        safe_collect_statuses=collect_statuses or _safe_collect_host_statuses,
+        safe_collect_statuses=collect_statuses or collect_host_statuses_safely,
         encode_queue_schedule_profiles=_encode_queue_schedule_profiles,
         host_max_parallel_encodes=_host_max_parallel_encodes,
         host_schedule_profile_key=_host_schedule_profile_key,
         evaluate_encode_schedule_transition=_evaluate_encode_schedule_transition,
-        format_eta_seconds=_format_eta_seconds,
+        format_eta_seconds=format_eta_seconds,
         default_host_schedule_profile=DEFAULT_HOST_SCHEDULE_PROFILE,
         now=current_time,
         include_progress=include_progress,
@@ -457,8 +457,8 @@ def _host_runtime_rows(
     return mark_host_cooldowns(rows, connection, parse_iso=_parse_iso, now=current_time)
 
 
-def _cached_computers(connection: DBClient, config: MediaforceConfig) -> list[dict[str, Any]]:
-    return _host_runtime_rows(connection, config, collect_statuses=_cached_host_statuses)
+def cached_computers(connection: DBClient, config: MediaforceConfig) -> list[dict[str, Any]]:
+    return computer_rows(connection, config, collect_statuses=known_host_statuses)
 
 
 def evidence_host_rows(
@@ -468,7 +468,7 @@ def evidence_host_rows(
 ) -> list[dict[str, Any]]:
     """Encode computers as the encode queue sees them, so measuring follows the same schedules."""
     with open_db(config.paths.db_path) as connection:
-        return _host_runtime_rows(connection, config, collect_statuses=collect_statuses)
+        return computer_rows(connection, config, collect_statuses=collect_statuses)
 
 
 def _host_config_for_key(config: MediaforceConfig, host_key: str) -> dict[str, Any]:
@@ -506,7 +506,7 @@ def _stop_encode_host_if_configured(config: MediaforceConfig, host_payload: dict
 def _default_sample_host_key(config: MediaforceConfig) -> str:
     return default_sample_host_key(
         config,
-        safe_collect_statuses=_safe_collect_host_statuses,
+        safe_collect_statuses=collect_host_statuses_safely,
         window_open=lambda status: _sample_host_window_open(config, status),
     )
 
@@ -533,7 +533,7 @@ def _ensure_sample_host_ready(config: MediaforceConfig, host_payload: dict[str, 
 
 
 def _sample_calibration_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
-    return sample_calibration_host_statuses(config, safe_collect_statuses=_safe_collect_host_statuses)
+    return sample_calibration_host_statuses(config, safe_collect_statuses=collect_host_statuses_safely)
 
 
 def _sample_host_options_from_statuses(
@@ -557,7 +557,7 @@ def _sample_host_schedule_fields(config: MediaforceConfig, status: HostStatus) -
     }
 
 
-def _resolve_sample_host(config: MediaforceConfig, host_key: str) -> HostStatus:
+def resolve_sample_host(config: MediaforceConfig, host_key: str) -> HostStatus:
     statuses = {host.key: host for host in _sample_calibration_host_statuses(config)}
     requested_key = host_key.strip()
     if requested_key in {"", "local"}:
@@ -585,7 +585,7 @@ def _resolve_sample_host(config: MediaforceConfig, host_key: str) -> HostStatus:
     return host
 
 
-def _sample_item(connection: DBClient, config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
+def sample_item(connection: DBClient, config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
     selection = _representative_selection(connection, config, prefix)
     return selection.primary_item() if selection is not None else None
 
@@ -598,7 +598,7 @@ def _representative_selection(
     return load_representative_selection(connection, config, prefix)
 
 
-def _load_folder_staged_items(
+def load_folder_staged_items(
         connection: DBClient,
         config: MediaforceConfig,
         normalized_prefix: str,
@@ -643,8 +643,8 @@ def _load_folder_staged_items(
     return items
 
 
-_metric_support = runtime_metric_support
-_refresh_metric_support = runtime_refresh_metric_support
+metric_support = runtime_metric_support
+refresh_metric_support = runtime_refresh_metric_support
 _tuning_policy_focus = runtime_tuning_policy_focus
 _tuning_policy_key_paths = runtime_tuning_policy_key_paths
 
@@ -661,7 +661,7 @@ def _folder_tuning_runtime_deps() -> FolderTuningRuntimeDeps:
     )
 
 
-def _proposal_context_snapshot(
+def read_proposal_context(
         *,
         goal: str,
         current_policy: dict[str, Any],
@@ -693,7 +693,7 @@ def _proposal_context_snapshot(
     )
 
 
-def _build_tuning_runtime_toolbelt(
+def make_tuning_runtime_toolbelt(
         *,
         sample_item: dict[str, Any],
         current_policy: dict[str, Any],
@@ -711,7 +711,7 @@ def _build_tuning_runtime_toolbelt(
     )
 
 
-def _build_multimodal_review_pack(
+def make_multimodal_review_pack(
         *,
         config: MediaforceConfig,
         sample_item: dict[str, Any],
@@ -729,11 +729,11 @@ def _build_multimodal_review_pack(
     )
 
 
-def _review_pack_dir(config: MediaforceConfig, prefix: str, request_id: str | None = None) -> Path:
+def review_pack_directory(config: MediaforceConfig, prefix: str, request_id: str | None = None) -> Path:
     return review_pack_dir(_folder_tuning_runtime_deps(), config, prefix, request_id)
 
 
-def _multimodal_review_pack_public_view(
+def review_pack_facts(
         config: MediaforceConfig,
         review_pack: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
@@ -809,7 +809,7 @@ def _max_encode_schedule_window_seconds(
     )
 
 
-def _format_eta_seconds(seconds: float | None) -> str | None:
+def format_eta_seconds(seconds: float | None) -> str | None:
     return runtime_format_eta_seconds(seconds)
 
 
@@ -839,7 +839,7 @@ def _job_file(config: MediaforceConfig, prefix: str) -> Path:
     return _state_web_dir(config) / f"{state_slug(prefix)}.job.json"
 
 
-def _scan_job_file(config: MediaforceConfig, prefix: str | None) -> Path:
+def scan_job_file(config: MediaforceConfig, prefix: str | None) -> Path:
     name = "full-catalog" if prefix is None else f"prefix-{prefix}"
     return _state_web_dir(config) / f"scan-{state_slug(name)}.job.json"
 
@@ -848,15 +848,15 @@ def _scan_job_files(config: MediaforceConfig) -> tuple[Path, ...]:
     return tuple(sorted(_state_web_dir(config).glob("scan-*.job.json")))
 
 
-_calibration_draft_hash = runtime_calibration_draft_hash
-_review_gate = runtime_review_gate
+calibration_draft_hash = runtime_calibration_draft_hash
+review_gate = runtime_review_gate
 
 
 def _folder_state_deps() -> FolderStateDeps:
     return FolderStateDeps(
         review_file_from_url=_review_file_from_url,
-        load_advice_state=_load_advice_state,
-        calibration_draft_hash=_calibration_draft_hash,
+        load_advice_state=load_advice_state,
+        calibration_draft_hash=calibration_draft_hash,
         tuning_policy_focus=_tuning_policy_focus,
         pending_proposal_trace_public_view=_pending_proposal_trace_public_view,
     )
@@ -866,11 +866,11 @@ def _load_saved_calibration_state(config: MediaforceConfig, prefix: str) -> Acti
     return load_calibration_state(_folder_state_deps(), config, prefix, _calibration_file(config, prefix))
 
 
-_season_kinds = SeasonKinds()
-_load_calibration_state = KindAwareLoader(_load_saved_calibration_state, _season_kinds)
+season_kinds = SeasonKinds()
+read_calibration_state = KindAwareLoader(_load_saved_calibration_state, season_kinds)
 
 
-def _load_calibration_state_for_boundary(config: MediaforceConfig, prefix: str) -> ActionPayload | None:
+def load_calibration_state_for_boundary(config: MediaforceConfig, prefix: str) -> ActionPayload | None:
     return load_calibration_state(
         _folder_state_deps(),
         config,
@@ -880,15 +880,15 @@ def _load_calibration_state_for_boundary(config: MediaforceConfig, prefix: str) 
     )
 
 
-def _save_calibration_state(config: MediaforceConfig, prefix: str, payload: ActionPayload) -> None:
-    save_calibration_state(_calibration_file(config, prefix), payload, calibration_draft_hash=_calibration_draft_hash)
+def write_calibration_state(config: MediaforceConfig, prefix: str, payload: ActionPayload) -> None:
+    save_calibration_state(_calibration_file(config, prefix), payload, calibration_draft_hash=calibration_draft_hash)
 
 
 def _review_media_context(calibration: dict[str, Any] | None) -> dict[str, Any]:
     return review_media_context(calibration)
 
 
-def _save_advice_state(config: MediaforceConfig, prefix: str, advice: ActionPayload) -> None:
+def write_advice_state(config: MediaforceConfig, prefix: str, advice: ActionPayload) -> None:
     with _locked_advice_state(config, prefix) as path:
         try:
             existing = _read_advice_state(path, strict=True) or {}
@@ -903,19 +903,19 @@ def _save_advice_state(config: MediaforceConfig, prefix: str, advice: ActionPayl
         save_advice_state(path, payload)
 
 
-def _load_pending_proposal(config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
+def read_pending_proposal(config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
     return load_pending_proposal(_proposal_file(config, prefix))
 
 
-def _save_pending_proposal(config: MediaforceConfig, prefix: str, payload: dict[str, Any]) -> None:
+def write_pending_proposal(config: MediaforceConfig, prefix: str, payload: dict[str, Any]) -> None:
     save_pending_proposal(_proposal_file(config, prefix), payload)
 
 
-def _clear_pending_proposal(config: MediaforceConfig, prefix: str) -> None:
+def discard_pending_proposal(config: MediaforceConfig, prefix: str) -> None:
     clear_pending_proposal(_proposal_file(config, prefix))
 
 
-def _pending_proposal_public_view(
+def pending_proposal_facts(
         payload: dict[str, Any] | None,
         *,
         stale_plan: bool = False,
@@ -940,10 +940,10 @@ def _pending_proposal_trace_public_view(trace: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def _job_runtime_deps() -> JobRuntimeDeps:
+def job_runtime_deps() -> JobRuntimeDeps:
     return JobRuntimeDeps(
         parse_iso=_parse_iso,
-        now_iso=_now_iso,
+        now_iso=now_iso,
         run_scan_job=_run_scan_job,
         scan_process_is_alive=_scan_process_is_alive,
         current_catalog_signature=_current_catalog_signature,
@@ -963,10 +963,10 @@ def _job_runtime_deps() -> JobRuntimeDeps:
 
 def _calibration_queue_runtime_deps() -> CalibrationQueueRuntimeDeps:
     return CalibrationQueueRuntimeDeps(
-        now_iso=_now_iso,
+        now_iso=now_iso,
         run_calibration_job=_run_calibration_job,
         job_seed_metadata=_job_seed_metadata,
-        save_job_state=_save_job_state,
+        save_job_state=save_job_state,
         mark_calibration_submission_complete=_mark_calibration_submission_complete,
         register_calibration_process_controller=_register_calibration_process_controller,
         unregister_calibration_process_controller=_unregister_calibration_process_controller,
@@ -981,12 +981,12 @@ def _calibration_queue_runtime_deps() -> CalibrationQueueRuntimeDeps:
     )
 
 
-def _encode_queue_runtime_deps() -> EncodeQueueRuntimeDeps:
+def encode_queue_runtime_deps() -> EncodeQueueRuntimeDeps:
     return EncodeQueueRuntimeDeps(
         load_config=load_config,
-        now_iso=_now_iso,
+        now_iso=now_iso,
         parse_iso=_parse_iso,
-        host_runtime_rows=_host_runtime_rows,
+        host_runtime_rows=computer_rows,
         schedule_profile_policy_for_host=_schedule_profile_policy_for_host,
         scheduler_allows_encode_run=_scheduler_allows_encode_run,
         max_encode_schedule_window_seconds=_max_encode_schedule_window_seconds,
@@ -1006,21 +1006,21 @@ def _encode_queue_runtime_deps() -> EncodeQueueRuntimeDeps:
         encode_job_retry_max_delay_seconds=ENCODE_JOB_RETRY_MAX_DELAY_SECONDS,
         encode_job_max_attempts=ENCODE_JOB_MAX_ATTEMPTS,
         encode_host_cooldown_seconds=ENCODE_HOST_COOLDOWN_SECONDS,
-        live_encode_job_controller=_live_encode_job_controller,
+        live_encode_job_controller=live_encode_job_controller,
     )
 
 
 def _calibration_run_deps() -> CalibrationRunDeps:
     return CalibrationRunDeps(
-        now_iso=_now_iso,
+        now_iso=now_iso,
         ensure_sample_host_ready=_ensure_sample_host_ready,
-        load_job_state=_load_job_state,
-        sample_item=_sample_item,
-        save_job_state=_save_job_state,
+        load_job_state=load_job_state,
+        sample_item=sample_item,
+        save_job_state=save_job_state,
         update_job_telemetry=update_job_telemetry,
         calibration_job_compatibility_key=runtime_calibration_job_compatibility_key,
         calibration_heartbeat_seconds=CALIBRATION_HEARTBEAT_SECONDS,
-        save_calibration_state=_save_calibration_state,
+        save_calibration_state=write_calibration_state,
         record_run_verdict=_record_run_verdict,
         summarize_calibration_result=_summarize_calibration_result,
         calibration_mode_for_action=_calibration_mode_for_action,
@@ -1071,71 +1071,71 @@ def _plan_av1_cold_start_for_calibration(
         )
 
 
-def _load_job_state(connection: DBClient, config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
-    return runtime_load_job_state(connection, config, prefix, _job_runtime_deps())
+def load_job_state(connection: DBClient, config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
+    return runtime_load_job_state(connection, config, prefix, job_runtime_deps())
 
 
-def _load_overlapping_job_state(connection: DBClient, config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
-    return runtime_load_overlapping_job_state(connection, config, prefix, _job_runtime_deps())
+def load_overlapping_job_state(connection: DBClient, config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
+    return runtime_load_overlapping_job_state(connection, config, prefix, job_runtime_deps())
 
 
-def _load_retryable_sample_job_state(connection: DBClient, config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
-    return load_retryable_sample_job_state(connection, config, prefix, _job_runtime_deps())
+def read_retryable_sample_job(connection: DBClient, config: MediaforceConfig, prefix: str) -> dict[str, Any] | None:
+    return load_retryable_sample_job_state(connection, config, prefix, job_runtime_deps())
 
 
-def _load_latest_failed_sample_job_state(
+def read_latest_failed_sample_job(
         connection: DBClient,
         config: MediaforceConfig,
         prefix: str,
 ) -> dict[str, Any] | None:
-    return load_latest_failed_sample_job_state(connection, config, prefix, _job_runtime_deps())
+    return load_latest_failed_sample_job_state(connection, config, prefix, job_runtime_deps())
 
 
-def _load_latest_failed_target_size_job_state(
+def read_latest_failed_target_size_job(
         connection: DBClient,
         config: MediaforceConfig,
         prefix: str,
 ) -> dict[str, Any] | None:
-    return load_latest_failed_target_size_job_state(connection, config, prefix, _job_runtime_deps())
+    return load_latest_failed_target_size_job_state(connection, config, prefix, job_runtime_deps())
 
 
-def _save_job_state(
+def save_job_state(
         connection: DBClient, config: MediaforceConfig, prefix: str, payload: dict[str, Any]
 ) -> None:
-    runtime_save_job_state(connection, config, prefix, payload, _job_runtime_deps())
+    runtime_save_job_state(connection, config, prefix, payload, job_runtime_deps())
 
 
 def _expire_calibration_job(
         connection: DBClient, config: MediaforceConfig, prefix: str, job: dict[str, Any]
 ) -> dict[str, Any]:
-    return runtime_expire_calibration_job(connection, config, prefix, job, _job_runtime_deps())
+    return runtime_expire_calibration_job(connection, config, prefix, job, job_runtime_deps())
 
 
 def _load_scan_job_state(config: MediaforceConfig, prefix: str | None) -> dict[str, Any] | None:
-    return runtime_load_scan_job_state(config, prefix, _scan_job_file)
+    return runtime_load_scan_job_state(config, prefix, scan_job_file)
 
 
-def _load_scan_status(
+def load_scan_status(
         connection: DBClient,
         config: MediaforceConfig,
         prefix: str | None,
 ) -> dict[str, Any] | None:
-    return runtime_load_scan_status(connection, config, prefix, _job_runtime_deps())
+    return runtime_load_scan_status(connection, config, prefix, job_runtime_deps())
 
 
 def _save_scan_job_state(config: MediaforceConfig, prefix: str | None, payload: dict[str, Any]) -> None:
-    runtime_save_scan_job_state(config, prefix, payload, _scan_job_file)
+    runtime_save_scan_job_state(config, prefix, payload, scan_job_file)
 
 
-def _maybe_schedule_scan(
+def maybe_schedule_scan(
         connection: DBClient, config: MediaforceConfig, prefix: str | None, *, force: bool = False
 ) -> dict[str, Any] | None:
-    return runtime_maybe_schedule_scan(connection, config, prefix, _job_runtime_deps(), force=force)
+    return runtime_maybe_schedule_scan(connection, config, prefix, job_runtime_deps(), force=force)
 
 
 def _scan_is_stale(connection: DBClient, config: MediaforceConfig, prefix: str | None) -> bool:
     return runtime_scan_is_stale(
-        connection, config, prefix, _job_runtime_deps(),
+        connection, config, prefix, job_runtime_deps(),
         full_stale_after=_catalog_stale_after(config),
     )
 
@@ -1151,7 +1151,7 @@ def _scan_process_is_alive(pid: JSONValue) -> bool:
 
 
 def _repair_stale_scan_runs(connection: DBClient, config: MediaforceConfig) -> int:
-    return runtime_repair_stale_scan_runs(connection, config, _job_runtime_deps())
+    return runtime_repair_stale_scan_runs(connection, config, job_runtime_deps())
 
 
 def _parse_iso(value: JSONValue) -> datetime | None:
@@ -1189,7 +1189,7 @@ def _review_file_from_url(config: MediaforceConfig, value: str) -> Path | None:
     return path
 
 
-def _remove_path_if_exists(path: Path) -> None:
+def remove_path_if_exists(path: Path) -> None:
     try:
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
@@ -1201,13 +1201,13 @@ def _remove_path_if_exists(path: Path) -> None:
         return
 
 
-def _upsert_override(file_path: Path, prefix: str, policy: ActionPayload) -> None:
+def upsert_override(file_path: Path, prefix: str, policy: ActionPayload) -> None:
     # Bench-saved profiles are local operator state, so persist them beside the
     # runtime settings rather than mutating repo-tracked TOML defaults.
     upsert_runtime_folder_policy_override(file_path, prefix, policy)
 
 
-def _now_iso() -> str:
+def now_iso() -> str:
     return datetime.now(tz=UTC).isoformat(timespec="seconds")
 
 
@@ -1228,13 +1228,13 @@ def _recover_calibration_jobs(connection: DBClient, config: MediaforceConfig) ->
 
 
 def _recover_encode_queue(connection: DBClient, config: MediaforceConfig) -> None:
-    runtime_recover_encode_queue(connection, config, _encode_queue_runtime_deps())
+    runtime_recover_encode_queue(connection, config, encode_queue_runtime_deps())
 
 
 def _reconcile_encode_jobs(
         connection: DBClient, config: MediaforceConfig, *, restart_recovery: bool = False
 ) -> None:
-    runtime_reconcile_encode_jobs(connection, config, _encode_queue_runtime_deps(), restart_recovery=restart_recovery)
+    runtime_reconcile_encode_jobs(connection, config, encode_queue_runtime_deps(), restart_recovery=restart_recovery)
 
 
 def _encode_job_manifest_totals(job: dict[str, Any]) -> dict[str, Any]:
@@ -1253,7 +1253,7 @@ def _transition_encode_job_failure(
         connection,
         config,
         job,
-        _encode_queue_runtime_deps(),
+        encode_queue_runtime_deps(),
         failure_kind=failure_kind,
         error_message=error_message,
     )
@@ -1261,7 +1261,7 @@ def _transition_encode_job_failure(
 
 def _select_encode_host(connection: DBClient, config: MediaforceConfig, job: dict[str, Any]) -> tuple[
     dict[str, Any] | None, str | None]:
-    return runtime_select_encode_host(connection, config, job, _encode_queue_runtime_deps())
+    return runtime_select_encode_host(connection, config, job, encode_queue_runtime_deps())
 
 
 def _dispatch_calibration_job(config: MediaforceConfig, job_payload: dict[str, Any]) -> None:
@@ -1307,7 +1307,7 @@ def _mark_calibration_submission_complete(job_id: str) -> None:
         CALIBRATION_SUBMISSIONS_CONDITION.notify_all()
 
 
-def _wait_for_calibration_submissions() -> None:
+def wait_for_calibration_submissions() -> None:
     with CALIBRATION_SUBMISSIONS_CONDITION:
         while CALIBRATION_SUBMISSIONS:
             CALIBRATION_SUBMISSIONS_CONDITION.wait()
@@ -1323,7 +1323,7 @@ def _unregister_calibration_process_controller(job_id: str) -> None:
         CALIBRATION_QUEUE_PROCESSES.pop(job_id, None)
 
 
-def _active_calibration_process_controllers() -> list[ManagedProcessController]:
+def active_calibration_process_controllers() -> list[ManagedProcessController]:
     with CALIBRATION_QUEUE_PROCESSES_LOCK:
         return list(CALIBRATION_QUEUE_PROCESSES.values())
 
@@ -1345,14 +1345,14 @@ def _submission_cleanup_callback(
                 with open_db(config.paths.db_path) as connection:
                     current = load_job(connection, job_id)
                     if current is not None and str(current.get("status") or "") in {"starting", "running"}:
-                        _save_job_state(
+                        save_job_state(
                             connection,
                             config,
                             prefix,
                             {
                                 **current,
                                 "status": "failed",
-                                "finished_at": _now_iso(),
+                                "finished_at": now_iso(),
                                 "error": str(escaped_error),
                             },
                         )
@@ -1365,7 +1365,7 @@ def _submission_cleanup_callback(
     return _callback
 
 
-def _maybe_seed_baseline_policy(
+def maybe_seed_baseline_policy(
         *,
         config: MediaforceConfig,
         prefix: str,
@@ -1393,7 +1393,7 @@ def _maybe_seed_baseline_policy(
     )
 
 
-def _tuning_advice_payload(
+def tuning_advice_payload(
         *,
         tuning: TuningPolicyResponse,
         note: str,
@@ -1402,7 +1402,7 @@ def _tuning_advice_payload(
     return runtime_tuning_advice_payload(tuning=tuning, note=note, applied_fragment=applied_fragment)
 
 
-def _seed_advice_payload(note: str, seed_metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+def seed_advice_payload(note: str, seed_metadata: dict[str, Any] | None) -> dict[str, Any] | None:
     return runtime_seed_advice_payload(note, seed_metadata)
 
 
@@ -1517,7 +1517,7 @@ def _refresh_catalog_when_due(config_path: Path) -> None:
     with open_db(config.paths.db_path) as connection:
         runtime_maybe_schedule_scan(
             connection, config, None,
-            replace(_job_runtime_deps(), scan_retry_cooldown=CATALOG_REFRESH_FAILURE_COOLDOWN),
+            replace(job_runtime_deps(), scan_retry_cooldown=CATALOG_REFRESH_FAILURE_COOLDOWN),
             full_stale_after=interval,
         )
 
@@ -1557,7 +1557,7 @@ def _evidence_autostart_worker_loop(
     def start_when_ready() -> None:
         nonlocal checked_hosts
         if not checked_hosts:
-            _refresh_host_status_cache(config)
+            refresh_host_status(config)
             checked_hosts = True
         if not stop_event.is_set():
             start_ready_evidence_work(config.paths.db_path, runner)
@@ -1631,7 +1631,7 @@ def _start_host_recovery_worker(config: MediaforceConfig) -> SupervisedWorkerHan
     return SupervisedWorkerHandle(thread=thread, stop_event=stop_event)
 
 
-def _start_background_workers(
+def start_background_workers(
         config: MediaforceConfig,
         *,
         evidence_runner: BoundedEvidenceRunner | None = None,
@@ -1712,7 +1712,7 @@ def _sweep_orphaned_encode_processes(config: MediaforceConfig) -> None:
     # Recovery is queue-owned and output-scoped. A host-wide marker/group sweep
     # could end a separate command-line encode or a reader of the same file.
     with open_db(config.paths.db_path) as connection:
-        sweep_stopped_remote_encodes(connection, config, _encode_queue_runtime_deps())
+        sweep_stopped_remote_encodes(connection, config, encode_queue_runtime_deps())
 
 
 def _encode_queue_worker_loop(
@@ -1722,19 +1722,19 @@ def _encode_queue_worker_loop(
 ) -> None:
     runtime_encode_queue_worker_loop(
         config_path=config_path,
-        deps=_encode_queue_runtime_deps(),
+        deps=encode_queue_runtime_deps(),
         stop_event=stop_event,
     )
 
 
 def _process_encode_queue_once(*, config_path: Path) -> None:
-    runtime_process_encode_queue_once(config_path=config_path, deps=_encode_queue_runtime_deps())
+    runtime_process_encode_queue_once(config_path=config_path, deps=encode_queue_runtime_deps())
 
 
 def _load_next_runnable_encode_job(
         connection: DBClient, config: MediaforceConfig
 ) -> dict[str, Any] | None:
-    return runtime_load_next_runnable_encode_job(connection, config, _encode_queue_runtime_deps())
+    return runtime_load_next_runnable_encode_job(connection, config, encode_queue_runtime_deps())
 
 
 def _unregister_encode_process_controller(
@@ -1746,7 +1746,7 @@ def _unregister_encode_process_controller(
             ENCODE_QUEUE_PROCESSES.pop(job_id, None)
 
 
-def _live_encode_job_controller(job_id: str) -> ManagedProcessController | None:
+def live_encode_job_controller(job_id: str) -> ManagedProcessController | None:
     with ENCODE_QUEUE_THREADS_CONDITION:
         thread = ENCODE_QUEUE_THREADS.get(job_id)
         if thread is None or not thread.is_alive():
@@ -1792,7 +1792,7 @@ def _unregister_encode_queue_thread(
             ENCODE_QUEUE_THREADS_CONDITION.notify_all()
 
 
-def _wait_for_encode_queue_threads() -> None:
+def wait_for_encode_queue_threads() -> None:
     with ENCODE_QUEUE_THREADS_CONDITION:
         while True:
             finished_job_ids = [
@@ -1813,7 +1813,7 @@ def _cancel_active_encode_processes(error: ProcessCancelledError | None = None) 
     ENCODE_QUEUE_PROCESS.cancel(error)
 
 
-def _cancel_encode_processes_for_shutdown() -> None:
+def cancel_encode_processes_for_shutdown() -> None:
     # The next start queues these episodes again once their earlier encodes are confirmed ended;
     # an owner's Stop uses the plain cancel and stays stopped.
     _cancel_active_encode_processes(ControllerShutdownCancelledError("Mediaforce is shutting down."))
@@ -1844,7 +1844,7 @@ def _run_encode_job(
             config_path=config_path,
             job_id=job_id,
             process_controller=controller,
-            deps=_encode_queue_runtime_deps(),
+            deps=encode_queue_runtime_deps(),
         )
     finally:
         if process_controller is not None:
@@ -1852,7 +1852,7 @@ def _run_encode_job(
         _unregister_encode_queue_thread(job_id, threading.current_thread())
 
 
-def _run_periodic_cleanup(
+def run_periodic_cleanup(
         config: MediaforceConfig,
         cleanup_lock: threading.Lock,
         *,
@@ -1891,7 +1891,7 @@ def _run_periodic_cleanup_task(config: MediaforceConfig, cleanup_lock: threading
             PERIODIC_CLEANUP_THREADS_CONDITION.notify_all()
 
 
-def _wait_for_periodic_cleanup_threads() -> None:
+def wait_for_periodic_cleanup_threads() -> None:
     with PERIODIC_CLEANUP_THREADS_CONDITION:
         while True:
             finished_threads = {
@@ -1966,7 +1966,7 @@ def _unregister_scan_job_thread(
             SCAN_JOB_THREADS_CONDITION.notify_all()
 
 
-def _cancel_active_scan_processes() -> None:
+def cancel_active_scan_processes() -> None:
     with SCAN_JOB_THREADS_CONDITION:
         controllers = tuple(SCAN_JOB_PROCESS_CONTROLLERS.items())
     for job_id, controller in controllers:
@@ -1976,7 +1976,7 @@ def _cancel_active_scan_processes() -> None:
             LOGGER.exception("Unable to cancel active scan job %s", job_id)
 
 
-def _wait_for_scan_job_threads(
+def wait_for_scan_job_threads(
         *,
         grace_seconds: float = SCAN_SHUTDOWN_GRACE_SECONDS,
         terminate_process: Callable[[int], None] | None = None,
@@ -2034,7 +2034,7 @@ def _run_scan_job(
             prefix=prefix,
             job_id=job_id,
             process_controller=process_controller,
-            deps=_job_runtime_deps(),
+            deps=job_runtime_deps(),
         )
     finally:
         _unregister_scan_job_thread(
@@ -2100,7 +2100,7 @@ def _run_sampled_calibration(
     )
 
 
-def _folder_display_policy(
+def folder_display_policy(
         *,
         sample_item: dict[str, Any],
         calibration: dict[str, Any] | None,
@@ -2124,7 +2124,7 @@ def _folder_display_policy(
     return object_dict(sample_item.get("resolved_policy"))
 
 
-def _list_library_detail_cards(
+def list_library_detail_cards(
         config: MediaforceConfig, connection: DBClient, *, window_summary: bool = False,
         deadlines: list[datetime] | None = None, now: datetime | None = None,
 ) -> list[FolderCard]:
@@ -2138,7 +2138,7 @@ def _list_library_detail_cards(
     decisions = project_candidates(connection, config, prefixes=sorted(tv_roots), now=now)
     if deadlines is not None and (hold_deadline := candidate_hold_deadline(decisions)) is not None:
         deadlines.append(hold_deadline)
-    return _folder_cards_for_group(
+    return folder_cards_for_group(
         config,
         connection,
         folder_group=_season_group_by_folder(config.library_type_map),
@@ -2165,7 +2165,7 @@ def _season_group_by_folder(library_types: Mapping[str, str]) -> Callable[[str],
     return folder_group
 
 
-def _folder_cards_for_group(
+def folder_cards_for_group(
         config: MediaforceConfig,
         connection: DBClient,
         *,
@@ -2213,15 +2213,15 @@ def _folder_cards_for_group(
         include_lifecycle=include_lifecycle,
         include_workflow_states=include_workflow_states,
         window_summary=window_summary,
-        approved_output_bytes=approved_output_sizes(config, _load_calibration_state),
+        approved_output_bytes=approved_output_sizes(config, read_calibration_state),
     )
     if not include_workflow_states and not include_lifecycle:
         return cards
     return _attach_page_states(connection, config, _attach_media_scopes(connection, config, cards))
 
 
-def _page_state_sources() -> PageStateSources:
-    return PageStateSources(load_calibration_state=_load_calibration_state, load_advice_state=_load_advice_state)
+def page_state_sources() -> PageStateSources:
+    return PageStateSources(load_calibration_state=read_calibration_state, load_advice_state=load_advice_state)
 
 
 def _attach_page_states(
@@ -2241,7 +2241,7 @@ def _attach_page_states(
         connection,
         config,
         [(card.prefix, card.workflow_state, card.lifecycle) for card in tv_cards],
-        _page_state_sources(),
+        page_state_sources(),
     )
     for card in tv_cards:
         card.page_state = states.get(card.prefix)
@@ -2398,7 +2398,7 @@ def _folder_review_badge(
         if badge is not None:
             return badge
     elif connection is not None:
-        calibration_job = _load_job_state(connection, config, prefix)
+        calibration_job = load_job_state(connection, config, prefix)
         if calibration_job is not None:
             badge = _calibration_job_badge(
                 status=str(calibration_job.get("status") or ""),
@@ -2408,18 +2408,18 @@ def _folder_review_badge(
             if badge is not None:
                 return badge
 
-    if _load_pending_proposal(config, prefix) is not None:
+    if read_pending_proposal(config, prefix) is not None:
         return {
             "label": "Sample plan ready",
             "tone": "attention",
             "detail": "A sample plan is waiting for review.",
         }
 
-    calibration = _load_calibration_state(config, prefix)
+    calibration = read_calibration_state(config, prefix)
     if calibration is None:
         return {"label": None, "tone": None}
 
-    review_gate = _review_gate(calibration)
+    review_gate = review_gate(calibration)
     if review_gate.get("status") == "accepted":
         return {"label": "Approved draft", "tone": "ok"}
 
@@ -2435,7 +2435,7 @@ def _folder_review_badge(
     return {"label": None, "tone": None}
 
 
-def _folder_group(
+def folder_group(
         rel_path: str,
         *,
         library_types: Mapping[str, str] | None = None,
@@ -2444,7 +2444,7 @@ def _folder_group(
     return scope.group_tuple() if scope is not None else None
 
 
-def _movie_folder_group(
+def movie_folder_group(
         rel_path: str,
         *,
         library_types: Mapping[str, str] | None = None,
@@ -2524,9 +2524,9 @@ def recover_startup(config: MediaforceConfig) -> None:
         repaired_host_rows = repair_persisted_encode_job_hosts(connection)
         if repaired_host_rows:
             LOGGER.warning("Repaired %s persisted encode job host payloads.", repaired_host_rows)
-        ensure_queue_state(connection, updated_at=_now_iso())
-        ensure_background_work_state(connection, updated_at=_now_iso())
-        ensure_evidence_queue_state(connection, updated_at=_now_iso())
+        ensure_queue_state(connection, updated_at=now_iso())
+        ensure_background_work_state(connection, updated_at=now_iso())
+        ensure_evidence_queue_state(connection, updated_at=now_iso())
         repaired_scan_rows = _repair_stale_scan_runs(connection, config)
         if repaired_scan_rows:
             LOGGER.warning("Repaired %s interrupted scan runs.", repaired_scan_rows)
@@ -2536,9 +2536,9 @@ def recover_startup(config: MediaforceConfig) -> None:
         resolved_review_rows = reconcile_pending_review_samples(
             connection,
             config,
-            load_calibration_state=_load_calibration_state,
-            review_gate=_review_gate,
-            updated_at=_now_iso(),
+            load_calibration_state=read_calibration_state,
+            review_gate=review_gate,
+            updated_at=now_iso(),
         )
         if resolved_review_rows:
             LOGGER.info(

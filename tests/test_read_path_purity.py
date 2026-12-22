@@ -145,7 +145,7 @@ class ReadPathPurityTests(unittest.TestCase):
             connection.commit()
 
             with patch.object(engine_runtime, "_scan_process_is_alive", return_value=False):
-                status = engine_runtime._load_scan_status(connection, self.config, None)
+                status = engine_runtime.load_scan_status(connection, self.config, None)
             scan_row = connection.execute(select(scan_runs)).mappings().one()
 
         stored_job = engine_runtime._load_scan_job_state(self.config, None)
@@ -246,11 +246,12 @@ class ReadPathPurityTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             require_paused_idle_dashboard(running)
 
-        sample = {"job_id": "sample", "prefix": encode["prefix"], "status": "running", "created_at": now}
+        sample_id = "sample"
+        sample = {"job_id": sample_id, "prefix": encode["prefix"], "status": "running", "created_at": now}
         with open_db(self.config.paths.db_path) as connection:
             save_encode_job(connection, {**encode, "status": "completed"})
             save_job(connection, sample)
-            update_job_telemetry(connection, sample["job_id"], heartbeat_at=now, progress={"stage": "measuring"})
+            update_job_telemetry(connection, sample_id, heartbeat_at=now, progress={"stage": "measuring"})
             connection.commit()
         running = json.loads(dashboard().body)
         self.assertEqual(running["encode_queue"]["running_count"], 0)

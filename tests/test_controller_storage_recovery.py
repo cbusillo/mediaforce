@@ -174,7 +174,7 @@ class ControllerStorageRecoveryTest(TestCase):
             return ControllerMountProbe(True, True, mount.mount_point, mount.source, "smbfs", True)
 
         with open_db(self.config.paths.db_path) as connection, patch(
-                "mediaforce.ops.engine_runtime._host_runtime_rows", return_value=[host],
+                "mediaforce.ops.engine_runtime.computer_rows", return_value=[host],
         ), patch.object(recovery, "_utc_now", return_value=NOW):
             selected, reason = engine_runtime._select_encode_host(connection, self.config, {})
             self.assertIsNone(selected)

@@ -968,17 +968,17 @@ def test_library_sample_sweep_and_shelves_share_title_states(window_config: Medi
         with open_db(config.paths.db_path) as db:
             for prefix in scopes:
                 job = f"{prefix}-{attempt}"
-                engine_runtime._save_calibration_state(config, prefix, {"mode": "sample", "job_id": job})
+                engine_runtime.write_calibration_state(config, prefix, {"mode": "sample", "job_id": job})
                 db.execute(calibration_jobs.insert().values(
                     job_id=job, prefix=prefix, status="failed", lane="sample", action="sample", error="Sample interrupted",
                     host_json="{}", policy_json="{}", sample_item_json="{}", created_at=NOW, updated_at=NOW, finished_at=NOW,
                 ))
 
     async def check_sweep() -> None:
-        with patch.object(engine_runtime, "_start_background_workers", return_value=None) as workers, \
-                patch.object(engine_runtime, "_safe_collect_host_statuses", return_value=[]), patch.object(web_app, "learn_controller_smb_mounts"), \
+        with patch.object(engine_runtime, "start_background_workers", return_value=None) as workers, \
+                patch.object(engine_runtime, "collect_host_statuses_safely", return_value=[]), patch.object(web_app, "learn_controller_smb_mounts"), \
                 patch.object(web_app, "migrate_config_state"), patch.object(web_app, "reserve_mediaforce_database_identity"), \
-                patch.object(engine_runtime, "_refresh_metric_support"), patch.object(web_app, "purge_transient_artifacts"), \
+                patch.object(engine_runtime, "refresh_metric_support"), patch.object(web_app, "purge_transient_artifacts"), \
                 patch.object(engine_actions, "make_sample", return_value={"ok": True}) as make:
             async with app.router.lifespan_context(app):
                 sweep = workers.call_args.kwargs["sample_remake_sweep"]
@@ -1138,7 +1138,7 @@ def test_reconciliation_during_a_stalled_summary_read_waits_for_post_action_fact
     app = create_app(window_config.paths.config_path)
     read_window = _route_endpoint(app, "/api/app/summary", "GET")
     release, reading = Event(), Event()
-    original = engine_runtime._list_library_detail_cards
+    original = engine_runtime.list_library_detail_cards
 
     def stalled(*args: Any, **kwargs: Any) -> Any:
         reading.set()
@@ -1147,7 +1147,7 @@ def test_reconciliation_during_a_stalled_summary_read_waits_for_post_action_fact
         return original(*args, **kwargs)
 
     async def check() -> None:
-        with patch.object(engine_runtime, "_list_library_detail_cards", side_effect=stalled) as calculate:
+        with patch.object(engine_runtime, "list_library_detail_cards", side_effect=stalled) as calculate:
             try:
                 with patch("mediaforce.web.routes.app_summary.FACT_WAIT_SECONDS", 0.05):
                     first = asyncio.create_task(read_window())
@@ -1595,7 +1595,7 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
                 host_json="{}", policy_json="{}", sample_item_json="{}", created_at=NOW, updated_at=NOW, finished_at=NOW,
             ))
         config = load_config(window_config.paths.config_path)
-        cards = library_file_sample_cards(db, config, engine_runtime._page_state_sources(), set())
+        cards = library_file_sample_cards(db, config, engine_runtime.page_state_sources(), set())
         assert {card["prefix"]: card["show"] for card in cards} == {prefix: titles[prefix] for prefix in (collection, second_collection)}
     work = json.loads(_get_response(app, "/api/app/summary").body)["facts"]["work"]
     assert {row["prefix"]: row["show"] for row in work["running_seasons"]} == {card["prefix"]: card["show"] for card in cards}

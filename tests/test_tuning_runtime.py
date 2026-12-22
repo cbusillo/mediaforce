@@ -69,8 +69,8 @@ from mediaforce.tuning.calibration_jobs import list_queue_summary, load_job, \
 from mediaforce.tuning.compression_intent import CompressionIntentV1
 from mediaforce.tuning.target_size_search import TargetSizeSearchError
 from mediaforce.web.app import _request_triggers_periodic_cleanup
-from mediaforce.ops.engine_runtime import _folder_display_policy
-from mediaforce.ops.engine_runtime import _build_multimodal_review_pack, _maybe_seed_baseline_policy, _build_tuning_runtime_toolbelt, _run_periodic_cleanup, _multimodal_review_pack_public_view, _operator_requested_experiment, _review_pack_dir, _upsert_override
+from mediaforce.ops.engine_runtime import folder_display_policy as _folder_display_policy
+from mediaforce.ops.engine_runtime import make_multimodal_review_pack as _build_multimodal_review_pack, maybe_seed_baseline_policy as _maybe_seed_baseline_policy, make_tuning_runtime_toolbelt as _build_tuning_runtime_toolbelt, run_periodic_cleanup as _run_periodic_cleanup, review_pack_facts as _multimodal_review_pack_public_view, _operator_requested_experiment, review_pack_directory as _review_pack_dir, upsert_override as _upsert_override
 from mediaforce.encoding.archive_cleanup import BackupDeletion, archive_cleanup_summary, clear_archive_cleanup_action
 from mediaforce.tuning.calibration_runtime import CalibrationRunDeps, calibration_completion_status, \
     run_calibration_job
@@ -1241,12 +1241,12 @@ class TuningRuntimeTests(unittest.TestCase):
         )
         with open_db(self.config.paths.db_path) as connection:
             recorded = record_deleted_original_backups(
-                connection, removed_paths, folder_group=engine_runtime._folder_group,
+                connection, removed_paths, folder_group=engine_runtime.folder_group,
             )
             repeated = record_deleted_original_backups(
-                connection, removed_paths, folder_group=engine_runtime._folder_group,
+                connection, removed_paths, folder_group=engine_runtime.folder_group,
             )
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime.folder_group)
 
         self.assertEqual(result["removed_count"], 2)
         self.assertEqual((recorded, repeated), (2, 0))
@@ -1291,7 +1291,7 @@ class TuningRuntimeTests(unittest.TestCase):
         )
 
         with open_db(self.config.paths.db_path) as connection:
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime.folder_group)
 
         first, second = folders
         self.assertEqual(first.prefix, "tv/Example Show/Season 1")
@@ -1320,7 +1320,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 .where(staged_artifacts.c.library_item_id == 1)
             )
             connection.commit()
-            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=engine_runtime.folder_group)
 
         self.assertEqual(folders[0].archived_backup_count, 0)
         self.assertTrue(outside_archive.is_file())
@@ -1440,7 +1440,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 "mediaforce.web.app.purge_transient_artifacts"
         ), patch("mediaforce.ops.engine_runtime._start_calibration_queue_worker"), patch(
             "mediaforce.ops.engine_runtime._start_encode_queue_worker"
-        ), patch("mediaforce.ops.engine_runtime._refresh_host_status_cache", return_value=[]), patch(
+        ), patch("mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]), patch(
             "mediaforce.web.app.clear_archive_cleanup_action",
             side_effect=fake_clear_archive_cleanup_action,
         ):
@@ -1490,7 +1490,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 "mediaforce.web.app.purge_transient_artifacts"
         ), patch("mediaforce.ops.engine_runtime._start_calibration_queue_worker"), patch(
             "mediaforce.ops.engine_runtime._start_encode_queue_worker"
-        ), patch("mediaforce.ops.engine_runtime._refresh_host_status_cache", return_value=[]), patch(
+        ), patch("mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]), patch(
             "mediaforce.web.app.archive_cleanup_summary",
             side_effect=fake_archive_cleanup_summary,
         ):
@@ -1542,7 +1542,7 @@ class TuningRuntimeTests(unittest.TestCase):
                 "mediaforce.web.app.purge_transient_artifacts"
         ), patch("mediaforce.ops.engine_runtime._start_calibration_queue_worker"), patch(
             "mediaforce.ops.engine_runtime._start_encode_queue_worker"
-        ), patch("mediaforce.ops.engine_runtime._refresh_host_status_cache", return_value=[]), patch(
+        ), patch("mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]), patch(
             "mediaforce.web.app.clear_archive_cleanup_action",
             side_effect=slow_clear_archive_cleanup_action,
         ):
@@ -8620,7 +8620,7 @@ class TuningRuntimeTests(unittest.TestCase):
             with patch("mediaforce.web.app.load_config", return_value=self.config), patch(
                     "mediaforce.ops.engine_runtime._start_calibration_queue_worker"
             ), patch("mediaforce.ops.engine_runtime._start_encode_queue_worker"), patch(
-                "mediaforce.ops.engine_runtime._refresh_host_status_cache", return_value=[]
+                "mediaforce.ops.engine_runtime.refresh_host_status", return_value=[]
             ):
                 app = web_app.create_app(self.root / "config.toml")
             import asyncio

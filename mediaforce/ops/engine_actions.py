@@ -180,10 +180,10 @@ class EngineActions:
                 )
             if decisions is None:
                 decisions = project_candidates(connection, library_config, prefixes=sorted(movie_roots))
-            cards = engine_runtime._folder_cards_for_group(
+            cards = engine_runtime.folder_cards_for_group(
                 library_config,
                 connection,
-                folder_group=lambda rel_path: engine_runtime._movie_folder_group(
+                folder_group=lambda rel_path: engine_runtime.movie_folder_group(
                     rel_path,
                     library_types=library_config.library_type_map,
                 ),
@@ -203,7 +203,7 @@ class EngineActions:
                 motion_holds=motion,
                 candidate_decisions=decisions,
             )
-            library["titles"] = catalog_title_cards(connection, library_config, engine_runtime._page_state_sources(), library["titles"])
+            library["titles"] = catalog_title_cards(connection, library_config, engine_runtime.page_state_sources(), library["titles"])
             return library
 
 
@@ -246,7 +246,7 @@ class EngineActions:
                     if work_unit_prefixes
                     else []
                 )
-            cards = engine_runtime._folder_cards_for_group(
+            cards = engine_runtime.folder_cards_for_group(
                 library_config,
                 connection,
                 folder_group=lambda rel_path: (
@@ -269,34 +269,36 @@ class EngineActions:
                 motion_holds=motion,
                 candidate_decisions=decisions,
             )
-            library["work_units"] = catalog_title_cards(connection, library_config, engine_runtime._page_state_sources(), library["work_units"])
+            library["work_units"] = catalog_title_cards(connection, library_config, engine_runtime.page_state_sources(), library["work_units"])
             return library
 
 
-    def _folder_status_payload(self, normalized_prefix: str, snapshot: MediaforceConfig, now: datetime) -> dict[str, Any]:
+    @staticmethod
+    def _folder_status_payload(normalized_prefix: str, snapshot: MediaforceConfig, now: datetime) -> dict[str, Any]:
         return folder_status_payload(
             snapshot,
             normalized_prefix,
             probe_path=probe_detail_file,
             now=now,
-            load_exact_job_state=engine_runtime._load_job_state,
-            load_overlapping_job_state=engine_runtime._load_overlapping_job_state,
-            load_retryable_sample_job_state=engine_runtime._load_retryable_sample_job_state,
-            load_scan_status=engine_runtime._load_scan_status,
+            load_exact_job_state=engine_runtime.load_job_state,
+            load_overlapping_job_state=engine_runtime.load_overlapping_job_state,
+            load_retryable_sample_job_state=engine_runtime.read_retryable_sample_job,
+            load_scan_status=engine_runtime.load_scan_status,
             load_active_encode_job_for_prefix=load_active_encode_job_for_prefix,
             page_state=lambda connection, prefix, workflow, staged_integrity, lifecycle: folder_page_state(
                 connection,
                 snapshot,
                 prefix,
                 workflow,
-                engine_runtime._page_state_sources(),
+                engine_runtime.page_state_sources(),
                 staged_integrity=staged_integrity,
                 lifecycle=lifecycle,
             ),
         )
 
 
-    def _sample_inputs_for_folder(self, normalized_prefix: str, snapshot: MediaforceConfig, now: datetime) -> dict[str, Any] | None:
+    @staticmethod
+    def _sample_inputs_for_folder(normalized_prefix: str, snapshot: MediaforceConfig, now: datetime) -> dict[str, Any] | None:
         with open_readonly_db(snapshot.paths.db_path) as connection:
             media_scope = resolve_media_scope(connection, normalized_prefix, library_types=snapshot.library_type_map)
             media_scope = media_scope.for_display(catalog_media_names(connection, snapshot.library_type_map))
@@ -307,9 +309,9 @@ class EngineActions:
             if representative_selection is None:
                 return None
             sample_item = representative_selection.primary_item()
-            advice_state = engine_runtime._load_advice_state(snapshot, normalized_prefix)
-            pending_proposal_raw = engine_runtime._load_pending_proposal(snapshot, normalized_prefix)
-            calibration = engine_runtime._load_calibration_state(snapshot, normalized_prefix)
+            advice_state = engine_runtime.load_advice_state(snapshot, normalized_prefix)
+            pending_proposal_raw = engine_runtime.read_pending_proposal(snapshot, normalized_prefix)
+            calibration = engine_runtime.read_calibration_state(snapshot, normalized_prefix)
             if calibration and calibration.get("job_id"):
                 # The sample's job leaves the page payload an hour after it finishes, so the
                 # saved sample carries its own finish time for ordering against other work.
@@ -328,7 +330,7 @@ class EngineActions:
                 if media_scope.domain == "tv"
                 else None
             )
-        policy = engine_runtime._folder_display_policy(
+        policy = engine_runtime.folder_display_policy(
             sample_item=sample_item,
             calibration=calibration,
             pending_proposal=pending_proposal_raw,
@@ -406,8 +408,8 @@ class EngineActions:
         return recent_tuning_sessions(connection, prefix, load_json_object_fn=self._load_json_object, limit=limit)
 
 
+    @staticmethod
     def _proposal_signal_copy(
-            self,
             note: str,
             operator_request: dict[str, Any] | None,
             has_calibration: bool,
@@ -416,12 +418,13 @@ class EngineActions:
         return proposal_signal_copy(note, operator_request, has_calibration, request_disposition)
 
 
-    def _load_json_object(self, raw: str) -> dict[str, Any]:
+    @staticmethod
+    def _load_json_object(raw: str) -> dict[str, Any]:
         return load_json_object(raw)
 
 
+    @staticmethod
     def _proposal_alignment_issue(
-            self,
             *,
             operator_request: dict[str, Any] | None,
             request_disposition: str | None,
@@ -459,38 +462,38 @@ class EngineActions:
 
     def _folder_ai_tune_deps(self) -> FolderAiTuneDeps:
         return FolderAiTuneDeps(
-            resolve_sample_host=engine_runtime._resolve_sample_host,
-            load_job_state=engine_runtime._load_job_state,
-            load_retryable_sample_job_state=engine_runtime._load_retryable_sample_job_state,
-            load_latest_failed_sample_job_state=engine_runtime._load_latest_failed_sample_job_state,
-            sample_item=engine_runtime._sample_item,
+            resolve_sample_host=engine_runtime.resolve_sample_host,
+            load_job_state=engine_runtime.load_job_state,
+            load_retryable_sample_job_state=engine_runtime.read_retryable_sample_job,
+            load_latest_failed_sample_job_state=engine_runtime.read_latest_failed_sample_job,
+            sample_item=engine_runtime.sample_item,
             operator_requested_experiment=self._operator_requested_experiment_for_config,
-            load_calibration_state=engine_runtime._load_calibration_state,
-            load_boundary_calibration_state=engine_runtime._load_calibration_state_for_boundary,
+            load_calibration_state=engine_runtime.read_calibration_state,
+            load_boundary_calibration_state=engine_runtime.load_calibration_state_for_boundary,
             recent_tuning_sessions=self._recent_tuning_sessions,
             matching_request_history=runtime_matching_request_history,
-            metric_support=engine_runtime._metric_support,
-            maybe_seed_baseline_policy=engine_runtime._maybe_seed_baseline_policy,
-            seed_advice_payload=engine_runtime._seed_advice_payload,
+            metric_support=engine_runtime.metric_support,
+            maybe_seed_baseline_policy=engine_runtime.maybe_seed_baseline_policy,
+            seed_advice_payload=engine_runtime.seed_advice_payload,
             proposal_alignment_issue=self._proposal_alignment_issue,
-            now_iso=engine_runtime._now_iso,
+            now_iso=engine_runtime.now_iso,
             proposal_signal_copy=self._proposal_signal_copy,
-            proposal_context_snapshot=engine_runtime._proposal_context_snapshot,
-            save_pending_proposal=engine_runtime._save_pending_proposal,
-            pending_proposal_public_view=engine_runtime._pending_proposal_public_view,
-            build_tuning_runtime_toolbelt=engine_runtime._build_tuning_runtime_toolbelt,
-            review_pack_dir=engine_runtime._review_pack_dir,
-            remove_path_if_exists=engine_runtime._remove_path_if_exists,
-            build_multimodal_review_pack=engine_runtime._build_multimodal_review_pack,
-            multimodal_review_pack_public_view=engine_runtime._multimodal_review_pack_public_view,
-            tuning_advice_payload=engine_runtime._tuning_advice_payload,
-            load_pending_proposal=engine_runtime._load_pending_proposal,
-            apply_policy_fragment=engine_runtime._apply_policy_fragment,
-            load_advice_state=engine_runtime._load_advice_state,
-            save_advice_state=engine_runtime._save_advice_state,
+            proposal_context_snapshot=engine_runtime.read_proposal_context,
+            save_pending_proposal=engine_runtime.write_pending_proposal,
+            pending_proposal_public_view=engine_runtime.pending_proposal_facts,
+            build_tuning_runtime_toolbelt=engine_runtime.make_tuning_runtime_toolbelt,
+            review_pack_dir=engine_runtime.review_pack_directory,
+            remove_path_if_exists=engine_runtime.remove_path_if_exists,
+            build_multimodal_review_pack=engine_runtime.make_multimodal_review_pack,
+            multimodal_review_pack_public_view=engine_runtime.review_pack_facts,
+            tuning_advice_payload=engine_runtime.tuning_advice_payload,
+            load_pending_proposal=engine_runtime.read_pending_proposal,
+            apply_policy_fragment=engine_runtime.apply_policy_fragment,
+            load_advice_state=engine_runtime.load_advice_state,
+            save_advice_state=engine_runtime.write_advice_state,
             advisor_routing=self._advisor_routing,
-            save_job_state=engine_runtime._save_job_state,
-            clear_pending_proposal=engine_runtime._clear_pending_proposal,
+            save_job_state=engine_runtime.save_job_state,
+            clear_pending_proposal=engine_runtime.discard_pending_proposal,
             record_tuning_session=record_tuning_session,
         )
 
@@ -569,23 +572,23 @@ class EngineActions:
             season_redo=season_redo,
             release_hold=release_hold,
             size_search_job=size_search_job,
-            size_search_computers=engine_runtime._cached_computers,
-            now_iso=engine_runtime._now_iso,
-            load_job_state=engine_runtime._load_job_state,
-            load_calibration_state=engine_runtime._load_calibration_state,
-            review_gate=engine_runtime._review_gate,
-            upsert_override=engine_runtime._upsert_override,
+            size_search_computers=engine_runtime.cached_computers,
+            now_iso=engine_runtime.now_iso,
+            load_job_state=engine_runtime.load_job_state,
+            load_calibration_state=engine_runtime.read_calibration_state,
+            review_gate=engine_runtime.review_gate,
+            upsert_override=engine_runtime.upsert_override,
             load_active_encode_job_for_prefix_fn=load_active_encode_job_for_prefix,
             clear_terminal_encode_jobs_for_prefix_fn=clear_terminal_encode_jobs_for_prefix,
             prepare_terminal_encode_job_for_requeue_fn=lambda connection, job: runtime_prepare_terminal_encode_job_for_requeue(
                 connection,
                 job,
-                deps=engine_runtime._encode_queue_runtime_deps(),
+                deps=engine_runtime.encode_queue_runtime_deps(),
                 config=current_config,
             ),
             save_encode_job=save_encode_job,
-            load_advice_state=engine_runtime._load_advice_state_for_queue,
-            load_latest_failed_target_size_job_state=engine_runtime._load_latest_failed_target_size_job_state,
+            load_advice_state=engine_runtime.load_advice_state_for_queue,
+            load_latest_failed_target_size_job_state=engine_runtime.read_latest_failed_target_size_job,
             # Checked inside the queueing transaction, so nothing queued since the caller looked slips past it.
             validate_scope_action=lambda connection, prefix: (
                 admission_blocker(connection, current_config) if admission_blocker is not None else None
@@ -598,7 +601,7 @@ class EngineActions:
         )
 
 
-    def _held_files_current_approval(self, prefix: str) -> str | None:
+    def held_files_current_approval(self, prefix: str) -> str | None:
         calibration = self._current_remake_calibration(prefix)
         return production_approval_identity(calibration) if calibration is not None else None
 
@@ -622,14 +625,14 @@ class EngineActions:
     def _join_cleared_held_files(self) -> None:
         for result in join_cleared_held_files(
                 lambda: open_db(self.config.paths.db_path),
-                current_approval=self._held_files_current_approval,
+                current_approval=self.held_files_current_approval,
                 queue_held_files=self._queue_held_files,
-                now_iso=engine_runtime._now_iso,
+                now_iso=engine_runtime.now_iso,
         ):
             if result.get("ok"):
                 LOGGER.info("Held files joining production: %s", result.get("message") or result.get("code"))
 
-        retry_changed_size_searches(self._load_config(self.config.paths.config_path), self._queue_changed_size_search, engine_runtime._load_calibration_state, engine_runtime._cached_computers)
+        retry_changed_size_searches(self._load_config(self.config.paths.config_path), self._queue_changed_size_search, engine_runtime.read_calibration_state, engine_runtime.cached_computers)
 
 
     def _queue_changed_size_search(self, path: str, job_id: str) -> None:
@@ -642,8 +645,8 @@ class EngineActions:
     def _queue_next_kind_season(self) -> None:
         # The season is chosen and its connection closed before queueing opens its own write transaction.
         with open_db(self.config.paths.db_path) as connection:
-            chosen = next_kind_season(connection, self.config, load_calibration_state=engine_runtime._load_calibration_state, now=wall_time(),
-                                      computers=engine_runtime._cached_computers(connection, self.config))
+            chosen = next_kind_season(connection, self.config, load_calibration_state=engine_runtime.read_calibration_state, now=wall_time(),
+                                      computers=engine_runtime.cached_computers(connection, self.config))
         if chosen is None:
             return
         season = chosen.season
@@ -654,7 +657,7 @@ class EngineActions:
                 only_library_item_ids=selected_files,
                 admission_blocker=lambda queue_connection, queue_config: background_queue_blocker(
                     queue_connection, queue_config, season, library_item_ids=selected_files,
-                    computers=engine_runtime._cached_computers(queue_connection, queue_config),
+                    computers=engine_runtime.cached_computers(queue_connection, queue_config),
                 ),
             )
         except HTTPException as refusal:
@@ -679,7 +682,7 @@ class EngineActions:
 
 
     def _prepare_group_sample(self, kind: str, folder: Mapping[str, Any], status: Mapping[str, Any]) -> dict[str, Any]:
-        if kind == CARTOON and effective_production_approval(self.config, str(folder["prefix"]), engine_runtime._load_calibration_state) is not None:
+        if kind == CARTOON and effective_production_approval(self.config, str(folder["prefix"]), engine_runtime.read_calibration_state) is not None:
             return {"ok": False, "code": "approval_scope_changed"}
         return self.prepare_sample(folder, status, group_size_mb=selected_cartoon_size(self.config) if kind == CARTOON else None)
 
@@ -696,12 +699,12 @@ class EngineActions:
 
 
     def _remake_waiting_samples(self) -> None:
-        with open_db(self.config.paths.db_path) as connection, self._library_calculations.request(connection), kind_snapshot(connection, self.config, engine_runtime._load_calibration_state):
+        with open_db(self.config.paths.db_path) as connection, self._library_calculations.request(connection), kind_snapshot(connection, self.config, engine_runtime.read_calibration_state):
             cards = [{"prefix": card.prefix, "page_state": card.page_state}
-                     for card in engine_runtime._list_library_detail_cards(self.config, connection, window_summary=True)]
+                     for card in engine_runtime.list_library_detail_cards(self.config, connection, window_summary=True)]
             catalog = self.movie_library(connection, summary=True)["titles"] + self.other_library(connection, summary=True)["work_units"]
             cards.extend(catalog)
-            cards.extend(library_file_sample_cards(connection, self.config, engine_runtime._page_state_sources(), {card["prefix"] for card in catalog}))
+            cards.extend(library_file_sample_cards(connection, self.config, engine_runtime.page_state_sources(), {card["prefix"] for card in catalog}))
 
         self.sample_start_waits = prepare_waiting_samples(cards, self._read_kind_facts()["kinds"], load_payloads=self.season_payloads,
                                                      failed_in_a_row=self._sample_failures_in_a_row, make=self.prepare_sample, make_group=self._prepare_group_sample, previous=self.sample_start_waits)
@@ -718,8 +721,8 @@ class EngineActions:
         if redoing == "running":
             look = cartoon_redo_approval(self.config, prefix)
             return look.calibration if look else None
-        _, calibration = production_calibration(self.config, prefix, engine_runtime._load_calibration_state)
-        return object_dict(calibration) if calibration and engine_runtime._review_gate(calibration).get("can_confirm_full") else None
+        _, calibration = production_calibration(self.config, prefix, engine_runtime.read_calibration_state)
+        return object_dict(calibration) if calibration and engine_runtime.review_gate(calibration).get("can_confirm_full") else None
 
 
     def remake_current_approval(self, prefix: str) -> ActionPayload | None:
@@ -750,7 +753,7 @@ class EngineActions:
             self.config,
             prefix,
             item_ids,
-            now_iso=engine_runtime._now_iso,
+            now_iso=engine_runtime.now_iso,
             queue_items=lambda run_prefix, mode, ids, approval: self.queue_remade_files(
                 run_prefix, mode, ids, approval,
                 notes="Made again because its compressed copy didn't pass its check.",
@@ -765,7 +768,7 @@ class EngineActions:
             self.config,
             prefix,
             item_ids,
-            now_iso=engine_runtime._now_iso,
+            now_iso=engine_runtime.now_iso,
             queue_items=lambda run_prefix, mode, ids, approval: self.queue_remade_files(
                 run_prefix, mode, ids, approval,
                 notes="Made again because how its kind of content should look changed after it was made.",
@@ -803,7 +806,7 @@ class EngineActions:
         return replace(snapshot, paths=replace(snapshot.paths, db_path=self.config.paths.db_path))
 
     def start_workers(self, evidence_runner: BoundedEvidenceRunner) -> engine_runtime.BackgroundWorkerRuntime | None:
-        return engine_runtime._start_background_workers(
+        return engine_runtime.start_background_workers(
             self.config,
             evidence_runner=evidence_runner,
             held_files_sweep=self._join_cleared_held_files,
@@ -814,7 +817,7 @@ class EngineActions:
 
     def _publish_checked_files(self, stop_event: threading.Event) -> None:
         publish_checked_files_once(
-            self._load_config(self.config.paths.config_path), load_calibration_state=engine_runtime._load_calibration_state,
+            self._load_config(self.config.paths.config_path), load_calibration_state=engine_runtime.read_calibration_state,
             remake_files=self._remake_failed_checks, stop_event=stop_event,
             remake_superseded=self._remake_superseded_outputs,
         )
