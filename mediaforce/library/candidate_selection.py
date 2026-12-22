@@ -785,6 +785,11 @@ def scope_lifecycle_payload(
     return scope_lifecycle_payload_from_decisions(normalized_prefix, decisions)
 
 
+def candidate_hold_deadline(decisions: Collection[CandidateDecision]) -> datetime | None:
+    return min((hold.release_at for decision in decisions for hold in decision.hold_reasons
+                if hold.release_at is not None), default=None)
+
+
 def scope_lifecycle_payload_from_decisions(
         prefix: str,
         decisions: list[CandidateDecision],

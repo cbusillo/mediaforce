@@ -66,17 +66,29 @@ _pending: dict[tuple[str, str], subprocess.Popen[bytes]] = {}
 _results: OrderedDict[tuple[str, str], tuple[float, PictureCheck]] = OrderedDict()
 
 
+def _collect_checks() -> None:
+    for key, process in list(_pending.items()):
+        if process.poll() is None:
+            continue
+        del _pending[key]
+        output, _ = process.communicate()
+        result = PictureCheck(**json.loads(output)) if process.returncode == 0 else PictureCheck("unavailable")
+        _results[key] = monotonic(), result
+        if len(_results) > _CACHE_LIMIT:
+            _results.popitem(last=False)
+
+
+def picture_check_inputs() -> object:
+    with _LOCK:
+        _collect_checks()
+        now = monotonic()
+        return frozenset((key, when, result.state == "unavailable" and now - when >= _RETRY_SECONDS)
+                         for key, (when, result) in _results.items())
+
+
 def current_picture_check(path: Path, duration: float, stat_fingerprint: str, fingerprint: str) -> PictureCheck:
     with _LOCK:
-        for key, process in list(_pending.items()):
-            if process.poll() is None:
-                continue
-            del _pending[key]
-            output, _ = process.communicate()
-            result = PictureCheck(**json.loads(output)) if process.returncode == 0 else PictureCheck("unavailable")
-            _results[key] = monotonic(), result
-            if len(_results) > _CACHE_LIMIT:
-                _results.popitem(last=False)
+        _collect_checks()
         source = stat_fingerprint, fingerprint
         if cached := _results.get(source):
             when, result = cached

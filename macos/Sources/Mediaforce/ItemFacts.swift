@@ -246,14 +246,6 @@ struct ItemActionResult: Decodable, Sendable {
 }
 
 extension MediaforceClient {
-    func item(_ prefix: String) async throws -> ItemFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/items").appending(path: prefix))
-        request.timeoutInterval = Self.factsTimeout
-        var facts = try await decode(ItemFacts.self, from: request)
-        facts.markShowPage()
-        return facts
-    }
-
     /// One file's answer, from its season's page or from Needs you.
     func answer(_ action: ItemAction, in prefix: String, for file: ItemFacts.File) async throws -> ItemActionResult {
         switch action {

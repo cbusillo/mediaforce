@@ -218,8 +218,8 @@ enum RenderCommand {
         default:
             guard !value.isEmpty else { throw RenderFailure("Unknown page: \(page)") }
             switch name {
-            case "item": place = .item(value); paths = ["/api/app/items/\(value)"]
-            case "sample": place = .sample(value); paths = ["/api/app/samples/\(value)", libraryPath]
+            case "item": place = .item(value); paths = ["/api/app/facts/item/\(value)"]
+            case "sample": place = .sample(value); paths = ["/api/app/facts/sample/\(value)", libraryPath]
             case "computer": place = .computer(value); paths = ["/api/app/facts/computers", "/api/app/facts/running"]
             case "kind": place = .kind(value); paths = [kindsPath]
             default: throw RenderFailure("Unknown page: \(page)")

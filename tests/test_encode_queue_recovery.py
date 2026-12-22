@@ -7027,24 +7027,6 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual([card.prefix for card in library_cards], ["tv/show/Season 1"])
         self.assertFalse(library_cards[0].details_loading)
 
-    def test_folder_content_reuses_representative_selection_until_cache_reset(self) -> None:
-        selection = Mock()
-        web_app._reset_folder_card_cache()
-        with open_db(self.config.paths.db_path) as connection, patch.object(
-            web_app,
-            "load_representative_selection",
-            return_value=selection,
-        ) as load_selection:
-            first = web_app._cached_representative_selection(connection, self.config, "tv/show")
-            second = web_app._cached_representative_selection(connection, self.config, "tv/show")
-            web_app._reset_folder_card_cache()
-            third = web_app._cached_representative_selection(connection, self.config, "tv/show")
-
-        self.assertIs(first, selection)
-        self.assertIs(second, selection)
-        self.assertIs(third, selection)
-        self.assertEqual(load_selection.call_count, 2)
-
     def test_library_detail_cards_keep_pending_seasons_with_negative_measured_savings(self) -> None:
         source = self._create_source_file("library-detail-larger-output.mkv")
 
@@ -25245,7 +25227,6 @@ raise SystemExit(0)
             lifecycle = scope_lifecycle_payload_from_decisions(
                 prefix, decisions, queue_motion_holds(connection, decisions),
             )
-            web_app._reset_folder_card_cache()
             with patch.object(web_app, "_load_calibration_state", side_effect=show.load_calibration), \
                     patch.object(web_app, "_load_advice_state", return_value=None):
                 cards = {card.prefix: card for card in web_app._list_library_detail_cards(show.config, connection)}

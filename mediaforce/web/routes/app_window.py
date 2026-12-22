@@ -13,11 +13,9 @@ from mediaforce.web.runtime import player_stream
 def register_app_window_routes(
         app: FastAPI,
         *,
-        sample_payload: Callable[[str], dict[str, Any] | None],
         approve_sample_action: Callable[[str, Collection[str], str, str], dict[str, Any]],
         make_sample_action: Callable[[str, str | None, str | None, bool | None], dict[str, Any]],
         compress_season_action: Callable[[str], dict[str, Any]],
-        item_payload: Callable[[str], dict[str, Any] | None] | None = None,
         player_source: Callable[[int, str], Path | None] | None = None,
         approve_kind_action: Callable[[str, str], dict[str, Any]] | None = None,
         stop_kind_action: Callable[[str], dict[str, Any]] | None = None,
@@ -26,14 +24,6 @@ def register_app_window_routes(
         kind_sample_action: Callable[[str, str], dict[str, Any]] | None = None,
         kind_picture_action: Callable[[str, bool], dict[str, Any]] | None = None,
 ) -> None:
-    if item_payload is not None:
-        item_facts = item_payload
-
-        @app.get("/api/app/items/{prefix:path}")
-        def api_app_item(prefix: str) -> JSONResponse:
-            facts = item_facts(prefix.strip("/"))
-            return JSONResponse(facts or {}, status_code=200 if facts else 404)
-
     if player_source is not None:
         source_for = player_source
 
@@ -98,11 +88,6 @@ def register_app_window_routes(
                 return JSONResponse({"ok": False, "code": "refused"}, status_code=400)
             result = await run_in_threadpool(choose_picture, kind, keep)
             return JSONResponse(result, status_code=200 if result.get("ok") else 409)
-
-    @app.get("/api/app/samples/{prefix:path}")
-    def api_app_sample(prefix: str) -> JSONResponse:
-        facts = sample_payload(prefix.strip("/"))
-        return JSONResponse(facts or {}, status_code=200 if facts else 404)
 
     @app.post("/api/app/samples/{prefix:path}/approve")
     async def api_app_sample_approve(prefix: str, request: Request) -> JSONResponse:

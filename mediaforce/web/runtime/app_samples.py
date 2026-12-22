@@ -54,9 +54,19 @@ class SamplePreparations:
                 self._active.remove(prefix)
 
 
-def sample_facts(folder: Mapping[str, Any], status: Mapping[str, Any], *, review_dir: Path | None = None) -> dict[str, Any]:
+def sample_facts(
+    folder: Mapping[str, Any], status: Mapping[str, Any], *, review_dir: Path | None = None,
+    watch_file: Callable[[Path], None] = lambda _: None,
+) -> dict[str, Any]:
     calibration = object_dict(folder.get("calibration"))
     page_state = object_dict(status.get("page_state"))
+    if review_dir is not None:
+        result = object_dict(object_dict(status.get("exact_calibration_job")).get("result"))
+        for pair in object_list(result.get("comparison_pairs")):
+            for side in ("source_clip", "preview_clip"):
+                url = str(object_dict(object_dict(pair).get(side)).get("path") or "")
+                if (path := review_file_from_url(review_dir, url)) is not None:
+                    watch_file(path)
     if review_dir is not None and page_state.get("primary_action") == "choose_size" and page_state.get("recovery_kind") == "test":
         job = object_dict(status.get("exact_calibration_job"))
         calibration = failed_sample_comparison(job, review_dir)
