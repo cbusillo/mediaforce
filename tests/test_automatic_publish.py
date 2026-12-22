@@ -1,5 +1,7 @@
 import json
 import logging
+import os
+import sqlite3
 import subprocess
 import threading
 from contextlib import ExitStack
@@ -15,6 +17,7 @@ from storage_outage import storage_outage
 
 from test_controller_work_window import configure_controller_night, controller_clock
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from mediaforce.encoding.archive_cleanup import clear_archive_cleanup_action
 from mediaforce.library.item_facts import item_payload
@@ -25,7 +28,10 @@ from mediaforce.core.db_tables import encode_jobs, item_events, library_items, m
 from mediaforce.core.models import ProbeSummary
 from mediaforce.core.utils import file_fingerprint, timestamp
 from mediaforce.encoding.delivery_lock import delivery_lock
+from mediaforce.encoding.encode_queue import load_queue_state, save_queue_state
 from mediaforce.encoding.staging import FINAL_SIZE_GOAL_CHECK, PromotionRestoreError, PromotionWaiting
+from mediaforce.library.background_work import set_background_work_paused
+from mediaforce.library.source_evidence import observe_file, record_generated_output
 from mediaforce.library.motion_keep_state import library_item_ids_kept_original
 from mediaforce.library.staged_validation import not_remade_blockers
 from mediaforce.library.staged_integrity import staged_integrity_report
@@ -33,7 +39,7 @@ from mediaforce.library.workflow_state import build_folder_workflow_state
 from mediaforce.ops import engine_runtime
 from mediaforce.web import app as web_app
 from mediaforce.encoding import automatic_publish as delivery
-from mediaforce.encoding import size_held
+from mediaforce.encoding import size_held, staging
 from mediaforce.encoding.size_held import _load_remake_row
 from mediaforce.tuning.folder_tuning_advice import calibration_policy_hash
 from mediaforce.encoding import folder_actions
@@ -179,7 +185,9 @@ def _remake_refused(_prefix: str, _ids: Any) -> dict[str, Any]:
     return {"ok": False, "message": "Mediaforce is still compressing here."}
 
 
-def _queueing_remake(config: MediaforceConfig) -> tuple[list[list[int]], delivery.RemakeFilesFn]:
+def _queueing_remake(
+    config: MediaforceConfig, *, retry_failed_check: bool = True,
+) -> tuple[list[list[int]], delivery.RemakeFilesFn]:
     """A remake under a current approval whose queue accepts every file, and the files it was given."""
     queued: list[list[int]] = []
 
@@ -190,7 +198,7 @@ def _queueing_remake(config: MediaforceConfig) -> tuple[list[list[int]], deliver
     def remake(prefix: str, ids: Any) -> dict[str, Any]:
         return size_held.remake_staged_files(
             config, prefix, ids, now_iso=timestamp, queue_items=queue_items,
-            current_approval=lambda _prefix: {"approval": "current"}, retry_failed_check=True,
+            current_approval=lambda _prefix: {"approval": "current"}, retry_failed_check=retry_failed_check,
         )
 
     return queued, remake
@@ -212,6 +220,193 @@ def _run(
 def _status(config: MediaforceConfig, item_id: int) -> str:
     with open_db(config.paths.db_path) as connection:
         return str(connection.execute(select(library_items.c.status).where(library_items.c.id == item_id)).scalar_one())
+
+
+def _saved_stage(config: MediaforceConfig, item_id: int) -> dict[str, Any]:
+    with open_db(config.paths.db_path) as connection:
+        row = connection.execute(
+            select(staged_artifacts).where(staged_artifacts.c.library_item_id == item_id)
+        ).mappings().one()
+        return {str(key): value for key, value in row.items()}
+
+
+@pytest.mark.parametrize("evidence", ["same", "changed", "missing", "other_run"])
+def test_timestamp_drift_requires_the_full_digest_from_this_encode(
+        config: MediaforceConfig, evidence: str,
+) -> None:
+    item_id, item, staged = _stage(config, "tv/Show/Season 1/one.mkv", checked=True)
+    stage = _saved_stage(config, item_id)
+    picture = b"a" * (1024 * 1024)
+    staged.write_bytes(picture)
+    observed = observe_file(staged, full_digest=True)
+    encoded_at = timestamp()
+    with open_db(config.paths.db_path) as connection:
+        if evidence != "missing":
+            record_generated_output(
+                connection, item_id, identity=observed, profile={"video_codec": "av1"},
+                operation_key={"manifest_run_id": stage["manifest_run_id"] if evidence != "other_run" else "old",
+                               "item_index": stage["item_index"], "encode_job_id": stage["encode_job_id"]},
+                recorded_at=encoded_at,
+            )
+        connection.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == item_id).values(
+            encode_completed_at=encoded_at, staging_size_bytes=staged.stat().st_size,
+            staging_mtime_ns=staged.stat().st_mtime_ns,
+        ))
+    if evidence == "changed":
+        with staged.open("r+b") as stream:
+            stream.seek(len(picture) // 4)
+            stream.write(b"b")
+        assert observe_file(staged)["sample_fingerprint"] == observed["sample_fingerprint"]
+    info = staged.stat()
+    os.utime(staged, ns=(info.st_atime_ns, observed["stat"][3] + 5_000_000))
+    current_mtime = staged.stat().st_mtime_ns
+    _run(config)
+    saved = _saved_stage(config, item_id)
+    if evidence == "same":
+        assert _status(config, item_id) == "promoted"
+        assert saved["staging_mtime_ns"] == current_mtime
+        assert Path(saved["archived_source_path"]).read_bytes() == b"original media file"
+        return
+    assert _status(config, item_id) == "validated"
+    assert not saved["promoted_at"]
+    assert saved["staging_mtime_ns"] == observed["stat"][3]
+    assert Path(item["source_path"]).read_bytes() == b"original media file"
+    with patch.object(delivery.time, "time", return_value=10_000_000_000):
+        _run(config)
+    assert _saved_stage(config, item_id) == saved
+    facts = item_payload(config, "tv/Show/Season 1", sound=lambda *_args: None)
+    assert facts is not None
+    [file] = facts["files"]
+    assert file["stage"] == "needs_you"
+    assert file["wait_reason"] == {"code": "publish_copy_unverified"}
+    with open_db(config.paths.db_path) as connection:
+        for delivery_action in (delivery.validate_one_item, delivery.promote_one_item):
+            with pytest.raises(ValueError):
+                delivery_action(connection, config, item)
+    assert _saved_stage(config, item_id) == saved
+    if evidence == "changed":
+        queued, remake = _queueing_remake(config, retry_failed_check=False)
+        result = remake("tv/Show/Season 1", [item_id])
+        assert result["queued_library_item_ids"] == [item_id]
+        assert queued == [[item_id]]
+        assert Path(item["source_path"]).read_bytes() == b"original media file"
+
+
+def test_database_busy_backs_off_and_revives_a_legacy_publish_stop(config: MediaforceConfig) -> None:
+    item_id, _, _ = _stage(config, "tv/Show/Season 1/one.mkv", checked=True)
+    with open_db(config.paths.db_path) as connection:
+        delivery._record_wait(connection, item_id, "failed", "Stopped.", error="OperationalError", failure_attempts=3)
+    busy = OperationalError("UPDATE staged_artifacts", {}, sqlite3.OperationalError("database is locked"))
+    now = 1000.0
+    delay = 0.0
+    with patch.object(delivery, "promote_one_item", side_effect=busy) as promote:
+        for attempt in range(delivery.UNKNOWN_FAILURE_RETRY_LIMIT + 1):
+            with patch.object(delivery.time, "time", return_value=now):
+                _run(config)
+            saved = json.loads(_saved_stage(config, item_id)["validation_json"])["automatic_publish"]
+            assert saved["state"] == "waiting"
+            assert "failure_attempts" not in saved
+            assert saved["retry_after"] - now > delay
+            delay = saved["retry_after"] - now
+            now = saved["retry_after"]
+            with patch.object(delivery.time, "time", return_value=now - 1):
+                _run(config)
+            assert promote.call_count == attempt + 1
+    with patch.object(delivery.time, "time", return_value=now):
+        _run(config)
+    assert _status(config, item_id) == "promoted"
+
+
+def test_database_lock_during_publish_recovers_the_journal_before_retrying(config: MediaforceConfig) -> None:
+    item_id, item, _ = _stage(config, "tv/Show/Season 1/one.mkv", checked=True)
+    busy = OperationalError("UPDATE source_moves", {}, sqlite3.OperationalError("database is locked"))
+    apply = staging.apply_source_moves
+
+    def apply_then_fail(connection: DBClient, operation: str) -> None:
+        apply(connection, operation)
+        raise busy
+
+    with (
+        patch.object(staging, "apply_source_moves", side_effect=apply_then_fail),
+        patch.object(staging, "reconcile_source_publish", side_effect=busy),
+        patch.object(delivery.time, "time", return_value=0),
+    ):
+        _run(config)
+    held = json.loads(_saved_stage(config, item_id)["validation_json"])["automatic_publish"]
+    assert held["state"] == "waiting"
+    assert _status(config, item_id) == "validated"
+    with storage_outage(config.source_root_map["tv"]), patch.object(delivery.time, "time", return_value=held["retry_after"]):
+        _run(config)
+    held = json.loads(_saved_stage(config, item_id)["validation_json"])["automatic_publish"]
+    assert held["state"] == "waiting"
+    assert _status(config, item_id) == "validated"
+    with patch.object(delivery.time, "time", return_value=held["retry_after"]):
+        _run(config)
+    saved = _saved_stage(config, item_id)
+    assert _status(config, item_id) == "promoted"
+    assert Path(item["source_path"]).read_bytes() == b"av1"
+    assert Path(saved["archived_source_path"]).read_bytes() == b"original media file"
+
+
+def test_manual_movie_publish_refuses_drift_without_automatic_publishing(config: MediaforceConfig) -> None:
+    item_id, item, staged = _stage(config, "movies/One/One.mkv", checked=True)
+    stamp = staged.stat()
+    staged.write_bytes(b"raw")
+    os.utime(staged, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 5_000_000))
+    with open_db(config.paths.db_path) as connection:
+        with pytest.raises(staging.UnverifiedStagedCopy):
+            delivery.promote_one_item(connection, config, item)
+    assert _status(config, item_id) == "validated"
+    assert Path(item["source_path"]).read_bytes() == b"original media file"
+    assert staged.read_bytes() == b"raw"
+
+
+def test_publish_retries_when_a_destination_collision_clears(config: MediaforceConfig) -> None:
+    item_id, item, _ = _stage(config, "tv/Show/Season 1/one.mp4", checked=True)
+    obstruction = Path(item["source_path"]).with_suffix(".mkv")
+    obstruction.write_bytes(b"different file")
+    with patch.object(delivery.time, "time", return_value=0):
+        _run(config)
+    assert obstruction.read_bytes() == b"different file"
+    held = json.loads(_saved_stage(config, item_id)["validation_json"])["automatic_publish"]
+    obstruction.unlink()
+    with patch.object(delivery.time, "time", return_value=held["retry_after"]):
+        _run(config)
+    assert obstruction.read_bytes() == b"av1"
+    assert _status(config, item_id) == "promoted"
+
+
+@pytest.mark.parametrize("control", ["encode", "background"])
+def test_pause_holds_new_checks_and_leaves_in_flight_publish_to_finish(config: MediaforceConfig, control: str) -> None:
+    first, _, _ = _stage(config, "tv/Show/Season 1/first.mkv", checked=True)
+    second, _, _ = _stage(config, "tv/Show/Season 1/second.mkv")
+    saved_second = _saved_stage(config, second)
+
+    def pause(is_paused: bool) -> None:
+        with open_db(config.paths.db_path) as connection:
+            if control == "background":
+                set_background_work_paused(connection, is_paused=is_paused)
+            else:
+                save_queue_state(connection, {**load_queue_state(connection), "is_paused": is_paused, "updated_at": timestamp()})
+
+    pause(True)
+    with patch.object(delivery, "_try_publish_file") as attempt:
+        _run(config)
+    attempt.assert_not_called()
+    pause(False)
+    promote = delivery.promote_one_item
+
+    def pause_during_publish(connection: DBClient, settings: MediaforceConfig, item: dict[str, Any]) -> Path:
+        pause(True)
+        return promote(connection, settings, item)
+
+    with patch.object(delivery, "promote_one_item", side_effect=pause_during_publish):
+        _run(config)
+    assert _status(config, first) == "promoted"
+    assert _saved_stage(config, second) == saved_second
+    pause(False)
+    _run(config)
+    assert _status(config, second) == "promoted"
 
 
 @pytest.mark.parametrize("root", ["tv/Show/Season 1", "movies/Title", "other/Folder"])
@@ -675,15 +870,20 @@ def test_retained_rollback_is_counted_and_owner_cleanup_reaches_it(
     assert Path(item["source_path"]).read_bytes() == b"av1"
 
 
-def test_short_storage_outage_does_not_exhaust_retries(config: MediaforceConfig) -> None:
+@pytest.mark.parametrize("reachable_folder", [False, True])
+def test_short_storage_outage_does_not_exhaust_retries(config: MediaforceConfig, reachable_folder: bool) -> None:
     item_id, item, _ = _stage(config, "tv/Show/Season 1/one.mkv", checked=True)
     source = Path(item["source_path"])
-    parked = source.with_suffix(".unavailable")
-    source.rename(parked)
-    for now in (0, 2, 4):
-        with patch.object(delivery.time, "time", return_value=now):
-            _run(config)
-    parked.rename(source)
+    with ExitStack() as stack:
+        if reachable_folder:
+            parked = source.with_suffix(".unavailable")
+            source.rename(parked)
+            stack.callback(parked.rename, source)
+        else:
+            stack.enter_context(storage_outage(source))
+        for now in (0, 2, 4):
+            with patch.object(delivery.time, "time", return_value=now):
+                _run(config)
     with patch.object(delivery.time, "time", return_value=6):
         _run(config)
     assert _status(config, item_id) == "validated"
@@ -1036,6 +1236,9 @@ def test_encoder_copy_only_under_its_size_goal_is_checked_then_asks_keep_or_make
             select(staged_artifacts.c.validation_json).where(staged_artifacts.c.library_item_id == item_id)
         ).scalar_one()))
     assert [check["message"] for check in saved["checks"] if not check["passed"]] == [FINAL_SIZE_GOAL_CHECK]
+    facts = item_payload(config, "tv/Show/Season 1", sound=lambda *_args: None)
+    assert facts is not None
+    assert facts["files"][0]["wait_reason"] == {"code": "check_failed"}
     assert _remake_reason(config, item_id) == "final_size"
 
     result = _keep(config, item_id, item)
@@ -1663,7 +1866,8 @@ def test_redo_only_replaces_the_current_copy_after_validation(config: Mediaforce
                         encoding="utf-8")
         staged.write_bytes(b"v2" if passes else b"larger than the original input file")
         connection.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == item_id).values(
-            promoted_at=None, validated_at=None, validation_json="{}", staging_size_bytes=staged.stat().st_size))
+            promoted_at=None, validated_at=None, validation_json="{}", staging_size_bytes=staged.stat().st_size,
+            staging_mtime_ns=staged.stat().st_mtime_ns))
         with patch("mediaforce.execution.probe_media", return_value=_probe()):
             assert validate_one_item(connection, config, item)["passed"] is passes
             if passes:

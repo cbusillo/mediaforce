@@ -8,19 +8,21 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
-from mediaforce.core.db_tables import library_items, staged_artifacts
+from mediaforce.core.db_tables import library_items, source_transitions, source_versions, staged_artifacts
 from mediaforce.core.media_storage import MediaPathProbe, probe_media_path
 from mediaforce.core.type_defs import object_dict
+from mediaforce.core.utils import timestamp
 from mediaforce.library.media_scopes import (
     MediaScope,
     resolve_media_scope,
     scope_rel_path_filter,
 )
 from mediaforce.library.remake_intents import remake_intent
+from mediaforce.library.source_evidence import observe_file
 from mediaforce.library.staged_validation import (
     awaits_check_after_final_size_miss,
     held_size_prediction,
@@ -222,6 +224,77 @@ def integrity_disposition_blocks_promotion(disposition: IntegrityDisposition) ->
     return disposition in _BLOCKING_DISPOSITIONS
 
 
+def stage_stat_matches(stage: DBRow, info: os.stat_result) -> bool:
+    size = _optional_int(stage["staging_size_bytes"])
+    mtime = _optional_int(stage["staging_mtime_ns"])
+    return (size is None or info.st_size == size) and (mtime is None or info.st_mtime_ns == mtime)
+
+
+def reconcile_staged_copy(connection: DBClient, stage: DBRow) -> bool:
+    path = Path(stage["staging_path"])
+    size = path.stat().st_size
+    validation = _parsed_validation(stage["validation_json"])
+    pending_repair = object_dict(validation.get("prepared_container_repair"))
+    repair = object_dict(validation.get("container_metadata_repair"))
+    repaired_digest = pending_repair.get("sha256") if size == pending_repair.get("size_bytes") else None
+    saved_digest = None
+    if size == stage["staging_size_bytes"]:
+        saved_digest = repair.get("sha256") if repair.get("repaired") is True else None
+        if not saved_digest:
+            saved_digest = _generated_output_digest(connection, stage, path)
+    if not (saved_digest or repaired_digest):
+        return False
+    observed = observe_file(path, full_digest=True)
+    if observed["size_bytes"] != size:
+        return False
+    values: dict[str, Any] = {"staging_mtime_ns": observed["stat"][3], "updated_at": timestamp()}
+    if repaired_digest and observed["sha256"] == repaired_digest:
+        validation.pop("prepared_container_repair")
+        validation.pop("passed", None)
+        validation["container_metadata_repair"] = {**pending_repair, "repaired": True}
+        values.update(staging_size_bytes=size, validated_at=None, validation_json=json.dumps(validation))
+    elif observed["sha256"] != saved_digest:
+        return False
+    result = connection.execute(
+        update(staged_artifacts)
+        .where(
+            staged_artifacts.c.library_item_id == stage["library_item_id"],
+            staged_artifacts.c.manifest_run_id == stage["manifest_run_id"],
+            staged_artifacts.c.encode_completed_at == stage["encode_completed_at"],
+            staged_artifacts.c.staging_path == stage["staging_path"],
+            staged_artifacts.c.staging_size_bytes == stage["staging_size_bytes"],
+            staged_artifacts.c.staging_mtime_ns == stage["staging_mtime_ns"],
+            staged_artifacts.c.validation_json == stage["validation_json"],
+            staged_artifacts.c.promoted_at.is_(None),
+        )
+        .values(**values)
+    )
+    if result.rowcount != 1:
+        raise RuntimeError("The saved copy changed during checking")
+    return True
+
+
+def _generated_output_digest(connection: DBClient, stage: DBRow, path: Path) -> str | None:
+    evidence = source_transitions.c.evidence_json
+    digests = list(connection.execute(
+        select(source_versions.c.sha256).distinct()
+        .join(source_transitions, source_transitions.c.after_version_id == source_versions.c.version_id)
+        .where(
+            source_transitions.c.library_item_id == stage["library_item_id"],
+            source_transitions.c.kind == "encode",
+            source_transitions.c.outcome == "committed",
+            source_transitions.c.recorded_at == stage["encode_completed_at"],
+            func.json_extract(evidence, "$.manifest_run_id") == stage["manifest_run_id"],
+            func.json_extract(evidence, "$.item_index") == stage["item_index"],
+            func.json_extract(evidence, "$.encode_job_id") == stage["encode_job_id"],
+            source_versions.c.role == "output",
+            source_versions.c.size_bytes == stage["staging_size_bytes"],
+            func.json_extract(source_versions.c.identity_json, "$.path") == str(path),
+        )
+    ).scalars())
+    return digests[0] if len(digests) == 1 else None
+
+
 def _load_scope_rows(connection: DBClient, scope: MediaScope, *, limit: int) -> list[DBRow]:
     query = (
         select(
@@ -317,12 +390,7 @@ def _classify_row(
         return _record("missing", item_id, rel_path, staging_path, "The recorded staged output is missing.")
     if not probe.is_file:
         return _record("missing", item_id, rel_path, staging_path, "The recorded staged output is not a regular file.")
-    expected_size = _optional_int(row["staging_size_bytes"])
-    expected_mtime = _optional_int(row["staging_mtime_ns"])
-    if (
-            (expected_size is not None and stat_result.st_size != expected_size)
-            or (expected_mtime is not None and stat_result.st_mtime_ns != expected_mtime)
-    ):
+    if not stage_stat_matches(row, stat_result):
         return _record(
             "drifted",
             item_id,
@@ -350,7 +418,8 @@ def _classify_row(
         )
     if validation_passed is False:
         return _record("validation_failed", item_id, rel_path, staging_path, "The compressed file didn't pass its check.")
-    if validation_passed is not True or row["validated_at"] is None:
+    if (validation_passed is not True or row["validated_at"] is None
+            or _parsed_validation(row["validation_json"]).get("prepared_container_repair")):
         return _record("unvalidated", item_id, rel_path, staging_path, "The staged output has not passed machine validation.")
     if status != "validated":
         return _record(

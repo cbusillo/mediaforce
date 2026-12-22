@@ -30,7 +30,7 @@ from mediaforce.encoding.quality_search import QualitySearchPlan, \
 from mediaforce.encoding.runner import run_encode_command as _run_encode_command_impl, \
     run_streamed_remote_encode_command as _run_streamed_remote_encode_command_impl, \
     run_tracked_process as _run_tracked_process_impl
-from mediaforce.encoding.staging import PromotionRestoreError, PromotionWaiting, \
+from mediaforce.encoding.staging import PromotionRestoreError, PromotionWaiting, UnverifiedStagedCopy, \
     finalize_output_path as _finalize_output_path_impl, probe_packet_end_seconds, \
     promote_one_item as promote_one_item_impl, remux_container_metadata, validate_one_item as validate_one_item_impl
 from mediaforce.encoding.streams import ProductionStreamPlan, _audio_codec as _audio_codec_impl, _check as _check_impl, \
@@ -456,6 +456,8 @@ def promote_manifest_items(
             break
         except FileExistsError:
             held.append(HeldFile(rel_path, "A different file is already at its place in the library.", waiting=False))
+        except UnverifiedStagedCopy as exc:
+            held.append(HeldFile(rel_path, str(exc), waiting=False))
         except Exception as exc:  # noqa: BLE001 - one file's failure is reported and must not stop the others.
             LOGGER.warning("Could not publish %s: %s", rel_path, exc)
             held.append(HeldFile(rel_path, PROMOTION_FAILED_REASON, waiting=False))

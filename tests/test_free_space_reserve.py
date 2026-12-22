@@ -421,6 +421,8 @@ def test_promotion_reserve_preflight_is_atomic_before_any_move(tmp_path: Path) -
     source.write_bytes(b"source")
     staging.write_bytes(b"staged")
 
+    staged_stat = staging.stat()
+
     class _Connection:
         @staticmethod
         def execute(_statement: object) -> SimpleNamespace:
@@ -428,6 +430,8 @@ def test_promotion_reserve_preflight_is_atomic_before_any_move(tmp_path: Path) -
                 "validation_json": '{"passed": true}',
                 "validated_at": "checked",
                 "staging_path": str(staging),
+                "staging_size_bytes": staged_stat.st_size,
+                "staging_mtime_ns": staged_stat.st_mtime_ns,
             }))
 
     with pytest.raises(RuntimeError, match="Waiting for free-space reserve"):

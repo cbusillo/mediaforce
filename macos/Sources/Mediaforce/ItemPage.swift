@@ -486,6 +486,8 @@ struct WaitingFiles: View {
                     } else if file.validation == "size_held" {
                         Button(Words.keepThisCopy) { act(file, .keepThisCopy) }
                         Button(Words.makeItAgain) { act(file, .makeAgain) }
+                    } else if file.needsRemake {
+                        Button(Words.makeItAgain) { act(file, .makeAgain) }
                     }
                     if file.heldForUnconfirmedStop {
                         Button(Words.tryHeldFileAgain) { releasing = file }

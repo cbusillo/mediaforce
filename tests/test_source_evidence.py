@@ -305,6 +305,8 @@ def test_remakes_and_output_analysis_preserve_historical_original_reads(connecti
         staged = tmp_path / f"output-{label}.mkv"
         staged.write_bytes(label.encode() * 20)
         connection.execute(update(staged_artifacts).values(staging_path=str(staged), promoted_at=None,
+                                                           staging_size_bytes=staged.stat().st_size,
+                                                           staging_mtime_ns=staged.stat().st_mtime_ns,
                                                            validated_at=timestamp(), validation_json='{"passed":true}'))
         assert load_source_evidence(connection, history["id"]).traits == original.traits
         promote_one_item(connection, _config(tmp_path), {"library_item_id": history["id"], "source_path": str(history["path"]),
@@ -750,6 +752,8 @@ def test_publish_missing_source_keeps_previous_success_behavior(connection: DBCl
     staging = tmp_path / "ready.mkv"
     staging.write_bytes(b"ready output")
     connection.execute(update(staged_artifacts).values(staging_path=str(staging), promoted_at=None,
+                                                       staging_size_bytes=staging.stat().st_size,
+                                                       staging_mtime_ns=staging.stat().st_mtime_ns,
                                                        validated_at=timestamp(), validation_json='{"passed":true}'))
     recorded: list[tuple[str, dict[str, Any]]] = []
     vanished = False
@@ -962,6 +966,7 @@ def test_pending_moves_reject_late_worker_commits_and_remakes_leave_original_rea
     assert claim is not None
     staged = tmp_path / "next.mkv"
     staged.write_bytes(b"next output")
+    history["archive"].parent.mkdir(parents=True, exist_ok=True)
     connection.commit()
     operation = prepare_source_publish(connection, history["id"], source_path=history["path"], staging_path=staged,
                                        archive_path=history["archive"], destination_path=history["path"], backup_path=None)
@@ -970,7 +975,8 @@ def test_pending_moves_reject_late_worker_commits_and_remakes_leave_original_rea
                                  actual_fingerprint=claim.expected_source_fingerprint, classification_only=False)
     assert connection.execute(select(library_items.c.cadence_summary_json)).scalar_one() is None
     assert connection.execute(select(library_item_evidence_state.c.work_status)).scalar_one() == "failed"
-    assert reconcile_source_publish(connection, operation)
+    history["archive"].parent.rmdir()
+    assert reconcile_source_publish(connection, operation, storage_roots=(_config(tmp_path).archive_root,))
     assert load_source_evidence(connection, history["id"]).traits == original.traits
 
 

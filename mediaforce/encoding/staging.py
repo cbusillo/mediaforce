@@ -4,21 +4,21 @@ import logging
 import os
 import subprocess
 import time
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy import update
+from sqlalchemy.exc import OperationalError
 
 from mediaforce.core.media_storage import probe_media_path
 from mediaforce.core.binaries import ffmpeg_binary
 from mediaforce.core.binaries import ffprobe_binary
 from mediaforce.library.season_redo import finish_redo_file, verify_redo_input
 from mediaforce.core.config import MediaforceConfig
-from mediaforce.core.db import DBClient
+from mediaforce.core.db import DBClient, DBRow
 from mediaforce.core.db_tables import encode_jobs
 from mediaforce.core.db_tables import library_items
 from mediaforce.core.db_tables import staged_artifacts
@@ -34,6 +34,7 @@ from mediaforce.encoding.source_publication import apply_source_moves, commit_so
     prepare_source_publish, reconcile_source_publish
 from mediaforce.library.media_scopes import logical_library_rel_path, scope_descendant_filter
 from mediaforce.library.motion_keep_state import library_item_ids_kept_original
+from mediaforce.library.source_evidence import observe_file
 from mediaforce.tuning.compression_intent import compression_intent_from_item
 from mediaforce.tuning.production_lineage import validated_target_identity
 from mediaforce.tuning.production_outcomes import append_target_production_outcome, prepare_target_production_outcome
@@ -80,12 +81,41 @@ class PromotionWaiting(RuntimeError):
 
 class PromotionRestoreError(RuntimeError):
     """A failed promotion could not put its files back, so an original may be out of place."""
-PRIOR_REPAIR_RECONCILE_MTIME_SLACK_SECONDS = 300
+
+
+class UnverifiedStagedCopy(ValueError):
+    pass
+
+
 # A finished file below this share of the size its sample predicted waits for the owner instead of being
 # published (owner decision on #633: 70%). Across 516 production encodes, one file fell below it.
 FAR_BELOW_PREDICTION_RATIO = 0.70
 FINAL_SIZE_GOAL_CHECK = "staged file satisfies the approved final size contract"
 FAR_BELOW_PREDICTION_CHECK = "staged file is not far smaller than its sample predicted"
+PUBLISH_COPY_UNVERIFIED = "copy_unverified"
+UNVERIFIED_COPY_REASON = "Mediaforce couldn’t confirm this is the copy it made. Make it again to replace the original."
+
+
+def staged_copy_requires_remake(validation: Mapping[str, Any]) -> bool:
+    return object_dict(validation.get("automatic_publish")).get("state") == PUBLISH_COPY_UNVERIFIED
+
+
+def _assert_staged_copy_identity(connection: DBClient, row: DBRow, *, checking: bool = False) -> bool:
+    from mediaforce.library.staged_integrity import reconcile_staged_copy, stage_stat_matches
+
+    validation = _stored_validation(row)
+    if staged_copy_requires_remake(validation):
+        raise UnverifiedStagedCopy(UNVERIFIED_COPY_REASON)
+    prepared = bool(validation.get("prepared_container_repair"))
+    if not checking and prepared:
+        raise PromotionWaiting("The repaired copy still needs to be checked before publishing.")
+    if prepared and reconcile_staged_copy(connection, row):
+        return True
+    if stage_stat_matches(row, Path(row["staging_path"]).stat()):
+        return False
+    if prepared or not reconcile_staged_copy(connection, row):
+        raise UnverifiedStagedCopy(UNVERIFIED_COPY_REASON)
+    return True
 
 
 def _retry_transient_file_busy(operation: Callable[[], Any]) -> Any:
@@ -306,14 +336,16 @@ def validate_one_item(
         packet_end_probe: Callable[[Path, str], float | None],
         remux_container: Callable[[Path, Path], None],
 ) -> dict[str, Any]:
-    row = connection.execute(
-        select(staged_artifacts).where(staged_artifacts.c.library_item_id == item["library_item_id"])
-    ).mappings().fetchone()
+    stage_query = select(staged_artifacts).where(staged_artifacts.c.library_item_id == item["library_item_id"])
+    row = connection.execute(stage_query).mappings().fetchone()
     if row is None:
         raise FileNotFoundError(f"No staged artifact found for item {item['library_item_id']}")
 
     if row.get("promoted_at") is not None:
         return json.loads(row["validation_json"] or "{}")
+    if _assert_staged_copy_identity(connection, row, checking=True):
+        connection.commit()
+        row = connection.execute(stage_query).mappings().one()
     staging_path = Path(row["staging_path"])
     staged_probe = probe_media(staging_path)
     staged_size_bytes = staging_path.stat().st_size
@@ -455,26 +487,32 @@ def validate_one_item(
     if repair_candidate_path is not None:
         repair_payload = validation.get("container_metadata_repair")
         if validation["passed"]:
-            try:
-                repair_candidate_path.replace(staging_path)
-                installed_repair_stat = staging_path.stat()
-                if isinstance(repair_payload, dict):
-                    repair_payload["repaired"] = True
-            except Exception as exc:  # noqa: BLE001 - leave validation failed if the repaired file cannot be installed.
-                if isinstance(repair_payload, dict):
-                    repair_payload["error"] = str(exc)
-                check(validation, False, "container metadata repair replaced staged file")
-                safe_unlink(repair_candidate_path)
+            if not isinstance(repair_payload, dict):
+                raise RuntimeError("The container repair is missing its validation results")
+            prepared = observe_file(repair_candidate_path, full_digest=True)
+            saved = _stored_validation(row)
+            saved["prepared_container_repair"] = {
+                **repair_payload, "sha256": prepared["sha256"], "size_bytes": prepared["size_bytes"],
+            }
+            connection.execute(
+                update(staged_artifacts)
+                .where(staged_artifacts.c.library_item_id == item["library_item_id"])
+                .values(validation_json=json.dumps(saved, separators=(",", ":")))
+            )
+            connection.commit()
+            repair_candidate_path.replace(staging_path)
+            installed_repair_stat = staging_path.stat()
+            repair_payload["repaired"] = True
+            repair_payload["sha256"] = prepared["sha256"]
         else:
             if isinstance(repair_payload, dict):
                 repair_payload["skipped_reason"] = "normal validation failed after remux candidate"
             safe_unlink(repair_candidate_path)
 
-    if installed_repair_stat is None and validation["passed"]:
-        prior_repair = _unrecorded_prior_container_repair(row, staging_path)
-        if prior_repair is not None:
-            prior_repair_payload, installed_repair_stat = prior_repair
-            validation["container_metadata_repair"] = {**prior_repair_payload, "record_reconciled": True}
+    if "container_metadata_repair" not in validation:
+        prior_repair_payload = object_dict(_stored_validation(row).get("container_metadata_repair"))
+        if prior_repair_payload.get("sha256"):
+            validation["container_metadata_repair"] = prior_repair_payload
 
     if validation["passed"] and row.get("target_lineage_json"):
         validation["target_lineage_identity"] = validated_target_identity(row, item, staging_path)
@@ -508,35 +546,6 @@ def validate_one_item(
     record_event(connection, item["library_item_id"], "validation_completed", validation)
     connection.commit()
     return validation
-
-
-def _unrecorded_prior_container_repair(
-        row: Any,
-        staging_path: Path,
-) -> tuple[dict[str, Any], os.stat_result] | None:
-    """Recognize a staged file that an earlier validation repaired without recording its new stat."""
-    try:
-        prior_validation = object_dict(json.loads(str(row["validation_json"] or "")))
-    except ValueError:
-        return None
-    prior_repair = object_dict(prior_validation.get("container_metadata_repair"))
-    if prior_repair.get("repaired") is not True or not prior_validation.get("passed"):
-        return None
-    current_stat = staging_path.stat()
-    if (
-            current_stat.st_size == int_value(row["staging_size_bytes"])
-            and current_stat.st_mtime_ns == int_value(row["staging_mtime_ns"])
-    ):
-        return None
-    if current_stat.st_size != int_value(prior_validation.get("staged_size_bytes")):
-        return None
-    try:
-        validated_at = datetime.fromisoformat(str(row["validated_at"] or "").replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if current_stat.st_mtime > validated_at.timestamp() + PRIOR_REPAIR_RECONCILE_MTIME_SLACK_SECONDS:
-        return None
-    return prior_repair, current_stat
 
 
 def _maybe_repair_unreadable_container_duration(
@@ -681,6 +690,21 @@ def _archive_backup_path(archive_path: Path) -> Path:
     return archive_path.with_name(f".{archive_path.name}.promotion-backup-{uuid4().hex}")
 
 
+def recover_pending_delivery(connection: DBClient, config: MediaforceConfig, item_id: int) -> None:
+    pending = list(connection.execute(select(source_transitions.c.operation_id).where(
+        source_transitions.c.library_item_id == item_id,
+        source_transitions.c.outcome.in_(("prepared", "unresolved")),
+    )).scalars())
+    for operation in pending:
+        if not reconcile_source_publish(connection, operation, storage_roots=_delivery_storage_roots(config)):
+            raise PromotionRestoreError("A previous publish has unresolved file locations")
+
+
+def _delivery_storage_roots(config: MediaforceConfig) -> tuple[Path, ...]:
+    remote_staging = tuple(Path(host["staging_root"]).expanduser() for host in config.remote_hosts if host.get("staging_root"))
+    return config.archive_root, config.staging_root, *config.source_root_map.values(), *remote_staging
+
+
 def promote_one_item(
         connection: DBClient,
         config: MediaforceConfig,
@@ -693,13 +717,7 @@ def promote_one_item(
         reserve_preflight: Callable[..., ReservePreflight] = promotion_reserve_preflight,
         active_reserve_waiting_reason: Callable[[DBClient, str | None], str | None] | None = None,
 ) -> Path:
-    pending = list(connection.execute(select(source_transitions.c.operation_id).where(
-        source_transitions.c.library_item_id == item["library_item_id"],
-        source_transitions.c.outcome.in_(("prepared", "unresolved")),
-    )).scalars())
-    for operation in pending:
-        if not reconcile_source_publish(connection, operation):
-            raise PromotionRestoreError("A previous publish has unresolved file locations")
+    recover_pending_delivery(connection, config, int(item["library_item_id"]))
     stage_row = connection.execute(
         select(staged_artifacts).where(staged_artifacts.c.library_item_id == item["library_item_id"])
     ).mappings().fetchone()
@@ -756,6 +774,8 @@ def promote_one_item(
 
     if probe_media_path(destination_path).exists_or_raise() and destination_path != source_path:
         raise FileExistsError(f"Destination already exists: {destination_path}")
+
+    _assert_staged_copy_identity(connection, stage_row)
 
     reserve = reserve_preflight(
         config,
@@ -871,8 +891,10 @@ def promote_one_item(
         except BaseException as rollback_error:
             LOGGER.warning("Failed to roll back promotion database transaction: %s", rollback_error)
         try:
-            if not reconcile_source_publish(connection, operation):
+            if not reconcile_source_publish(connection, operation, storage_roots=_delivery_storage_roots(config)):
                 raise RuntimeError("Recorded file locations could not be reconciled")
+        except (OSError, OperationalError):
+            raise
         except BaseException as restore_error:
             raise PromotionRestoreError(
                 f"Promotion failed and filesystem rollback could not restore the original state: {restore_error}"

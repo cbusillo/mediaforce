@@ -24,6 +24,7 @@ from mediaforce.core.utils import content_version_fingerprint, file_fingerprint
 from mediaforce.encoding.cadence import CADENCE_EVIDENCE_KIND, analyze_cadence, reclassify_cadence_summary, \
     unavailable_cadence_summary
 from mediaforce.encoding.fingerprint import MEDIA_FINGERPRINT_EVIDENCE_KIND, analyze_media_fingerprint
+from mediaforce.library.background_work import set_background_work_paused
 from mediaforce.library.evidence_queue import EVIDENCE_WORK_PRIORITY_REPRESENTATIVE, MAX_CONCURRENT_EVIDENCE_FILES, EvidenceWorkClaim, cancel_evidence_queue, claim_next_evidence_work, \
     evidence_queue_summary, extend_evidence_claim, mark_evidence_attempt_started, pause_evidence_queue, recover_evidence_queue, \
     original_intake_hold, queue_decision_evidence_work, resume_evidence_queue, start_evidence_work, transition_evidence_work
@@ -831,6 +832,16 @@ class EvidenceWorkerTests(unittest.TestCase):
                 work_reason="encode_safety",
             )
         runner.prepare_background_work.side_effect = RuntimeError("discovery unavailable")
+        with open_db(self.config.paths.db_path) as connection:
+            set_background_work_paused(connection, is_paused=True)
+            connection.commit()
+            before = connection.exec_driver_sql("PRAGMA data_version").scalar_one()
+            runner.reset_mock()
+            assert not start_ready_evidence_work(self.config.paths.db_path, runner)
+            assert connection.exec_driver_sql("PRAGMA data_version").scalar_one() == before
+            runner.prepare_background_work.assert_not_called()
+            runner.wake.assert_not_called()
+            set_background_work_paused(connection, is_paused=False)
         self.assertTrue(start_ready_evidence_work(self.config.paths.db_path, runner))
         runner.start.assert_called_once_with(max_work_items=None)
 
