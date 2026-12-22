@@ -28,7 +28,7 @@ Mediaforce's SQLite schema.
 ## Reading the live database
 
 - Read live state through the running service's API, for example
-  `/api/dashboard?preview_limit=0` and `/api/hosts?compact=1`.
+  `/api/release/work` and `/api/hosts?compact=1`.
 - For an ad-hoc SQLite read, `mode=ro` fails with "unable to open database
   file" when no `library.sqlite3-shm` file exists and the reader cannot create
   one, such as a sandboxed shell.

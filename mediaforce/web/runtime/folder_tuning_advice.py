@@ -26,7 +26,6 @@ from mediaforce.tuning.size_goals import (
     DECIMAL_MEGABYTE_BYTES,
     DEFAULT_FINAL_OUTPUT_TOLERANCE_PERCENT,
     DEFAULT_SAMPLE_PROJECTION_TOLERANCE_PERCENT,
-    ResolutionIntent,
     ResolvedSizeGoal,
     SizeGoalIntent,
     bytes_to_megabytes,
@@ -1112,14 +1111,6 @@ def record_run_verdict(
     if verdict.raw:
         verdict_payload["raw"] = verdict.raw
     merge_advice_state(prefix, {"run_verdict": verdict_payload})
-
-
-def metric_status_copy(metric_support_payload: dict[str, bool]) -> str:
-    if metric_support_payload.get("vmaf"):
-        return "VMAF is available on this machine, so calibrations can use the preferred perceptual metric."
-    if metric_support_payload.get("xpsnr"):
-        return "This ffmpeg build does not include libvmaf yet, so the app is falling back to XPSNR for calibration right now."
-    return "Neither VMAF nor XPSNR is available from the current ffmpeg tooling, so calibration quality checks will fail until one is installed."
 
 
 def dominant_summary_key(values: JSONValue) -> str | None:

@@ -524,7 +524,7 @@ def summarize_encode_queue(
     )
     counts = {
         "queued": _count_jobs(connection, statuses=QUEUED_ENCODE_JOB_STATUSES, job_kinds=DISPLAY_ENCODE_JOB_KINDS),
-        "running": _count_jobs(connection, statuses=("running",), job_kinds=DISPLAY_ENCODE_JOB_KINDS),
+        "running": count_running_encode_runs(connection),
         "retry_backoff": _count_jobs(connection, statuses=("retry_backoff",), job_kinds=DISPLAY_ENCODE_JOB_KINDS),
         "needs_attention": _count_jobs(connection, statuses=("needs_attention",), job_kinds=DISPLAY_ENCODE_JOB_KINDS),
         # Counted on the runnable parts: a show whose row reads needs_attention can still have
@@ -574,6 +574,10 @@ def summarize_encode_queue(
         "needs_attention_count": counts["needs_attention"],
         "pending_work_count": counts["pending_work"],
     }
+
+
+def count_running_encode_runs(connection: DBClient) -> int:
+    return _count_jobs(connection, statuses=("running",), job_kinds=DISPLAY_ENCODE_JOB_KINDS)
 
 
 def count_pending_encode_work(connection: DBClient) -> int:

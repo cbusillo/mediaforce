@@ -7020,10 +7020,8 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
             )
 
-            recommended_cards = web_app._preview_folder_cards(self.config, connection)
             library_cards = web_app._list_library_detail_cards(self.config, connection)
 
-        self.assertEqual(recommended_cards, [])
         self.assertEqual([card.prefix for card in library_cards], ["tv/show/Season 1"])
         self.assertFalse(library_cards[0].details_loading)
 
@@ -7233,15 +7231,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
             def fake_estimate_savings(*args: Any, **kwargs: Any) -> int:
                 return 300 * 1024 * 1024
 
-            for build_cards in (web_app._preview_folder_cards, web_app._list_library_detail_cards):
-                with self.subTest(builder=build_cards.__name__):
-                    with (
-                            patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
-                            patch.object(web_app, "_estimate_savings_bytes", autospec=True, side_effect=fake_estimate_savings),
-                    ):
-                        cards = build_cards(self.config, connection)
+            with (
+                    patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
+                    patch.object(web_app, "_estimate_savings_bytes", autospec=True, side_effect=fake_estimate_savings),
+            ):
+                cards = web_app._list_library_detail_cards(self.config, connection)
 
-                    self.assertEqual([card.prefix for card in cards], ["tv/show/Season B", "tv/show/Season A"])
+            self.assertEqual([card.prefix for card in cards], ["tv/show/Season B", "tv/show/Season A"])
 
     def test_folder_cards_use_projected_reclaim_when_pending_estimate_is_zero(self) -> None:
         small_total = self._create_source_file("season-c-validated-small.mkv")
@@ -7286,15 +7282,13 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                     )
                 )
 
-            for build_cards in (web_app._preview_folder_cards, web_app._list_library_detail_cards):
-                with self.subTest(builder=build_cards.__name__):
-                    with (
-                            patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
-                            patch.object(web_app, "_estimate_savings_bytes", autospec=True, return_value=0),
-                    ):
-                        cards = build_cards(self.config, connection)
+            with (
+                    patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
+                    patch.object(web_app, "_estimate_savings_bytes", autospec=True, return_value=0),
+            ):
+                cards = web_app._list_library_detail_cards(self.config, connection)
 
-                    self.assertEqual([card.prefix for card in cards], ["tv/show/Season C", "tv/show/Season D"])
+            self.assertEqual([card.prefix for card in cards], ["tv/show/Season C", "tv/show/Season D"])
 
     def test_folder_cards_rank_by_projected_reclaim_when_confirmed_savings_dominate(self) -> None:
         season_a_pending = self._create_source_file("season-a-pending.mkv")
@@ -7334,20 +7328,18 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
                 )
             )
 
-            for build_cards in (web_app._preview_folder_cards, web_app._list_library_detail_cards):
-                with self.subTest(builder=build_cards.__name__):
-                    with (
-                            patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
-                            patch.object(
-                                web_app,
-                                "_estimate_savings_bytes",
-                                autospec=True,
-                                side_effect=[50 * 1024 * 1024, 2 * 1024 * 1024 * 1024],
-                            ),
-                    ):
-                        cards = build_cards(self.config, connection)
+            with (
+                    patch.object(web_app, "_age_days", autospec=True, return_value=42.0),
+                    patch.object(
+                        web_app,
+                        "_estimate_savings_bytes",
+                        autospec=True,
+                        side_effect=[50 * 1024 * 1024, 2 * 1024 * 1024 * 1024],
+                    ),
+            ):
+                cards = web_app._list_library_detail_cards(self.config, connection)
 
-                    self.assertEqual([card.prefix for card in cards], ["tv/show/Season A", "tv/show/Season B"])
+            self.assertEqual([card.prefix for card in cards], ["tv/show/Season A", "tv/show/Season B"])
 
     def test_folder_cards_use_validated_samples_in_history_for_pending_items(self) -> None:
         pending = self._create_source_file("episode-pending.mkv")
@@ -7449,56 +7441,6 @@ class EncodeQueueRecoveryTests(unittest.TestCase):
         self.assertEqual(matching_cards[0].estimated_savings_bytes, int(1.5 * 1024 * 1024 * 1024))
         self.assertEqual(matching_cards[0].known_saved_bytes, 0)
         self.assertEqual(matching_cards[0].projected_reclaim_bytes, int(1.5 * 1024 * 1024 * 1024))
-
-    def test_folder_cards_do_not_count_promoted_savings_toward_projected_reclaim_threshold(self) -> None:
-        pending = self._create_source_file("episode-pending.mkv")
-        promoted = self._create_source_file("episode-promoted.mkv")
-
-        with open_db(self.config.paths.db_path) as connection:
-            pending_id = self._insert_library_item(connection, pending)
-            promoted_id = self._insert_library_item(connection, promoted, status="promoted")
-            connection.execute(
-                update(library_items)
-                .where(library_items.c.id == pending_id)
-                .values(
-                    size_bytes=2 * 1024 * 1024 * 1024,
-                    rel_path=f"tv/show/Season 7/{pending.name}",
-                    parent_dir="tv/show/Season 7",
-                    video_codec=None,
-                )
-            )
-            connection.execute(
-                update(library_items)
-                .where(library_items.c.id == promoted_id)
-                .values(
-                    size_bytes=2 * 1024 * 1024 * 1024,
-                    rel_path=f"tv/show/Season 7/{promoted.name}",
-                    parent_dir="tv/show/Season 7",
-                    video_codec=None,
-                )
-            )
-
-            self._insert_staged_artifact(connection, promoted_id, self._staging_path(promoted.name))
-            connection.execute(
-                update(staged_artifacts)
-                .where(staged_artifacts.c.library_item_id == promoted_id)
-                .values(
-                    promoted_at=web_app._now_iso(),
-                    source_rel_path=f"tv/show/Season 7/{promoted.name}",
-                    source_size_bytes=2 * 1024 * 1024 * 1024,
-                    bytes_saved=int(1.5 * 1024 * 1024 * 1024),
-                )
-            )
-
-            with patch.object(
-                    web_app,
-                    "_estimate_savings_bytes",
-                    autospec=True,
-                    return_value=50 * 1024 * 1024,
-            ):
-                cards = web_app._preview_folder_cards(self.config, connection)
-
-        self.assertEqual([card for card in cards if card.prefix == "tv/show/Season 7"], [])
 
     def test_folder_cards_show_delivery_badge_after_approved_draft_validates(self) -> None:
         validated = self._create_source_file("episode-validated-badge.mkv")

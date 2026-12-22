@@ -135,16 +135,16 @@ from mediaforce.web.runtime.archive_cleanup import BackupDeletion, archive_root_
 from mediaforce.web.runtime.folder_state import state_slug
 from mediaforce.web.runtime.kind_approvals import KindAwareLoader, SeasonKinds, approve_kind_action, \
     CARTOON, choose_kind_size, selected_cartoon_size, background_queue_blocker, choose_kind_picture_height, kind_snapshot, kinds_payload, migrate_kind_approvals, next_kind_season, next_approved_season, record_kind_attempt, sample_approval_kind, stop_kind_approval
-from mediaforce.web.runtime import FolderCard, cached_host_statuses, dashboard_summary_payload, default_sample_host_key, default_sample_host_key_from_statuses, \
+from mediaforce.web.runtime import FolderCard, cached_host_statuses, deployment_queue_payload, default_sample_host_key, default_sample_host_key_from_statuses, \
     FolderAiTuneDeps, FolderStateDeps, FolderTuningRuntimeDeps, clear_pending_proposal, \
     archive_cleanup_summary, clear_archive_cleanup_action, \
     list_completed_folders, record_deleted_original_backups, \
     ensure_encode_host_ready, ensure_sample_host_ready, \
-    folder_ai_tune_action, folder_ai_tune_confirm_action, folder_card_cache_key, folder_status_payload, host_config_for_key, host_lifecycle_start_command, \
+    folder_ai_tune_action, folder_ai_tune_confirm_action, folder_status_payload, host_config_for_key, host_lifecycle_start_command, \
     host_lifecycle_start_timeout_seconds, host_lifecycle_stop_command, host_runtime_rows, \
     load_calibration_state, load_json_object, load_pending_proposal, \
     multimodal_review_pack_public_view, pause_encode_queue_action, pending_proposal_public_view, \
-    planned_audio_review_context, preview_folder_cards, proposal_alignment_issue, \
+    planned_audio_review_context, proposal_alignment_issue, \
     proposal_context_snapshot, proposal_signal_copy, promote_folder_outputs_action, \
     queue_folder_encode_action, recent_tuning_sessions, \
     reconcile_pending_review_samples, refresh_host_status_cache, resume_encode_queue_action, \
@@ -225,7 +225,7 @@ from mediaforce.web.runtime.encode_scheduler import EncodeScheduleTransition, En
     scheduler_allows_encode_run as runtime_scheduler_allows_encode_run
 from mediaforce.web.runtime.folder_tuning_advice import build_run_verdict_payload as runtime_build_run_verdict_payload, \
     calibration_draft_hash as runtime_calibration_draft_hash, \
-    job_seed_metadata as runtime_job_seed_metadata, metric_status_copy as runtime_metric_status_copy, \
+    job_seed_metadata as runtime_job_seed_metadata, \
     matching_request_history as runtime_matching_request_history, \
     maybe_seed_baseline_policy as runtime_maybe_seed_baseline_policy, \
     operator_requested_experiment as runtime_operator_requested_experiment, \
@@ -276,7 +276,6 @@ from mediaforce.web.settings_runtime import (
     computer_settings_facts as _computer_settings_facts_runtime,
     host_max_parallel_encodes as _host_max_parallel_encodes,
     host_schedule_profile_key as _host_schedule_profile_key,
-    library_color_map_for_config as _library_color_map_for_config,
     library_key_references as _library_key_references,
     library_section_rows as _library_section_rows,
     library_settings_facts as _library_settings_facts_runtime,
@@ -677,7 +676,7 @@ def create_app(
                     background_runtime.release()
                 await app_summary.finish()
 
-    app = FastAPI(title="Mediaforce Calibration Bench", lifespan=_app_lifespan)
+    app = FastAPI(lifespan=_app_lifespan, openapi_url=None)
     app.mount(
         "/review-media",
         StaticFiles(directory=str(review_dir), check_dir=False),
@@ -734,19 +733,6 @@ def create_app(
             level = logging.ERROR if response.status_code >= 500 else logging.WARNING
             LOGGER.log(level, "HTTP %s %s %s", response.status_code, request.method, request.url.path)
         return response
-
-    def _dashboard_summary_payload(preview_limit: int | None = None) -> dict[str, Any]:
-        return dashboard_summary_payload(
-            config,
-            folder_card_cache_key=_folder_card_cache_key,
-            preview_folder_cards=_preview_folder_cards,
-            load_scan_status=_load_scan_status,
-            load_calibration_state=_load_calibration_state,
-            review_gate=_review_gate,
-            decorate_encode_queue_for_scheduler=_decorate_encode_queue_for_scheduler,
-            library_color_map_for_config=_library_color_map_for_config,
-            preview_limit=preview_limit,
-        )
 
     def _dashboard_scan_job_payload() -> dict[str, Any] | None:
         with open_db(config.paths.db_path) as connection:
@@ -861,14 +847,6 @@ def create_app(
             )
             library["work_units"] = catalog_title_cards(connection, library_config, _page_state_sources(), library["work_units"])
             return library
-
-    def _dashboard_api_payload(preview_limit: int | None = None) -> dict[str, Any]:
-        metric_support = _metric_support()
-        return {
-            **_dashboard_summary_payload(preview_limit),
-            "metric_support": dict(metric_support),
-            "metric_status_copy": _metric_status_copy(metric_support),
-        }
 
     def _folder_status_payload(normalized_prefix: str, snapshot: MediaforceConfig, now: datetime) -> dict[str, Any]:
         return folder_status_payload(
@@ -1407,7 +1385,7 @@ def create_app(
 
     register_dashboard_routes(
         app,
-        dashboard_payload=_dashboard_api_payload,
+        dashboard_payload=lambda: deployment_queue_payload(config, load_scan_status=_load_scan_status),
         dashboard_scan_job_payload=_dashboard_scan_job_payload,
     )
     register_settings_routes(
@@ -2796,10 +2774,6 @@ def _cached_host_statuses(config: MediaforceConfig) -> list[HostStatus]:
     return cached_host_statuses(config)
 
 
-def _folder_card_cache_key(config: MediaforceConfig) -> tuple[str, int, int]:
-    return folder_card_cache_key(config)
-
-
 def _list_library_detail_cards(
         config: MediaforceConfig, connection: DBClient, *, window_summary: bool = False,
         deadlines: list[datetime] | None = None, now: datetime | None = None,
@@ -2893,26 +2867,6 @@ def _folder_cards_for_group(
     )
     if not include_workflow_states and not include_lifecycle:
         return cards
-    return _attach_page_states(connection, config, _attach_media_scopes(connection, config, cards))
-
-
-def _preview_folder_cards(config: MediaforceConfig, connection: DBClient) -> list[FolderCard]:
-    needs_attention_badges = _folder_needs_attention_badges(connection)
-    calibration_job_badges = _folder_calibration_job_badges(connection)
-    library_types = config.library_type_map
-    cards = preview_folder_cards(
-        connection,
-        config=config,
-        minimum_recommended_savings_bytes=MIN_RECOMMENDED_SAVINGS_BYTES,
-        folder_group=lambda rel_path: _folder_group(rel_path, library_types=library_types),
-        estimate_savings_bytes=_estimate_savings_bytes,
-        review_badge_for_prefix=lambda prefix: _folder_review_badge(
-            config,
-            prefix,
-            needs_attention_badges=needs_attention_badges,
-            calibration_job_badges=calibration_job_badges,
-        ),
-    )
     return _attach_page_states(connection, config, _attach_media_scopes(connection, config, cards))
 
 
@@ -3376,7 +3330,6 @@ def _load_folder_staged_items(
 
 _metric_support = runtime_metric_support
 _refresh_metric_support = runtime_refresh_metric_support
-_metric_status_copy = runtime_metric_status_copy
 _tuning_policy_focus = runtime_tuning_policy_focus
 _tuning_policy_key_paths = runtime_tuning_policy_key_paths
 

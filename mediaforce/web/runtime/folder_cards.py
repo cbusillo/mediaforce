@@ -1,7 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import cast
 
 from sqlalchemy import select
@@ -90,120 +89,6 @@ class SavingsHistory:
         if dominant_codec is None or self.sample_count <= 0:
             return 0.0
         return self.codec_counts[dominant_codec] / self.sample_count
-
-
-def preview_folder_cards(
-        connection: DBClient,
-        *,
-        config: MediaforceConfig | None = None,
-        minimum_recommended_savings_bytes: int,
-        folder_group: Callable[[str], FolderGroup | None],
-        estimate_savings_bytes: Callable[..., int],
-        review_badge_for_prefix: Callable[[str], FolderBadge],
-) -> list[FolderCard]:
-    decisions = project_candidates(connection, config, prefixes=[]) if config is not None else []
-    decisions_by_item = {decision.item_id: decision for decision in decisions}
-    # Read once: the estimate, lifecycle and workflow state all leave out files held for their motion pattern.
-    motion_holds = queue_motion_holds(connection, decisions)
-    folder_history, codec_history = _load_savings_history(
-        connection,
-        folder_group=folder_group,
-        decisions_by_item=decisions_by_item,
-    )
-    rows = connection.execute(
-        select(
-            library_items.c.id.label("item_id"),
-            library_items.c.rel_path,
-            library_items.c.size_bytes,
-            library_items.c.status,
-            library_items.c.video_codec,
-            library_items.c.audio_summary_json,
-            staged_artifacts.c.bytes_saved,
-        )
-        .select_from(
-            library_items.outerjoin(
-                staged_artifacts,
-                staged_artifacts.c.library_item_id == library_items.c.id,
-            )
-        )
-        .where(LIBRARY_ITEM_PRESENT)
-        .order_by(library_items.c.rel_path)
-    ).mappings().fetchall()
-    grouped: dict[str, FolderCard] = {}
-    for row in rows:
-        rel_path = str(row["rel_path"])
-        group = folder_group(rel_path)
-        if group is None:
-            continue
-        prefix, title, subtitle, scope_label = group
-        card = grouped.get(prefix)
-        if card is None:
-            card = FolderCard(
-                prefix=prefix,
-                title=title,
-                subtitle=subtitle,
-                scope_label=scope_label,
-                item_count=0,
-                pending_count=0,
-                total_size_bytes=0,
-                estimated_savings_bytes=0,
-                known_saved_bytes=0,
-                projected_reclaim_bytes=0,
-                average_age_days=0.0,
-                sort_score=0.0,
-                statuses={},
-                video_codecs={},
-                details_loading=True,
-            )
-            grouped[prefix] = card
-        card.item_count += 1
-        size_bytes = int(row["size_bytes"])
-        card.total_size_bytes += size_bytes
-        status = str(row["status"] or "unknown")
-        decision = decisions_by_item.get(int(row["item_id"]))
-        production_included = decision is None or decision.production_included
-        codec = str(row["video_codec"] or "unknown")
-        known_saved_bytes = (
-            _pending_folder_item_savings_bytes(status=status, bytes_saved=row["bytes_saved"])
-            if production_included
-            else None
-        )
-        if known_saved_bytes is not None:
-            card.known_saved_bytes += known_saved_bytes
-        if status != "promoted" and production_included:
-            card.pending_count += 1
-            if known_saved_bytes is None and not _saves_nothing(status, decision, motion_holds):
-                if not _estimated_from_library_history(status, decision):
-                    card.estimate_unavailable_count += 1
-                else:
-                    card.estimated_savings_bytes += _estimated_pending_savings_bytes(
-                        size_bytes=size_bytes,
-                        video_codec=codec,
-                        audio_summary_json=str(row["audio_summary_json"] or "[]"),
-                        estimate_savings_bytes=estimate_savings_bytes,
-                        folder_history=folder_history.get(prefix),
-                        codec_history=_codec_history_for_decision(codec_history, decision, codec),
-                    )
-        card.statuses[status] = card.statuses.get(status, 0) + 1
-        card.video_codecs[codec] = card.video_codecs.get(codec, 0) + 1
-    for card in grouped.values():
-        card.projected_reclaim_bytes = card.known_saved_bytes + card.estimated_savings_bytes
-    cards = [
-        card
-        for card in grouped.values()
-        if card.pending_count > 0 and card.projected_reclaim_bytes >= minimum_recommended_savings_bytes
-    ]
-    _apply_lifecycle(cards, decisions, motion_holds)
-    _apply_folder_workflow_states(connection, cards, decisions, motion_holds, config=config)
-    _apply_folder_review_badges(cards, review_badge_for_prefix)
-    return sorted(
-        cards,
-        key=lambda item: (
-            item.projected_reclaim_bytes,
-            item.total_size_bytes,
-        ),
-        reverse=True,
-    )
 
 
 def list_folder_cards(
@@ -381,32 +266,6 @@ def list_folder_cards(
         ),
         reverse=True,
     )
-
-
-def folder_card_cache_key(config: MediaforceConfig) -> tuple[str, int, int]:
-    db_mtime_ns = max(
-        0,
-        _path_mtime_ns(config.paths.db_path),
-        _path_mtime_ns(Path(f"{config.paths.db_path}-wal")),
-    )
-    return str(config.paths.db_path), db_mtime_ns, _web_state_latest_mtime_ns(config)
-
-
-def _path_mtime_ns(path: Path) -> int:
-    try:
-        return path.stat().st_mtime_ns
-    except FileNotFoundError:
-        return -1
-
-
-def _web_state_latest_mtime_ns(config: MediaforceConfig) -> int:
-    latest = _path_mtime_ns(config.paths.web_state_dir)
-    try:
-        for candidate in config.paths.web_state_dir.glob("*.json"):
-            latest = max(latest, candidate.stat().st_mtime_ns)
-    except FileNotFoundError:
-        return latest
-    return latest
 
 
 def _apply_folder_review_badges(cards: list[FolderCard], review_badge_for_prefix: Callable[[str], FolderBadge]) -> None:

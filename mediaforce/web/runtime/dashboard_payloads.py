@@ -1,20 +1,15 @@
 from collections.abc import Callable, Mapping
-from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-from sqlalchemy import func, select
 
 from mediaforce.tuning.calibration_jobs import list_pending_review_sample_jobs, list_queue_summary, \
     resolve_pending_review_job
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, open_db
-from mediaforce.core.db_tables import library_items
 from mediaforce.core.media_storage import MediaPathProbe, probe_media_path
-from mediaforce.encoding.encode_queue import summarize_encode_queue
-from mediaforce.library.item_presence import LIBRARY_ITEM_PRESENT
-from mediaforce.library.media_scopes import MediaScopeConflict, resolve_media_scope
+from mediaforce.encoding.encode_queue import count_running_encode_runs, load_queue_state
+from mediaforce.library.media_scopes import resolve_media_scope
 from mediaforce.library.movie_library import adapt_movie_workflow_payload, load_movie_scope_payload
 from mediaforce.library.other_library import load_other_scope_payload
 from mediaforce.web.runtime.page_state import title_workflow
@@ -26,100 +21,26 @@ from mediaforce.library.motion_holds import queue_motion_holds
 from mediaforce.web.runtime.job_runtime import calibration_job_progress_payload, calibration_job_public_payload, calibration_scope_relation
 
 
-def dashboard_summary_payload(
+def deployment_queue_payload(
         config: MediaforceConfig,
         *,
-        folder_card_cache_key: Any,
-        preview_folder_cards: Any,
-        load_scan_status: Any,
-        load_calibration_state: Any,
-        review_gate: Any,
-        decorate_encode_queue_for_scheduler: Any,
-        library_color_map_for_config: Any,
-        preview_limit: int | None = None,
+        load_scan_status: Callable[..., dict[str, Any] | None],
 ) -> dict[str, Any]:
-    if preview_limit is not None and preview_limit < 0:
-        raise ValueError("preview_limit must be non-negative")
-
-    cache_key = folder_card_cache_key(config)
     with open_db(config.paths.db_path) as connection:
         scan_job = load_scan_status(connection, config, prefix=None)
-        preview_folders = [] if preview_limit == 0 else preview_folder_cards(config, connection)
-        if preview_limit is not None and preview_limit > 0:
-            preview_folders = preview_folders[:preview_limit]
-        catalog_empty = not preview_folders
-        if preview_limit == 0:
-            catalog_empty = int(
-                connection.execute(
-                    select(func.count())
-                    .select_from(library_items)
-                    .where(LIBRARY_ITEM_PRESENT)
-                ).scalar_one()
-            ) == 0
         calibration_queue = list_queue_summary(connection)
         for lane in ("sample", "full"):
             for job in calibration_queue[lane]["running"]:
                 job["progress"] = calibration_job_progress_payload(connection, job)
-        review_ready = _review_ready_samples(
-            connection,
-            config,
-            load_calibration_state=load_calibration_state,
-            review_gate=review_gate,
-        )
-        calibration_queue["review_ready"] = review_ready
-        calibration_queue["review_ready_count"] = len(review_ready)
-        encode_queue = decorate_encode_queue_for_scheduler(
-            config,
-            summarize_encode_queue(connection, library_types=config.library_type_map),
-        )
+        encode_queue = {"state": load_queue_state(connection), "running_count": count_running_encode_runs(connection)}
     return {
-        "library_colors": library_color_map_for_config(config),
         "scan_job": scan_job,
-        "calibration_queue": calibration_queue,
+        "calibration_queue": {
+            lane: {key: calibration_queue[lane][key] for key in ("running", "running_count")}
+            for lane in ("sample", "full")
+        },
         "encode_queue": encode_queue,
-        "folders_preview": [asdict(folder) for folder in preview_folders],
-        "catalog_empty": catalog_empty,
-        "folder_cache_key": _serialize_cache_key(cache_key),
     }
-
-
-def _review_ready_samples(
-        connection: DBClient,
-        config: MediaforceConfig,
-        *,
-        load_calibration_state: Any,
-        review_gate: Any,
-) -> list[dict[str, Any]]:
-    review_ready: list[dict[str, Any]] = []
-    for job in list_pending_review_sample_jobs(connection):
-        prefix = str(job.get("prefix") or "").strip()
-        if not prefix:
-            continue
-        try:
-            calibration = load_calibration_state(config, prefix)
-        except (OSError, ValueError):
-            continue
-        if calibration is None or str(calibration.get("job_id") or "") != str(job.get("job_id") or ""):
-            continue
-        if review_gate(calibration).get("status") != "needs_approval":
-            continue
-        try:
-            media_scope = resolve_media_scope(
-                connection,
-                prefix,
-                library_types=config.library_type_map,
-            )
-        except (MediaScopeConflict, OSError, ValueError):
-            continue
-        review_ready.append(
-            {
-                "job_id": str(job.get("job_id") or ""),
-                "prefix": prefix,
-                "finished_at": job.get("finished_at"),
-                "media_scope": media_scope.to_payload(),
-            }
-        )
-    return review_ready
 
 
 def reconcile_pending_review_samples(
@@ -313,7 +234,3 @@ def _scope_activity_payload(
         "relation": relation,
         "job": overlapping_job,
     }
-
-
-def _serialize_cache_key(cache_key: tuple[str, int, int]) -> str:
-    return ":".join(str(part) for part in cache_key[1:])

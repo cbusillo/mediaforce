@@ -1,4 +1,5 @@
 import asyncio
+import json
 import subprocess
 import tempfile
 import unittest
@@ -180,7 +181,7 @@ class ReadPathPurityTests(unittest.TestCase):
         ) as scan_thread_mock, patch(
             "mediaforce.web.runtime.host_status._schedule_host_status_refresh",
         ) as host_refresh_mock:
-            dashboard_response = dashboard_endpoint(None)
+            dashboard_response = dashboard_endpoint()
             dashboard_scan_job_response = dashboard_scan_job_endpoint()
             hosts_response = hosts_endpoint(0)
             with patch.object(web_app, "load_config", return_value=self.config):
@@ -213,6 +214,21 @@ class ReadPathPurityTests(unittest.TestCase):
         with (patch.object(web_app, "load_config", return_value=self.config),
               patch("mediaforce.web.runtime.folder_cards._load_savings_history", side_effect=AssertionError("unused estimate"))):
             self.assertEqual(asyncio.run(self._read_facts(app, "savings")).status_code, 200)
+
+    def test_deployment_dashboard_serves_pause_and_worker_evidence(self) -> None:
+        with open_db(self.config.paths.db_path) as connection:
+            save_queue_state(connection, {**load_queue_state(connection), "is_paused": True, "updated_at": "2026-01-01T00:00:00+00:00"})
+            connection.commit()
+        with patch.object(web_app, "load_config", return_value=self.config):
+            app = web_app.create_app(self.config.paths.config_path)
+
+        response = self._endpoint(app, "/api/dashboard", "api_dashboard")()
+        payload = json.loads(response.body)
+        self.assertEqual(set(payload), {"scan_job", "encode_queue", "calibration_queue"})
+        self.assertTrue(payload["encode_queue"]["state"]["is_paused"])
+        self.assertEqual(payload["encode_queue"]["running_count"], 0)
+        for lane in ("sample", "full"):
+            self.assertEqual(payload["calibration_queue"][lane], {"running": [], "running_count": 0})
 
     def test_activity_reuses_the_season_measurements_the_summary_made(self) -> None:
         with patch("mediaforce.web.app.load_config", return_value=self.config):
