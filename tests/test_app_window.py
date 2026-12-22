@@ -1219,6 +1219,7 @@ def test_library_facts_share_one_build_and_ignore_encode_progress(window_config:
 
 def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backups(window_config: MediaforceConfig) -> None:
     from starlette.types import Message
+    from mediaforce.library import calculation_reuse
     from test_release_work import request_over_http
 
     _enable_library_types(window_config)
@@ -1234,6 +1235,7 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
             library_item_id=unpublished, staging_path="/staging/waiting.mkv", updated_at=NOW,
         ))
         db.commit()
+        _encode_job(db, relative, status="running")
     app = create_app(window_config.paths.config_path)
 
     async def check() -> None:
@@ -1271,6 +1273,14 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
                 savings_build.assert_called_once()
                 folder_build.assert_called_once()
 
+                with patch.object(calculation_reuse, "_saved_input_digest", wraps=calculation_reuse._saved_input_digest) as digest:
+                    with open_db(window_config.paths.db_path) as writer:
+                        writer.execute(encode_jobs.update().values(progress_json='{"percent": 20}'))
+                        writer.commit()
+                    assert (await read("savings")).body == savings.body
+                    assert (await read("cleanup")).body == cleanup.body
+                    digest.assert_not_called()
+
                 with open_db(window_config.paths.db_path) as writer:
                     writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == unpublished).values(
                         archived_source_path=str(backup),
@@ -1281,11 +1291,12 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
                 assert protected["revision"] > json.loads(cleanup.body)["revision"]
                 with open_db(window_config.paths.db_path) as writer:
                     writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == unpublished).values(
-                        archived_source_path=None,
+                        promoted_at=NOW,
                     ))
                     writer.commit()
                 cleanup = await read("cleanup")
                 assert json.loads(cleanup.body)["facts"]["file_count"] == 1
+                assert json.loads(cleanup.body)["revision"] > protected["revision"]
 
                 backup.unlink()
                 assert (await read("cleanup")).body == cleanup.body
@@ -1302,6 +1313,13 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
                 advanced = json.loads((await read("savings")).body)
                 assert advanced["facts"]["space_saved"]["bytes"] == 300
                 assert advanced["revision"] > json.loads(savings.body)["revision"]
+
+                with open_db(window_config.paths.db_path) as writer:
+                    writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == item_id).values(source_size_bytes=6000))
+                    writer.commit()
+                resized = json.loads((await read("savings")).body)
+                assert resized["facts"]["original_backups"]["bytes"] == 6000
+                assert resized["revision"] > advanced["revision"]
         finally:
             await changes.aclose()
             await observer.finish()

@@ -2677,10 +2677,9 @@ def create_app(
     ).order_by(staged_artifacts.c.library_item_id)
 
     def _savings_inputs(connection: DBClient) -> object:
-        return (
-            file_inputs(config.paths.config_path), file_inputs(config.paths.runtime_settings_path),
-            library_calculations.saved_inputs(connection, [backup_source_fields]),
-        )
+        with library_calculations.request(connection):
+            backup_sources = library_calculations.saved_inputs(connection, [backup_source_fields])
+        return file_inputs(config.paths.config_path), file_inputs(config.paths.runtime_settings_path), backup_sources
 
     def _cleanup_inputs(connection: DBClient) -> object:
         deletion = backup_deletion.facts()
