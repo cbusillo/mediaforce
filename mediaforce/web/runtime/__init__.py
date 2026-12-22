@@ -1,5 +1,5 @@
 from mediaforce.web.runtime.archive_cleanup import archive_cleanup_summary, clear_archive_cleanup_action
-from mediaforce.web.runtime.completed_runtime import completed_page_payload, list_completed_folders, record_deleted_original_backups
+from mediaforce.web.runtime.completed_runtime import list_completed_folders, record_deleted_original_backups
 from mediaforce.web.runtime.dashboard_payloads import (
     dashboard_summary_payload,
     folder_status_payload,
@@ -94,7 +94,6 @@ __all__ = [
     "FolderCard",
     "archive_cleanup_summary",
     "clear_archive_cleanup_action",
-    "completed_page_payload",
     "list_completed_folders",
     "record_deleted_original_backups",
     "dashboard_summary_payload",

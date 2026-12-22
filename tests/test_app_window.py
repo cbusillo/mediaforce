@@ -1131,7 +1131,7 @@ def test_reconciliation_during_a_stalled_summary_read_waits_for_post_action_fact
     async def check() -> None:
         with patch.object(web_app, "_list_library_detail_cards", side_effect=stalled) as calculate:
             try:
-                with patch("mediaforce.web.routes.app_window.MAIN_WINDOW_WAIT_SECONDS", 0.05):
+                with patch("mediaforce.web.routes.app_summary.FACT_WAIT_SECONDS", 0.05):
                     first = asyncio.create_task(read_window())
                     assert await asyncio.to_thread(reading.wait, 5)
                     assert (await first).status_code == 503
@@ -1141,7 +1141,7 @@ def test_reconciliation_during_a_stalled_summary_read_waits_for_post_action_fact
                 messages: list[Message] = []
                 await request_over_http(app, messages, method="POST", path="/api/encode-queue/pause")
                 assert messages[0]["status"] == 200
-                with patch("mediaforce.web.routes.app_window.MAIN_WINDOW_WAIT_SECONDS", 0.05):
+                with patch("mediaforce.web.routes.app_summary.FACT_WAIT_SECONDS", 0.05):
                     assert (await read_window(reconcile=True)).status_code == 503
                 assert calculate.call_count == 1
             finally:
@@ -1207,12 +1207,78 @@ def test_library_facts_share_one_build_and_ignore_encode_progress(window_config:
                 after = json.loads((await read("library-tv")).body)
                 assert {show["show"] for show in after["facts"]["shows"]} == {"Series", "New Show"}
 
-                savings = json.loads((await _route_endpoint(app, "/api/app/main-window", "GET")()).body)
+                savings = json.loads((await read("savings")).body)["facts"]
                 assert savings["space_saved"]["history"]
                 assert "samples" not in savings
         finally:
             await changes.aclose()
             await app.state.summary_read.finish()
+
+    asyncio.run(check())
+
+
+def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backups(window_config: MediaforceConfig) -> None:
+    from starlette.types import Message
+    from test_release_work import request_over_http
+
+    _enable_library_types(window_config)
+    relative = "tv/Series/Season 1/episode.mkv"
+    backup = window_config.archive_root / relative
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    backup.write_bytes(b"original")
+    with open_db(window_config.paths.db_path) as db:
+        item_id = _replaced(db, relative, saved=200, at=NOW)
+        db.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == item_id).values(archived_source_path=str(backup)))
+        db.commit()
+    app = create_app(window_config.paths.config_path)
+
+    async def check() -> None:
+        read = _route_endpoint(app, "/api/app/facts/{topic}", "GET")
+        preview = _route_endpoint(app, "/api/archive-cleanup/preview", "GET")
+        observer = app.state.summary_read
+        changes = observer.changes()
+        try:
+            for path in ("/api/app/main-window", "/api/completed", "/api/archive-cleanup"):
+                messages: list[Message] = []
+                await request_over_http(app, messages, path=path)
+                assert messages[0]["status"] == 404
+            first = json.loads((await anext(changes)).removeprefix("data: "))
+            assert {"savings", "cleanup", "backup-deletion"} <= first["revisions"].keys()
+            with (patch.object(web_app, "space_saved_facts", wraps=web_app.space_saved_facts) as savings_build,
+                  patch.object(web_app, "list_completed_folders", wraps=web_app.list_completed_folders) as folder_build):
+                savings_build.assert_not_called()
+                folder_build.assert_not_called()
+                savings = await read("savings")
+                cleanup = await read("cleanup")
+                assert json.loads(savings.body)["facts"]["space_saved"]["bytes"] == 200
+                cleanup_facts = json.loads(cleanup.body)["facts"]
+                assert cleanup_facts["file_count"] == 1
+                assert cleanup_facts["folders"][0]["archived_backup_size_bytes"] == len(b"original")
+
+                observer.observe()
+                assert (await read("savings")).body == savings.body
+                assert (await read("cleanup")).body == cleanup.body
+                savings_build.assert_called_once()
+                folder_build.assert_called_once()
+
+                backup.unlink()
+                assert (await read("cleanup")).body == cleanup.body
+                assert json.loads(preview().body)["file_count"] == 0
+                reconciled = json.loads((await read("cleanup", reconcile=True)).body)
+                assert reconciled["facts"]["file_count"] == 0
+                assert reconciled["facts"]["folders"] == []
+                assert reconciled["revision"] > json.loads(cleanup.body)["revision"]
+
+                with open_db(window_config.paths.db_path) as writer:
+                    writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == item_id).values(bytes_saved=300))
+                    writer.commit()
+                observer.observe()
+                advanced = json.loads((await read("savings")).body)
+                assert advanced["facts"]["space_saved"]["bytes"] == 300
+                assert advanced["revision"] > json.loads(savings.body)["revision"]
+        finally:
+            await changes.aclose()
+            await observer.finish()
 
     asyncio.run(check())
 
@@ -1313,9 +1379,10 @@ def test_library_rebuilds_when_an_acquisition_hold_expires(window_config: Mediaf
     asyncio.run(check())
 
 
-def test_next_poll_collects_a_read_that_finished_after_the_request_timed_out() -> None:
+def test_next_request_collects_a_read_that_finished_after_the_request_timed_out() -> None:
+    from fastapi.responses import JSONResponse
     from threading import Event
-    from mediaforce.web.routes.app_window import MainWindowRead
+    from mediaforce.web.routes.app_summary import FactRead
 
     release = Event()
 
@@ -1324,8 +1391,8 @@ def test_next_poll_collects_a_read_that_finished_after_the_request_timed_out() -
         return {"complete": True}
 
     async def check() -> None:
-        with patch("mediaforce.web.routes.app_window.MAIN_WINDOW_WAIT_SECONDS", 0):
-            read = MainWindowRead(payload)
+        with patch("mediaforce.web.routes.app_summary.FACT_WAIT_SECONDS", 0):
+            read = FactRead(payload, lambda _, facts: JSONResponse(facts))
             try:
                 assert (await read.response()).status_code == 503
             finally:

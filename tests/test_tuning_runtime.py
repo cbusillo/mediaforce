@@ -70,7 +70,7 @@ from mediaforce.web.app import _build_multimodal_review_pack, _maybe_seed_baseli
 from mediaforce.web.runtime.archive_cleanup import BackupDeletion, archive_cleanup_summary, clear_archive_cleanup_action
 from mediaforce.web.runtime.calibration_runtime import CalibrationRunDeps, calibration_completion_status, \
     run_calibration_job
-from mediaforce.web.runtime.completed_runtime import completed_page_payload, record_deleted_original_backups
+from mediaforce.web.runtime.completed_runtime import list_completed_folders, record_deleted_original_backups
 from mediaforce.web.runtime.dashboard_payloads import dashboard_summary_payload, reconcile_pending_review_samples
 from mediaforce.library.media_scopes import MediaScopeConflict
 from mediaforce.web.runtime.folder_ai_tuning import (
@@ -984,18 +984,6 @@ class TuningRuntimeTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertTrue(archived.is_file())
 
-    def test_unreachable_backup_is_not_reported_as_already_removed(self) -> None:
-        from mediaforce.web import app as web_app
-
-        rel_path = "tv/Example Show/Season 1/Episode.mkv"
-        self._insert_promoted_artifact(rel_path=rel_path, promoted_at="2026-04-10T10:00:00+00:00",
-                                       archived_size_bytes=3, bytes_saved=12)
-        with open_db(self.config.paths.db_path) as connection, storage_outage(self.config.archive_root / rel_path):
-            folder, = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)["folders"]
-        self.assertEqual(folder["cleanup_state"], "blocked")
-        self.assertIn("storage", folder["cleanup_detail"].lower())
-        self.assertEqual(folder["missing_backup_count"], 0)
-
     def test_archive_cleanup_summary_counts_files_and_size(self) -> None:
         archive_root = self.config.archive_root
         first = archive_root / "tv/show/episode-1.mkv"
@@ -1635,12 +1623,11 @@ class TuningRuntimeTests(unittest.TestCase):
             repeated = record_deleted_original_backups(
                 connection, removed_paths, folder_group=web_app._folder_group,
             )
-            payload = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
 
         self.assertEqual(result["removed_count"], 2)
         self.assertEqual((recorded, repeated), (2, 0))
-        self.assertEqual(payload["folders"][0]["cleanup_state"], "cleaned")
-        self.assertEqual(payload["folders"][0]["originals_removed_count"], 2)
+        self.assertEqual(folders[0].archived_backup_count, 0)
 
 
     def test_failures_in_a_row_count_only_the_newest_unbroken_run_of_samples(self) -> None:
@@ -1658,7 +1645,7 @@ class TuningRuntimeTests(unittest.TestCase):
             self.assertEqual(sample_failures_in_a_row(connection, "tv/Show", limit=3), 2)
             self.assertEqual(sample_failures_in_a_row(connection, "tv/Show", limit=1), 1)
 
-    def test_completed_page_payload_groups_promoted_folders_and_active_backups(self) -> None:
+    def test_completed_folders_groups_promoted_folders_and_active_backups(self) -> None:
         from mediaforce.web import app as web_app
 
         self._insert_promoted_artifact(
@@ -1682,61 +1669,17 @@ class TuningRuntimeTests(unittest.TestCase):
         )
 
         with open_db(self.config.paths.db_path) as connection:
-            payload = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
 
-        self.assertEqual(payload["completed_count"], 2)
-        self.assertEqual(payload["folders_with_backups_count"], 1)
-        self.assertEqual(payload["archive_cleanup"]["file_count"], 2)
-        first_folder = payload["folders"][0]
-        self.assertEqual(first_folder["prefix"], "tv/Example Show/Season 1")
-        self.assertEqual(first_folder["promoted_item_count"], 2)
-        self.assertEqual(first_folder["archived_backup_count"], 2)
-        self.assertEqual(first_folder["archived_backup_size_bytes"], 8)
-        self.assertEqual(first_folder["total_bytes_saved"], 30)
-        self.assertEqual(first_folder["cleanup_state"], "ready")
-        second_folder = payload["folders"][1]
-        self.assertEqual(second_folder["prefix"], "tv/Example Show/Season 2")
-        self.assertEqual(second_folder["archived_backup_count"], 0)
-        self.assertEqual(second_folder["cleanup_state"], "unknown")
-        self.assertEqual(second_folder["missing_backup_count"], 1)
+        first, second = folders
+        self.assertEqual(first.prefix, "tv/Example Show/Season 1")
+        self.assertEqual(first.archived_backup_count, 2)
+        self.assertEqual(first.archived_backup_size_bytes, 8)
+        self.assertEqual(first.total_bytes_saved, 30)
+        self.assertEqual(second.prefix, "tv/Example Show/Season 2")
+        self.assertEqual(second.archived_backup_count, 0)
 
-    def test_completed_page_payload_uses_folder_backup_counts_for_archive_summary(self) -> None:
-        from mediaforce.web import app as web_app
-
-        self._insert_promoted_artifact(
-            rel_path="tv/Example Show/Season 1/Episode 01.mkv",
-            promoted_at="2026-04-10T10:00:00+00:00",
-            archived_size_bytes=3,
-            bytes_saved=12,
-        )
-        unrelated_archive = self.config.archive_root / "unrelated" / "orphan.mkv"
-        unrelated_archive.parent.mkdir(parents=True, exist_ok=True)
-        unrelated_archive.write_text("not part of promoted state")
-
-        with open_db(self.config.paths.db_path) as connection:
-            payload = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)
-
-        self.assertEqual(payload["archive_cleanup"]["file_count"], 1)
-        self.assertEqual(payload["archive_cleanup"]["total_size_bytes"], 3)
-        self.assertTrue(payload["archive_cleanup"]["has_cleanup"])
-
-    def test_completed_page_payload_does_not_scan_archive_cleanup(self) -> None:
-        from mediaforce.web import app as web_app
-
-        self._insert_promoted_artifact(
-            rel_path="tv/Example Show/Season 1/Episode 01.mkv",
-            promoted_at="2026-04-10T10:00:00+00:00",
-            archived_size_bytes=3,
-            bytes_saved=12,
-        )
-        with patch("mediaforce.web.runtime.archive_cleanup.Path.rglob") as rglob:
-            with open_db(self.config.paths.db_path) as connection:
-                payload = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)
-
-        rglob.assert_not_called()
-        self.assertEqual(payload["archive_cleanup"]["file_count"], 1)
-
-    def test_completed_page_payload_ignores_archived_paths_outside_active_archive_root(self) -> None:
+    def test_completed_folders_ignores_archived_paths_outside_active_archive_root(self) -> None:
         from mediaforce.web import app as web_app
 
         self._insert_promoted_artifact(
@@ -1756,177 +1699,10 @@ class TuningRuntimeTests(unittest.TestCase):
                 .where(staged_artifacts.c.library_item_id == 1)
             )
             connection.commit()
-            payload = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)
+            folders = list_completed_folders(connection, archive_root=self.config.archive_root, folder_group=web_app._folder_group)
 
-        self.assertEqual(payload["archive_cleanup"]["file_count"], 0)
-        self.assertEqual(payload["folders"][0]["archived_backup_count"], 0)
-        self.assertEqual(payload["folders"][0]["cleanup_state"], "blocked")
-        self.assertEqual(payload["folders"][0]["outside_archive_root_count"], 1)
-
-    def test_completed_page_payload_includes_recent_history_events(self) -> None:
-        from mediaforce.web import app as web_app
-
-        self._insert_promoted_artifact(
-            rel_path="tv/Example Show/Season 1/Episode 01.mkv",
-            promoted_at="2026-04-10T10:00:00+00:00",
-            archived_size_bytes=3,
-            bytes_saved=12,
-        )
-        with open_db(self.config.paths.db_path) as connection:
-            library_item_id = connection.execute(select(library_items.c.id)).scalar_one()
-            connection.execute(
-                item_events.insert().values(
-                    library_item_id=library_item_id,
-                    created_at="2026-04-10T10:01:00+00:00",
-                    event_type="promotion_completed",
-                    details_json=json.dumps({"promoted_path": "/media/tv/Example Show/Episode 01.mkv"}),
-                )
-            )
-            connection.commit()
-            payload = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)
-
-        self.assertEqual(payload["history"][0]["event_type"], "promotion_completed")
-        self.assertEqual(payload["history"][0]["prefix"], "tv/Example Show/Season 1")
-        self.assertEqual(payload["history"][0]["tone"], "ready")
-
-    def test_completed_page_payload_history_uses_plain_words_for_live_event_shapes(self) -> None:
-        from mediaforce.web import app as web_app
-        from mediaforce.web.runtime import completed_runtime
-
-        prefix = "tv/Example Show/Season 1"
-        promoted_path = "/Volumes/media/tv/Example Show/Season 1/Example.S01E01.1080p.mkv"
-        encoder_banner = (
-            "ffmpeg version 8.1 Copyright (c) 2000-2026 the FFmpeg developers\n"
-            "  built with Apple clang version 17.0.0 (clang-1700.6.4.2)\n"
-            "  configuration: --prefix=/opt/homebrew/Cellar/ffmpeg-full/8.1 --enable-shared " + "--enable-x " * 400
-        )
-        connection_lost = "Lost the connection to M2 MBP. It will be tried again."
-        bytes_saved = 660981419
-        self._insert_promoted_artifact(
-            rel_path=f"{prefix}/Example.S01E01.1080p.mkv",
-            promoted_at="2026-04-10T10:00:00+00:00",
-            archived_size_bytes=3,
-            bytes_saved=12,
-        )
-        events = [
-            ("encoding_started", {"encode_started_at": "2026-04-10T09:00:00+00:00"}),
-            ("encoding_failed", {"error": encoder_banner}),
-            ("encoding_failed", {"error": connection_lost}),
-            ("encoding_completed", {"bytes_saved": bytes_saved}),
-            ("validation_completed", {"ok": True}),
-            ("promotion_completed", {"promoted_path": promoted_path}),
-        ]
-        with open_db(self.config.paths.db_path) as connection:
-            library_item_id = connection.execute(select(library_items.c.id)).scalar_one()
-            for minute, (event_type, details) in enumerate(events):
-                connection.execute(
-                    item_events.insert().values(
-                        library_item_id=library_item_id,
-                        created_at=f"2026-04-10T10:{minute:02d}:00+00:00",
-                        event_type=event_type,
-                        details_json=json.dumps(details),
-                    )
-                )
-            connection.commit()
-            payload = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)
-
-        history = {(row["event_type"], row["detail"]): row for row in payload["history"]}
-        self.assertEqual(len(history), len(events))
-        for row in payload["history"]:
-            visible = " ".join((row["label"], row["detail"], row["title"], row["file_name"]))
-            with self.subTest(event_type=row["event_type"], detail=row["detail"]):
-                self.assertNotIn("/", visible)
-                self.assertNotIn("\n", visible)
-                self.assertNotIn(prefix, visible)
-                for internal_word in ("worker", "bytes", "item", "encod", "ffmpeg", "promot", "validat"):
-                    self.assertNotIn(internal_word, visible.casefold())
-                self.assertEqual(row["file_name"], Path(promoted_path).name)
-                self.assertIn("Example Show", row["title"])
-
-        rows = {row["event_type"]: row for row in payload["history"] if row["detail"] != connection_lost}
-        self.assertIn(connection_lost, {row["detail"] for row in payload["history"]})
-        self.assertTrue(rows["encoding_failed"]["technical_detail"].startswith(encoder_banner.splitlines()[0]))
-        self.assertIn("characters omitted", rows["encoding_failed"]["technical_detail"])
-        self.assertEqual(rows["encoding_completed"]["size_bytes"], bytes_saved)
-        self.assertIn(completed_runtime._size_text(bytes_saved), rows["encoding_completed"]["detail"])
-        self.assertIn(str(bytes_saved), rows["encoding_completed"]["technical_detail"].replace(",", ""))
-        self.assertIn(Path(promoted_path).name, rows["promotion_completed"]["detail"])
-        self.assertEqual(rows["promotion_completed"]["technical_detail"], promoted_path)
-
-    def test_history_size_text_uses_decimal_rounding(self) -> None:
-        from mediaforce.web.runtime.completed_runtime import _size_text
-
-        self.assertEqual(_size_text(660981419), "661 MB")
-        self.assertEqual(_size_text(1500), "1.5 KB")
-        self.assertEqual(_size_text(10_500_000), "10.5 MB")
-        self.assertEqual(_size_text(12), "12 B")
-
-    def test_completed_page_payload_tolerates_missing_archive_root(self) -> None:
-        from mediaforce.web import app as web_app
-
-        config = MediaforceConfig(
-            raw={
-                "state": {},
-                "media": {
-                    "source_roots": {"tv": str(self.root / "source" / "tv")},
-                    "staging_root": str(self.root / "staging"),
-                },
-                "remote_hosts": [],
-            },
-            paths=self.config.paths,
-        )
-
-        with open_db(config.paths.db_path) as connection:
-            payload = completed_page_payload(config, connection, folder_group=web_app._folder_group)
-
-        self.assertEqual(payload["completed_count"], 0)
-        self.assertEqual(payload["folders_with_backups_count"], 0)
-        self.assertEqual(payload["archive_cleanup"]["archive_root"], "")
-        self.assertFalse(payload["archive_cleanup"]["has_cleanup"])
-
-    def test_completed_page_payload_keeps_total_bytes_saved_after_backup_is_deleted(self) -> None:
-        from mediaforce.web import app as web_app
-
-        self._insert_promoted_artifact(
-            rel_path="tv/Example Show/Season 1/Episode 01.mkv",
-            promoted_at="2026-04-10T10:00:00+00:00",
-            archived_size_bytes=3,
-            bytes_saved=12,
-        )
-        archived_path = self.config.archive_root / "tv/Example Show/Season 1/Episode 01.mkv"
-        archived_path.unlink()
-
-        with open_db(self.config.paths.db_path) as connection:
-            payload = completed_page_payload(self.config, connection, folder_group=web_app._folder_group)
-
-        self.assertEqual(payload["folders"][0]["archived_backup_count"], 0)
-        self.assertEqual(payload["folders"][0]["archived_backup_size_bytes"], 0)
-        self.assertEqual(payload["folders"][0]["total_bytes_saved"], 12)
-
-    def test_completed_route_returns_payload(self) -> None:
-        from mediaforce.web import app as web_app
-
-        expected_payload = {"folders": [], "completed_count": 0, "folders_with_backups_count": 0, "archive_cleanup": {}}
-
-        with patch("mediaforce.web.app.load_config", return_value=self.config), patch(
-                "mediaforce.web.app.purge_transient_artifacts"
-        ), patch("mediaforce.web.app._start_calibration_queue_worker"), patch(
-            "mediaforce.web.app._start_encode_queue_worker"
-        ), patch("mediaforce.web.app._refresh_host_status_cache", return_value=[]), patch(
-            "mediaforce.web.app.completed_page_payload",
-            return_value=expected_payload,
-        ):
-            app = web_app.create_app(self.root / "config.toml")
-            route = next(
-                route
-                for route in app.routes
-                if isinstance(route, APIRoute) and route.path == "/api/completed"
-            )
-            assert isinstance(route, APIRoute)
-            response = route.endpoint()
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(json.loads(response.body), expected_payload)
+        self.assertEqual(folders[0].archived_backup_count, 0)
+        self.assertTrue(outside_archive.is_file())
 
     def test_sample_confirmation_blocks_infeasible_target_before_saving_job(self) -> None:
         saved_jobs: list[dict[str, Any]] = []
@@ -2071,7 +1847,7 @@ class TuningRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(captured, ["/Volumes/media/transcode-alt"])
 
-    def test_archive_cleanup_summary_route_passes_transcode_root(self) -> None:
+    def test_archive_cleanup_preview_passes_transcode_root(self) -> None:
         from mediaforce.web import app as web_app
 
         captured: list[str | None] = []
@@ -2101,7 +1877,7 @@ class TuningRuntimeTests(unittest.TestCase):
             route = next(
                 route
                 for route in app.routes
-                if isinstance(route, APIRoute) and route.path == "/api/archive-cleanup"
+                if isinstance(route, APIRoute) and route.path == "/api/archive-cleanup/preview"
             )
             assert isinstance(route, APIRoute)
 
@@ -2115,13 +1891,15 @@ class TuningRuntimeTests(unittest.TestCase):
                 "file_count": 3,
                 "total_size_bytes": 42,
                 "has_cleanup": True,
-                "deletion": None,
             },
         )
         self.assertEqual(captured, ["/Volumes/media/transcode-alt"])
 
-    def test_the_cleanup_folder_reports_a_deletion_while_the_delete_request_is_still_running(self) -> None:
+    def test_the_change_stream_reports_a_deletion_while_the_delete_request_is_still_running(self) -> None:
         from mediaforce.web import app as web_app
+
+        with open_db(self.config.paths.db_path):
+            pass
 
         halfway = threading.Event()
         release = threading.Event()
@@ -2158,13 +1936,34 @@ class TuningRuntimeTests(unittest.TestCase):
                     return {}
 
             async def delete_and_look() -> tuple[dict[str, Any], dict[str, Any]]:
-                deleting = asyncio.create_task(routes["/api/archive-cleanup/clear"].endpoint(_FakeRequest()))
-                self.assertTrue(await asyncio.wait_for(asyncio.to_thread(halfway.wait, 10), timeout=5))
-                while_running = json.loads(routes["/api/archive-cleanup"].endpoint(None).body)["deletion"]
-                release.set()
-                await deleting
-                once_done = json.loads(routes["/api/archive-cleanup"].endpoint(None).body)["deletion"]
-                return while_running, once_done
+                summary = app.state.summary_read
+                changes = summary.changes()
+                read = routes["/api/app/facts/{topic}"].endpoint
+                try:
+                    initial = json.loads((await anext(changes)).removeprefix("data: "))
+                    initial_revision = initial["revisions"]["backup-deletion"]
+                    deleting = asyncio.create_task(routes["/api/archive-cleanup/clear"].endpoint(_FakeRequest()))
+                    self.assertTrue(await asyncio.wait_for(asyncio.to_thread(halfway.wait, 10), timeout=5))
+                    while_running = json.loads((await read("backup-deletion")).body)
+                    self.assertGreater(while_running["revision"], initial_revision)
+                    async with asyncio.timeout(5):
+                        async for event in changes:
+                            if event.startswith("data: "):
+                                announced = json.loads(event.removeprefix("data: "))
+                                if announced["topic"] == "backup-deletion":
+                                    self.assertEqual(announced["revision"], while_running["revision"])
+                                    break
+                        else:
+                            self.fail("The stream ended before announcing backup deletion")
+                    release.set()
+                    await deleting
+                    once_done = json.loads((await read("backup-deletion")).body)
+                    self.assertGreater(once_done["revision"], while_running["revision"])
+                    return while_running["facts"]["deletion"], once_done["facts"]["deletion"]
+                finally:
+                    release.set()
+                    await changes.aclose()
+                    await summary.finish()
 
             try:
                 during, after = asyncio.run(delete_and_look())

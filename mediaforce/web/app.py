@@ -120,7 +120,7 @@ from mediaforce.tuning.size_goals import guided_size_goal_options, operator_inte
 from mediaforce.tuning.target_provenance import exact_item_target_provenance_blocker, target_size_provenance
 from mediaforce.core.type_defs import JSONValue, float_value, int_value, mapping_dict, object_dict, object_list
 from mediaforce.web.routes.app_summary import AppSummaryRead, directory_inputs, file_inputs, register_app_summary_routes
-from mediaforce.web.routes import register_app_window_routes, register_completed_routes, \
+from mediaforce.web.routes import register_app_window_routes, \
     register_compression_settings_routes, register_computer_settings_routes, register_dashboard_routes, \
     register_folder_routes, register_host_routes, register_library_settings_routes, \
     register_metadata_settings_routes, register_queue_routes, register_settings_routes
@@ -138,7 +138,7 @@ from mediaforce.web.runtime.app_window import (
 from mediaforce.web.runtime.release_work import ReleaseWorkSnapshot, release_work_payload
 from mediaforce.web.runtime.title_choice import set_title_choice
 from mediaforce.web.runtime.season_redo import cartoon_redo_approval, keep_unavailable_redo, stop_redo_season
-from mediaforce.web.runtime.archive_cleanup import BackupDeletion
+from mediaforce.web.runtime.archive_cleanup import BackupDeletion, archive_root_for_cleanup
 from mediaforce.web.runtime.decision_evidence import motion_hold_files_payload
 from mediaforce.web.runtime.folder_state import state_slug
 from mediaforce.web.runtime.kind_approvals import KindAwareLoader, SeasonKinds, approve_kind_action, \
@@ -146,7 +146,7 @@ from mediaforce.web.runtime.kind_approvals import KindAwareLoader, SeasonKinds, 
 from mediaforce.web.runtime import FolderCard, cached_host_statuses, dashboard_summary_payload, default_sample_host_key, default_sample_host_key_from_statuses, \
     FolderAiTuneDeps, FolderStateDeps, FolderTuningRuntimeDeps, clear_pending_proposal, \
     archive_cleanup_summary, clear_archive_cleanup_action, \
-    completed_page_payload, record_deleted_original_backups, \
+    list_completed_folders, record_deleted_original_backups, \
     ensure_encode_host_ready, ensure_sample_host_ready, \
     folder_ai_tune_action, folder_ai_tune_confirm_action, folder_card_cache_key, folder_status_payload, host_config_for_key, host_lifecycle_start_command, \
     host_lifecycle_start_timeout_seconds, host_lifecycle_stop_command, host_runtime_rows, \
@@ -689,7 +689,6 @@ def create_app(
                     thread.join()
                 if background_runtime is not None:
                     background_runtime.release()
-                await window_read.finish()
                 await app_summary.finish()
 
     app = FastAPI(title="Mediaforce Calibration Bench", lifespan=_app_lifespan)
@@ -734,7 +733,6 @@ def create_app(
             return await call_next(request)
         finally:
             if changes_state:
-                window_read.invalidate()
                 app_summary.invalidate()
 
     @app.middleware("http")
@@ -1357,7 +1355,7 @@ def create_app(
                 card["page_state"] = sample_remake_state()
         return cards
 
-    def _main_window_payload() -> dict[str, Any]:
+    def _savings_facts() -> dict[str, Any]:
         snapshot = _fresh_app_config()
         with open_readonly_db(snapshot.paths.db_path) as connection, library_calculations.request(connection):
             return space_saved_facts(connection, snapshot.library_type_map, datetime.now(UTC))
@@ -1426,10 +1424,7 @@ def create_app(
     register_settings_routes(
         app,
         library_type_preview_action=_library_type_preview_action,
-        archive_cleanup_payload=lambda transcode_root=None: {
-            **archive_cleanup_summary(config, transcode_root=transcode_root),
-            "deletion": backup_deletion.facts(),
-        },
+        archive_cleanup_payload=lambda transcode_root: archive_cleanup_summary(config, transcode_root=transcode_root),
         clear_archive_cleanup_action=lambda transcode_root=None: _clear_archive_cleanup_action(transcode_root),
     )
     register_library_settings_routes(
@@ -1453,10 +1448,6 @@ def create_app(
         app,
         compression_settings_facts=_compression_settings_facts,
         save_compression_settings_action=_save_compression_settings_action,
-    )
-    register_completed_routes(
-        app,
-        completed_payload=lambda: _completed_page_payload(),
     )
 
     def _title_poster(title_prefix: str) -> Path | None:
@@ -1789,17 +1780,6 @@ def create_app(
             },
             200,
         )
-
-    def _completed_page_payload() -> dict[str, Any]:
-        with open_db(config.paths.db_path) as connection:
-            return completed_page_payload(
-                config,
-                connection,
-                folder_group=lambda rel_path: _folder_group(
-                    rel_path,
-                    library_types=config.library_type_map,
-                ),
-            )
 
     def _record_deleted_original_backups(removed_paths: list[Path]) -> None:
         with open_db(config.paths.db_path) as connection:
@@ -2549,9 +2529,8 @@ def create_app(
             return {"ok": False, "code": "refused", "message": "Mediaforce could not find a file to sample in this folder."}
         return _prepare_sample(*payloads, size, balance, keep_full_height)
 
-    window_read = register_app_window_routes(
+    register_app_window_routes(
         app,
-        main_window_payload=_main_window_payload,
         sample_payload=_app_sample_payload,
         approve_sample_action=lambda prefix, confirm, draft_hash, scope: approve_sample(
             prefix, confirm, draft_hash,
@@ -2672,6 +2651,25 @@ def create_app(
                 forecast["valid_until"] = min(forecast.get("valid_until") or deadline, deadline)
             return forecast
 
+    def _cleanup_facts() -> dict[str, Any]:
+        snapshot = config
+        with open_readonly_db(snapshot.paths.db_path) as connection:
+            folders = list_completed_folders(
+                connection, archive_root=archive_root_for_cleanup(snapshot),
+                folder_group=lambda path: _folder_group(path, library_types=snapshot.library_type_map),
+            )
+        return {
+            **archive_cleanup_summary(snapshot),
+            "folders": [asdict(folder) for folder in folders if folder.archived_backup_count > 0],
+        }
+
+    def _savings_config_inputs() -> object:
+        return file_inputs(config.paths.config_path), file_inputs(config.paths.runtime_settings_path)
+
+    def _cleanup_inputs(_: DBClient) -> object:
+        deletion = backup_deletion.facts()
+        return _savings_config_inputs(), archive_root_for_cleanup(config), deletion["state"] if deletion else None
+
     app_summary = AppSummaryRead(config.paths.db_path, library_calculations, _summary_inputs, _window_facts)
     app_summary.add_topic(
         "computers", _computer_facts,
@@ -2693,6 +2691,16 @@ def create_app(
         lambda _: _library_inputs(), exclude=library_exclusions,
     )
     app_summary.add_topic("kinds", _kinds_payload, _kind_inputs, include=())
+    app_summary.add_topic(
+        "savings", _savings_facts, lambda _: _savings_config_inputs(),
+        include={"library_items", "staged_artifacts", "item_events", "motion_keep_decisions", "kept_titles", "season_redos",
+                 "source_versions", "source_admissions", "plex_item_metadata", "series_metadata"},
+    )
+    app_summary.add_topic(
+        "cleanup", _cleanup_facts, _cleanup_inputs,
+        include={"library_items", "staged_artifacts", "item_events", "season_redos", "source_transitions", "source_moves"},
+    )
+    app_summary.add_topic("backup-deletion", lambda: {"deletion": backup_deletion.facts()}, lambda _: backup_deletion.facts(), include=())
     register_app_summary_routes(app, app_summary)
     app.state.summary_read = app_summary
     register_child_recovery_routes(app, recover_children_action=_recover_children_action)

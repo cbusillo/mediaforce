@@ -105,12 +105,13 @@ The stream announces the following reads under `GET /api/app/facts/{topic}`.
   can load and report failures independently.
 - `kinds` supplies the sidebar, look decisions and unmeasured titles. Its
   report is reused by the Library and summary.
+- `savings` supplies saved space and history. `cleanup` supplies the Cleanup
+  folder and completed shows with backups. `backup-deletion` supplies progress.
 
-Views subscribe to the facts they use. For open subscriptions the engine builds
-once per revision, and progress-only writes refresh running files independently.
-Time-dependent facts expire even without a database write. Space Saved is the
-sole reader of `GET /api/app/main-window`, which serves savings totals, history
-and backup totals on that page’s existing refresh schedule.
+Views subscribe to the facts they use. The engine builds once per revision.
+Time-dependent facts expire even without a database write. The app checks
+the Cleanup folder again on activation, reconnect and the bounded safety
+refresh so changes made outside Mediaforce eventually appear.
 
 The render command waits for the same facts as each page.
 
@@ -157,7 +158,7 @@ enforcing the picture floor.
 
 ## Space saved
 
-Space saved draws the ring from the current folder sizes and published savings already in the main window.
+Space saved draws the ring from the current folder sizes and published savings.
 A season’s original size is its current size plus the bytes already saved. Selecting a show keeps
 its seasons in view while new files finish. Left to save labels each segment with its size. Pink shows waiting original backups. Gray shows how much space TV shows, movies and compressed VR & 3D files still use after estimated savings.
 Review and delete in Needs you reveals the Original backups section. Deletion still requires confirmation.

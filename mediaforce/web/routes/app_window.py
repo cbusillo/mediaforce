@@ -1,8 +1,5 @@
-import asyncio
-import logging
 from collections.abc import Callable, Collection
 from pathlib import Path
-from time import monotonic
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -13,72 +10,9 @@ from mediaforce.web.routes.folders import request_body
 from mediaforce.web.runtime import player_stream
 
 
-MAIN_WINDOW_WAIT_SECONDS = 20
-COMPLETED_WINDOW_RETENTION_SECONDS = 60
-
-
-class MainWindowRead:
-    def __init__(self, payload: Callable[[], dict[str, Any]], *, keep_current: bool = False,
-                 serialize: Callable[[int, dict[str, Any]], JSONResponse] | None = None) -> None:
-        self._payload = payload
-        self._keep_current = keep_current
-        self._serialize = serialize
-        self._generation = 0
-        self._started_generation = 0
-        self._pending: asyncio.Task[tuple[float, JSONResponse]] | None = None
-
-    @property
-    def revision(self) -> int:
-        return self._generation
-
-    def invalidate(self) -> None:
-        self._generation += 1
-
-    async def finish(self) -> None:
-        if self._pending is not None:
-            await self._pending
-
-    def _read(self, revision: int) -> tuple[float, JSONResponse]:
-        try:
-            facts = self._payload()
-            response = self._serialize(revision, facts) if self._serialize else JSONResponse(facts)
-        except Exception:
-            logging.getLogger(__name__).exception("Main-window library read failed")
-            response = JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
-        return monotonic(), response
-
-    async def response(self, *, minimum_revision: int | None = None) -> JSONResponse:
-        wait_until = monotonic() + MAIN_WINDOW_WAIT_SECONDS
-        for _ in range(2):
-            generation = self._generation
-            task = self._pending
-            if task is not None and task.done():
-                completed_at, _ = task.result()
-                expired = not self._keep_current and monotonic() - completed_at > COMPLETED_WINDOW_RETENTION_SECONDS
-                if self._started_generation != generation or expired:
-                    task = None
-            if task is None:
-                self._started_generation = generation
-                self._pending = task = asyncio.create_task(run_in_threadpool(self._read, generation))
-            started_generation = self._started_generation
-            if not self._keep_current and started_generation != generation:
-                break
-            done, _ = await asyncio.wait((task,), timeout=max(0, wait_until - monotonic()))
-            if not done or (not self._keep_current and self._generation != generation):
-                break
-            if minimum_revision is not None and started_generation < minimum_revision:
-                continue
-            response = task.result()[1]
-            if self._pending is task and (not self._keep_current or response.status_code != 200):
-                self._pending = None
-            return response
-        return JSONResponse({"detail": "Mediaforce is still reading your library."}, status_code=503)
-
-
 def register_app_window_routes(
         app: FastAPI,
         *,
-        main_window_payload: Callable[[], dict[str, Any]],
         sample_payload: Callable[[str], dict[str, Any] | None],
         approve_sample_action: Callable[[str, Collection[str], str, str], dict[str, Any]],
         make_sample_action: Callable[[str, str | None, str | None, bool | None], dict[str, Any]],
@@ -91,13 +25,7 @@ def register_app_window_routes(
         kind_size_action: Callable[[str, float], bool] | None = None,
         kind_sample_action: Callable[[str, str], dict[str, Any]] | None = None,
         kind_picture_action: Callable[[str, bool], dict[str, Any]] | None = None,
-) -> MainWindowRead:
-    window = MainWindowRead(main_window_payload)
-
-    @app.get("/api/app/main-window")
-    async def api_app_main_window() -> JSONResponse:
-        return await window.response()
-
+) -> None:
     if item_payload is not None:
         item_facts = item_payload
 
@@ -205,5 +133,3 @@ def register_app_window_routes(
             balance if isinstance(balance, str) else None, keep_full_height if isinstance(keep_full_height, bool) else None,
         )
         return JSONResponse(result, status_code=200 if result.get("ok") else 409)
-
-    return window

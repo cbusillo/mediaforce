@@ -3,19 +3,18 @@ import SwiftUI
 @MainActor
 @Observable
 final class MainWindowModel {
-    static let refreshInterval: Duration = .seconds(30)
-
-    private(set) var facts: SavingsFacts?
     private static let stopConfirmationLimit: Duration = .seconds(120)
     private let summaryFacts = TopicFacts<MainWindowFacts>("summary")
     var summary: MainWindowFacts? { summaryFacts.facts }
     let computers = TopicFacts<ComputersFacts>("computers")
     let running = TopicFacts<RunningFacts>("running")
     let forecast = TopicFacts<ActivityFacts>("forecast")
+    let savings = TopicFacts<SavingsFacts>("savings")
+    let cleanup = TopicFacts<CleanupFolder>("cleanup")
+    let backupDeletion = TopicFacts<BackupDeletionFacts>("backup-deletion")
     var computerClock: Date? {
         client.renderLoads == nil ? nil : computers.facts?.observedAt.flatMap(ActivityFacts.date)
     }
-    private var windowReaders = 0
     private var watchingSummary = false
     private static let summaryRetryInterval: Duration = .seconds(2)
     private static let summarySafetyInterval: Duration = .seconds(600)
@@ -27,7 +26,6 @@ final class MainWindowModel {
     let titles = Dictionary(uniqueKeysWithValues: MediaKind.libraries.map {
         ($0, TopicFacts<CatalogFacts>("library-\($0.rawValue)"))
     })
-    private var windowRequest = 0
     // The player the full-screen window shows, while it is open.
     var theater: Theater?
     private(set) var connection: ServerState = .checking
@@ -92,20 +90,6 @@ final class MainWindowModel {
         return details
     }
 
-    func refresh() async {
-        windowRequest += 1
-        let request = windowRequest
-        do {
-            let facts = try await client.facts()
-            guard windowRequest == request, !Task.isCancelled else { return }
-            self.facts = facts
-            if !watchingSummary { heardFromServer() }
-        } catch {
-            guard windowRequest == request, !Task.isCancelled, !watchingSummary else { return }
-            readFailed(error)
-        }
-    }
-
     private func heardFromServer() {
         connection = .reachable
         lastHeard = .now
@@ -135,15 +119,6 @@ final class MainWindowModel {
     @discardableResult
     func refreshKinds() -> Task<Void, Never> {
         kindFacts.refresh(client, reconcile: true, retry: watchingSummary)
-    }
-
-    func watchWindow() async {
-        windowReaders += 1
-        defer { windowReaders -= 1 }
-        while !Task.isCancelled {
-            await refresh()
-            do { try await Task.sleep(for: Self.refreshInterval) } catch { return }
-        }
     }
 
     func watchSummary() async {
@@ -188,6 +163,9 @@ final class MainWindowModel {
             case "running":
                 running.receive(version, reconnect: reconnect, active: !stoppedRuns.isEmpty, client: client, applied: settleStops)
             case "forecast": forecast.receive(version, reconnect: reconnect, active: false, client: client)
+            case savings.name: savings.receive(version, reconnect: reconnect, active: false, client: client)
+            case cleanup.name: cleanup.receive(version, reconnect: reconnect, active: false, client: client)
+            case backupDeletion.name: backupDeletion.receive(version, reconnect: reconnect, active: false, client: client)
             case library.name: library.receive(version, reconnect: reconnect, active: false, client: client)
             case kindFacts.name: kindFacts.receive(version, reconnect: reconnect, active: false, client: client)
             default: titles.values.first { $0.name == topic }?.receive(version, reconnect: reconnect, active: false, client: client)
@@ -200,6 +178,9 @@ final class MainWindowModel {
         computers.disconnect()
         running.disconnect()
         forecast.disconnect()
+        savings.disconnect()
+        cleanup.disconnect()
+        backupDeletion.disconnect()
         library.disconnect()
         kindFacts.disconnect()
         titles.values.forEach { $0.disconnect() }
@@ -219,6 +200,9 @@ final class MainWindowModel {
             running.refresh(client, reconcile: true, retry: true, applied: settleStops)
         }
         forecast.reconcile(client)
+        savings.reconcile(client)
+        cleanup.reconcile(client)
+        backupDeletion.reconcile(client)
         library.reconcile(client)
         kindFacts.reconcile(client)
         titles.values.forEach { $0.reconcile(client) }
@@ -239,7 +223,6 @@ final class MainWindowModel {
 
     func refreshAfterAction() async {
         reconcileLiveSummary()
-        if windowReaders > 0 { await refresh() }
         if !watchingSummary { await refreshSummary() }
     }
 
@@ -295,9 +278,8 @@ final class MainWindowModel {
         return result ?? HostActionResult(ok: false, message: ActionNotice.unanswered.message)
     }
 
-    /// Deletes the original backups and returns the Cleanup folder as Mediaforce reads it afterward. A deletion that
-    /// failed partway says so on Space saved, so only a missing answer that shows no failure needs a notice.
-    func deleteBackups() async -> CleanupFolder? {
+    /// Space Saved shows a partial failure from the deletion facts.
+    func deleteBackups() async {
         var answered = true
         do {
             let result = try await client.deleteCleanupFolder()
@@ -307,10 +289,9 @@ final class MainWindowModel {
         } catch {
             answered = false
         }
-        let after = try? await client.cleanupFolder()
-        if !answered, after?.deletion?.state != .failed { notice = .unanswered }
+        await backupDeletion.refresh(client, reconcile: true, retry: false).value
+        if !answered, backupDeletion.failed || backupDeletion.facts?.deletion?.state != .failed { notice = .unanswered }
         await refreshAfterAction()
-        return after
     }
 }
 
@@ -638,13 +619,15 @@ struct MainPage: View {
                 }
             case .spaceSaved, .originalBackups:
                 Group {
-                    if let savings = model.facts {
+                    if let savings = model.savings.facts {
                         SpaceSavedPage(facts: savings, model: model, revealBackups: place == .originalBackups) { open(.item($0)) }
+                    } else if model.savings.failed {
+                        StaleNotice(connection: .failing, lastHeard: model.savings.lastHeard)
                     } else {
                         ProgressView()
                     }
                 }
-                .task { await model.watchWindow() }
+                .task { await model.follow(model.savings) }
             // A new page for each prefix, so none shows the last one's name or facts while its own loads.
             case .sample(let prefix):
                 SamplePage(prefix: prefix, model: model, openItem: { open(.item($0)) },

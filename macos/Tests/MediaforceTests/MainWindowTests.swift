@@ -185,13 +185,13 @@ final class MediaforceClientActionTests: XCTestCase {
             return HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
         }
         StubServer.body = Data(#"""
-        {"file_count": 2, "total_size_bytes": 20, "deletion": {"state": "failed", "total_count": 3, "deleted_count": 1,
-         "freed_bytes": 10, "kept_count": 0, "failed_file": "tv/Show/Episode 2.mkv", "failure_reason": "Permission denied"}}
+        {"instance":"engine","revision":1,"facts":{"deletion":{"state":"failed","total_count":3,"deleted_count":1,
+         "freed_bytes":10,"kept_count":0,"failed_file":"tv/Show/Episode 2.mkv","failure_reason":"Permission denied"}}}
         """#.utf8)
         let model = MainWindowModel(client: MediaforceClient(baseURL: ServerConnection.localServer, session: URLSession(configuration: configuration)))
-        let after = await model.deleteBackups()
+        await model.deleteBackups()
         StubServer.body = Data("{}".utf8)
-        XCTAssertEqual(after?.deletion?.failedFile, "tv/Show/Episode 2.mkv")
+        XCTAssertEqual(model.backupDeletion.facts?.deletion?.failedFile, "tv/Show/Episode 2.mkv")
         XCTAssertNil(model.notice)
     }
 
@@ -204,7 +204,7 @@ final class MediaforceClientActionTests: XCTestCase {
         }
         StubServer.body = Data(#"{"ok": false, "removed_count": 0, "removed_size_bytes": 0}"#.utf8)
         let model = MainWindowModel(client: MediaforceClient(baseURL: ServerConnection.localServer, session: URLSession(configuration: configuration)))
-        _ = await model.deleteBackups()
+        await model.deleteBackups()
         StubServer.body = Data("{}".utf8)
         XCTAssertEqual(model.notice?.title, ActionNotice.publishing.title)
     }
@@ -262,8 +262,7 @@ final class MainWindowModelTests: XCTestCase {
     }
 
     func testRefreshUpdatesTheTotalAndSeasonForTheSameOpenLibrary() async throws {
-        let model = model { _ in (200, Data(MainWindowTests.facts.utf8)) }
-        await model.refresh()
+        let model = model { _ in (200, Data(#"{"instance":"engine","revision":1,"facts":\#(MainWindowTests.facts)}"#.utf8)) }
         let season = try JSONDecoder.mediaforce.decode(TVShowsFacts.Season.self, from: Data("""
         {"prefix":"tv/Show/Season 3","season":3,"episode_count":2,"bytes":30}
         """.utf8))
@@ -274,13 +273,14 @@ final class MainWindowModelTests: XCTestCase {
             payload["space_saved"] = ["bytes": saved, "item_count": 2, "episode_count": 2, "season_count": complete ? 1 : 0,
                                       "history": ["weeks": [["start": "2026-10-19", "bytes": saved]], "wins": [],
                                                   "published_sizes": [season.prefix: ["saved": saved, "finished_season": complete]]]]
-            let answer = try JSONSerialization.data(withJSONObject: payload)
+            let answer = try JSONSerialization.data(withJSONObject: ["instance": "engine", "revision": saved, "facts": payload])
             StubServer.respond = { request in
                 StubServer.body = answer
                 return HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             }
-            await model.refresh()
-            let facts = try XCTUnwrap(model.facts)
+            model.receiveChanges(AppChange(instance: "engine", topic: "savings", revision: saved, revisions: nil))
+            await model.savings.refresh(model.client, reconcile: false, retry: false).value
+            let facts = try XCTUnwrap(model.savings.facts)
             let history = try XCTUnwrap(facts.spaceSaved.history)
             let library = SavingsLibrary(rows: [row], sizes: try XCTUnwrap(history.publishedSizes))
             let show = try XCTUnwrap(library.shows.first { $0.id == row.id })
@@ -299,7 +299,7 @@ final class MainWindowModelTests: XCTestCase {
         model.onSummary = { heard = $0 }
         await model.refreshSummary()
         XCTAssertEqual(model.connection, .reachable)
-        XCTAssertNil(model.facts)
+        XCTAssertNil(model.savings.facts)
         XCTAssertEqual(heard?.originalBackups.count, 46)
     }
 
@@ -385,11 +385,11 @@ final class MainWindowModelTests: XCTestCase {
 
     func testServerErrorsAndUnreadableRepliesAreFailing() async {
         let erroring = model { _ in (500, Data()) }
-        await erroring.refresh()
+        await erroring.refreshSummary()
         XCTAssertEqual(erroring.connection, .failing)
         XCTAssertEqual(erroring.problem?.kind, .errorReply)
         let garbled = model { _ in (200, Data("not facts".utf8)) }
-        await garbled.refresh()
+        await garbled.refreshSummary()
         XCTAssertEqual(garbled.connection, .failing)
         XCTAssertEqual(garbled.problem?.kind, .unreadableReply)
     }
@@ -401,48 +401,35 @@ final class MainWindowModelTests: XCTestCase {
     }
 
     func testSlowRefreshKeepsTheLastFactsAndReportsTheWait() async {
-        let model = model { _ in (200, Data(MainWindowTests.facts.utf8)) }
-        await model.refresh()
+        let model = model { _ in (200, Data(#"{"instance":"engine","revision":1,"facts":\#(MainWindowTests.facts)}"#.utf8)) }
+        await model.refreshSummary()
         let heard = model.lastHeard
         StubServer.respond = { _ in throw URLError(.timedOut) }
-        await model.refresh()
+        await model.refreshSummary()
         XCTAssertEqual(model.connection, .slow)
         XCTAssertEqual(model.lastHeard, heard)
-        XCTAssertNotNil(model.facts)
+        XCTAssertNotNil(model.summary)
     }
 
     func testABusyLibraryReportsTheReasonAndRecoversOnTheNextCheck() async {
         let model = model { _ in (503, Data()) }
-        await model.refresh()
+        await model.refreshSummary()
         XCTAssertEqual(model.connection, .slow)
         XCTAssertEqual(model.problem?.kind, .readingLibrary)
         StubServer.respond = { request in
-            StubServer.body = Data(MainWindowTests.facts.utf8)
+            StubServer.body = Data(#"{"instance":"engine","revision":1,"facts":\#(MainWindowTests.facts)}"#.utf8)
             return HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         }
-        await model.refresh()
+        await model.refreshSummary()
         XCTAssertEqual(model.connection, .reachable)
         XCTAssertNil(model.problem)
     }
 
-    func testALateWindowReplyCannotReplaceANewerRefresh() async {
-        let model = model { _ in (503, Data()) }
-        let held = StubServer.holdNext("/api/app/main-window")
-        let first = Task { await model.refresh() }
-        for await finish in held {
-            await model.refresh()
-            finish(Data(MainWindowTests.facts.utf8))
-        }
-        await first.value
-        XCTAssertEqual(model.connection, .slow)
-        XCTAssertNil(model.facts)
-    }
-
     func testARefusedConnectionIsUnreachable() async {
         let model = model { _ in throw URLError(.cannotConnectToHost) }
-        await model.refresh()
+        await model.refreshSummary()
         XCTAssertEqual(model.connection, .unreachable)
         XCTAssertEqual(model.problem?.kind, .noAnswer)
-        XCTAssertNil(model.facts)
+        XCTAssertNil(model.savings.facts)
     }
 }

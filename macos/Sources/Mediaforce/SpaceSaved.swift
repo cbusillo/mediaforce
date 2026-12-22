@@ -8,20 +8,17 @@ struct SpaceSavedPage: View {
     @State private var highlighted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var listing: MediaListing { MediaListing(model: model) }
-    @State private var cleanup: CleanupFolder?
-    @State private var shows: [SpaceSavedFacts.Show]?
-    @State private var refreshFailed = false
-    @State private var lastHeard: Date?
+    private var cleanup: CleanupFolder? { model.cleanup.facts }
+    private var shows: [SpaceSavedFacts.Show]? { cleanup?.folders.map(SpaceSavedFacts.shows) }
     // A delete was asked for and Mediaforce hasn't answered yet.
     @State private var asking = false
-    static let deletionCheckInterval: Duration = .seconds(1)
 
     var body: some View {
         GeometryReader { viewport in
             ScrollViewReader { scroll in
                 PageFrame(title: Words.spaceSaved) {
-                    if refreshFailed {
-                        StaleNotice(connection: .failing, lastHeard: lastHeard)
+                    if model.savings.failed || model.cleanup.failed || model.backupDeletion.failed {
+                        StaleNotice(connection: .failing, lastHeard: model.savings.failed ? model.savings.lastHeard : model.cleanup.lastHeard)
                             .padding(.horizontal, -34)
                     }
                     LibraryFactsNotice(model: model)
@@ -34,7 +31,11 @@ struct SpaceSavedPage: View {
                     VStack(alignment: .leading, spacing: 18) {
                         DeleteBackups(status: BackupsStatus(cleanup: backupFolder, asking: asking), model: model,
                                       readNotice: cleanupReadNotice) {
-                            Task { await deleteBackups() }
+                            Task {
+                                asking = true
+                                await model.deleteBackups()
+                                asking = false
+                            }
                         }
                         .padding(8)
                         .background(highlighted ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -43,7 +44,7 @@ struct SpaceSavedPage: View {
                         if let shows, !shows.isEmpty {
                             CompareEpisodes(shows: shows, model: model, openItem: openItem)
                                 .padding(.top, 8)
-                        } else if shows == nil && !refreshFailed {
+                        } else if shows == nil && !model.cleanup.failed {
                             ProgressView().frame(maxWidth: 760, minHeight: 200)
                         }
                     }
@@ -61,51 +62,19 @@ struct SpaceSavedPage: View {
         .task { await listing.follow() }
         .task { await model.follow(model.library) }
         .task { await model.follow(model.computers) }
-        .task(id: facts.originalBackups.count) { await watch() }
-        .task(id: deleting) { await followDeletion() }
+        .task { await model.follow(model.cleanup) }
+        .task { await model.follow(model.backupDeletion) }
     }
 
     private var backupFolder: CleanupFolder {
-        cleanup ?? CleanupFolder(fileCount: facts.originalBackups.count, totalSizeBytes: facts.originalBackups.bytes)
+        var folder = cleanup ?? CleanupFolder(fileCount: facts.originalBackups.count, totalSizeBytes: facts.originalBackups.bytes)
+        folder.deletion = model.backupDeletion.facts?.deletion
+        return folder
     }
 
     private var cleanupReadNotice: String? {
         guard cleanup == nil else { return nil }
-        return refreshFailed ? "Couldn’t read the Cleanup folder. Retrying…" : "Reading the Cleanup folder…"
-    }
-
-    private var deleting: Bool {
-        cleanup.map { BackupsStatus(cleanup: $0, asking: asking).deleting } ?? asking
-    }
-
-    /// Asks Mediaforce to delete, then shows what it did; the page reads the deletion's progress meanwhile.
-    private func deleteBackups() async {
-        asking = true
-        if let after = await model.deleteBackups() { cleanup = after }
-        asking = false
-        if let completed = try? await model.client.completed() { shows = SpaceSavedFacts.shows(completed.folders) }
-    }
-
-    private func followDeletion() async {
-        guard deleting else { return }
-        while !Task.isCancelled {
-            if let found = try? await model.client.cleanupFolder() { cleanup = found }
-            try? await Task.sleep(for: Self.deletionCheckInterval)
-        }
-    }
-
-    private func watch() async {
-        while !Task.isCancelled {
-            do {
-                cleanup = try await model.client.cleanupFolder()
-                shows = SpaceSavedFacts.shows(try await model.client.completed().folders)
-                refreshFailed = false
-                lastHeard = .now
-            } catch {
-                refreshFailed = true
-            }
-            try? await Task.sleep(for: MainWindowModel.refreshInterval)
-        }
+        return model.cleanup.failed ? "Couldn’t read the Cleanup folder. Retrying…" : "Reading the Cleanup folder…"
     }
 }
 
@@ -127,10 +96,6 @@ enum SpaceSavedFacts {
         var backupCount: Int
         var backupBytes: Int64
         var id: String { prefix }
-    }
-
-    struct Completed: Decodable, Sendable {
-        let folders: [Folder]
     }
 
     static func shows(_ folders: [Folder]) -> [Show] {
@@ -375,7 +340,7 @@ struct DeleteBackups: View {
 
     private func askFirst() async {
         do {
-            let found = try await model.client.cleanupFolder()
+            let found = try await model.client.cleanupPreview()
             if let reason = found.waitingReason {
                 model.notice = ActionNotice(title: Words.deleteBackups, message: reason)
             } else if found.fileCount > 0 {

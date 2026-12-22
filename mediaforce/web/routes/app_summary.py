@@ -14,12 +14,13 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
 
 from mediaforce.core.db import DBClient, open_readonly_db
 from mediaforce.core.utils import file_stat_signature
 from mediaforce.library.calculation_reuse import LibraryCalculations
-from mediaforce.web.routes.app_window import MainWindowRead
 
+FACT_WAIT_SECONDS = 20
 OBSERVATION_INTERVAL = 1.0
 HEARTBEAT_INTERVAL = 10.0
 LOGGER = logging.getLogger(__name__)
@@ -42,9 +43,62 @@ def directory_inputs(path: Path, *suffixes: str, exclude: tuple[str, ...] = ()) 
         return ()
 
 
+class FactRead:
+    def __init__(self, payload: Callable[[], dict[str, Any]],
+                 serialize: Callable[[int, dict[str, Any]], JSONResponse]) -> None:
+        self._payload = payload
+        self._serialize = serialize
+        self._generation = 0
+        self._started_generation = 0
+        self._pending: asyncio.Task[JSONResponse] | None = None
+
+    @property
+    def revision(self) -> int:
+        return self._generation
+
+    def invalidate(self) -> None:
+        self._generation += 1
+
+    async def finish(self) -> None:
+        if self._pending is not None:
+            await self._pending
+
+    def _read(self, revision: int) -> JSONResponse:
+        # noinspection PyBroadExceptionInspection
+        try:
+            facts = self._payload()
+            response = self._serialize(revision, facts)
+        except Exception:
+            LOGGER.exception("App facts read failed")
+            response = JSONResponse({"detail": "Mediaforce could not read the library."}, status_code=500)
+        return response
+
+    async def response(self, *, minimum_revision: int | None = None) -> JSONResponse:
+        wait_until = monotonic() + FACT_WAIT_SECONDS
+        for _ in range(2):
+            generation = self._generation
+            task = self._pending
+            if task is not None and task.done() and self._started_generation != generation:
+                task = None
+            if task is None:
+                self._started_generation = generation
+                self._pending = task = asyncio.create_task(run_in_threadpool(self._read, generation))
+            started_generation = self._started_generation
+            done, _ = await asyncio.wait((task,), timeout=max(0, wait_until - monotonic()))
+            if not done:
+                break
+            if minimum_revision is not None and started_generation < minimum_revision:
+                continue
+            response = task.result()
+            if self._pending is task and response.status_code != 200:
+                self._pending = None
+            return response
+        return JSONResponse({"detail": "Mediaforce is still reading your library."}, status_code=503)
+
+
 @dataclass
 class FactTopic:
-    read: MainWindowRead
+    read: FactRead
     inputs: Callable[[DBClient], object]
     previous: object = None
     valid_until: datetime | None = None
@@ -98,11 +152,15 @@ class AppSummaryRead:
             )
 
         for name, payload in builders.items():
-            self._topics[name] = FactTopic(MainWindowRead(payload, keep_current=True, serialize=self._serialize), inputs)
+            self._topics[name] = FactTopic(FactRead(payload, self._serialize), inputs)
 
     def _serialize(self, revision: int, facts: dict[str, Any]) -> JSONResponse:
-        headers = {"Cache-Control": "no-store", "X-Mediaforce-Revision": str(revision)}
-        if deadline := facts.get("valid_until"):
+        headers = {
+            "Cache-Control": "no-store",
+            "X-Mediaforce-Revision": str(revision),
+            "X-Mediaforce-Built-At": datetime.now(UTC).isoformat(),
+        }
+        if isinstance(deadline := facts.get("valid_until"), str):
             headers["X-Mediaforce-Valid-Until"] = deadline
         return JSONResponse({"instance": self.instance, "revision": revision, "facts": facts}, headers=headers)
 
