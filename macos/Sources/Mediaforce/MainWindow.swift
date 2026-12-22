@@ -4,11 +4,8 @@ import SwiftUI
 @Observable
 final class MainWindowModel {
     static let refreshInterval: Duration = .seconds(30)
-    // Working out the kinds reads the whole TV library, so the sidebar's sizes refresh less often; a kind's page reads
-    // them again when it opens.
-    static let kindsInterval: TimeInterval = 120
 
-    private(set) var facts: MainWindowFacts?
+    private(set) var facts: SavingsFacts?
     private static let stopConfirmationLimit: Duration = .seconds(120)
     private let summaryFacts = TopicFacts<MainWindowFacts>("summary")
     var summary: MainWindowFacts? { summaryFacts.facts }
@@ -24,13 +21,13 @@ final class MainWindowModel {
     private static let summarySafetyInterval: Duration = .seconds(600)
     var onSummary: ((MainWindowFacts) -> Void)?
 
-    // Each kind of content and how it is decided; nil until Mediaforce first answers.
-    private(set) var kinds: KindsFacts?
-    private var kindsAttempted: Date?
-    private var kindsRequest = 0
+    let library = TopicFacts<LibraryFacts>("library")
+    let kindFacts = TopicFacts<KindsFacts>("kinds")
+    var kinds: KindsFacts? { kindFacts.facts }
+    let titles = Dictionary(uniqueKeysWithValues: MediaKind.libraries.map {
+        ($0, TopicFacts<CatalogFacts>("library-\($0.rawValue)"))
+    })
     private var windowRequest = 0
-    private(set) var loadingKinds = false
-    private(set) var kindsReadFailed = false
     // The player the full-screen window shows, while it is open.
     var theater: Theater?
     private(set) var connection: ServerState = .checking
@@ -81,20 +78,15 @@ final class MainWindowModel {
 
     func afterFileAnswer(_ action: ItemAction, _ file: ItemFacts.File, in details: ItemFacts?) -> ItemFacts? {
         guard action == .keepOriginal || action == .allowLarger, var details else { return details }
-        windowRequest += 1
         let allowLarger = action == .allowLarger
         let beforeAnswer = details
-        if var window = facts {
-            window.settleSizeQuestion(file, in: &details, allowLarger: allowLarger)
-            facts = window
-        }
         if var summary {
             var summaryDetails = beforeAnswer
             summary.settleSizeQuestion(file, in: &summaryDetails, allowLarger: allowLarger)
             summaryFacts.update(summary)
             details = summaryDetails
             onSummary?(summary)
-        } else if facts == nil {
+        } else {
             _ = details.settleSizeQuestion(file, allowLarger: allowLarger)
         }
         return details
@@ -108,7 +100,6 @@ final class MainWindowModel {
             guard windowRequest == request, !Task.isCancelled else { return }
             self.facts = facts
             if !watchingSummary { heardFromServer() }
-            if kindsAttempted.map({ Date.now.timeIntervalSince($0) >= Self.kindsInterval }) ?? true { await refreshKinds(unlessLoading: true) }
         } catch {
             guard windowRequest == request, !Task.isCancelled, !watchingSummary else { return }
             readFailed(error)
@@ -141,18 +132,9 @@ final class MainWindowModel {
         }
     }
 
-    /// Reads the kinds again; a failed read keeps what was last heard, since the window's facts say if Mediaforce is down.
-    func refreshKinds(unlessLoading: Bool = false) async {
-        if unlessLoading && loadingKinds { return }
-        loadingKinds = true
-        kindsRequest += 1
-        let request = kindsRequest
-        kindsAttempted = .now
-        let response = try? await client.kinds()
-        guard request == kindsRequest else { return }
-        loadingKinds = false
-        kindsReadFailed = response == nil
-        if let response { kinds = response }
+    @discardableResult
+    func refreshKinds() -> Task<Void, Never> {
+        kindFacts.refresh(client, reconcile: true, retry: watchingSummary)
     }
 
     func watchWindow() async {
@@ -206,7 +188,9 @@ final class MainWindowModel {
             case "running":
                 running.receive(version, reconnect: reconnect, active: !stoppedRuns.isEmpty, client: client, applied: settleStops)
             case "forecast": forecast.receive(version, reconnect: reconnect, active: false, client: client)
-            default: break
+            case library.name: library.receive(version, reconnect: reconnect, active: false, client: client)
+            case kindFacts.name: kindFacts.receive(version, reconnect: reconnect, active: false, client: client)
+            default: titles.values.first { $0.name == topic }?.receive(version, reconnect: reconnect, active: false, client: client)
             }
         }
     }
@@ -216,6 +200,9 @@ final class MainWindowModel {
         computers.disconnect()
         running.disconnect()
         forecast.disconnect()
+        library.disconnect()
+        kindFacts.disconnect()
+        titles.values.forEach { $0.disconnect() }
     }
 
     func receiveSummaryRevision(_ version: SummaryRevision, reconnect: Bool) {
@@ -232,6 +219,9 @@ final class MainWindowModel {
             running.refresh(client, reconcile: true, retry: true, applied: settleStops)
         }
         forecast.reconcile(client)
+        library.reconcile(client)
+        kindFacts.reconcile(client)
+        titles.values.forEach { $0.reconcile(client) }
     }
 
     func refreshSummary() async {
@@ -249,7 +239,8 @@ final class MainWindowModel {
 
     func refreshAfterAction() async {
         reconcileLiveSummary()
-        if windowReaders > 0 || !watchingSummary { await refresh() }
+        if windowReaders > 0 { await refresh() }
+        if !watchingSummary { await refreshSummary() }
     }
 
     func perform(_ action: @Sendable (MediaforceClient) async throws -> Void) async {
@@ -370,14 +361,9 @@ enum Place: Hashable {
     case kind(String)
     case notMeasured
 
-    var usesLiveWorkFacts: Bool {
-        switch self {
-        case .activity, .computer: true
-        default: false
-        }
-    }
 
     static let notificationKey = "opens"
+
 
     var notificationValue: String {
         switch self {
@@ -414,22 +400,17 @@ struct MainWindow: View {
 
     let model: MainWindowModel
     @State private var navigation = PageNavigation()
-    private var showsWork: Bool { navigation.place?.usesLiveWorkFacts == true }
 
     var body: some View {
         Group {
-            if let facts = model.facts ?? model.summary {
+            if let facts = model.summary {
                 NavigationSplitView {
                     Sidebar(place: Binding(get: { navigation.place == .originalBackups ? .spaceSaved : navigation.place },
                                            set: { navigation.select($0) }), facts: facts, model: model)
                         .navigationSplitViewColumnWidth(214)
                 } detail: {
-                    if showsWork || navigation.place == .needsYou || model.facts != nil {
-                        MainPage(place: navigation.place, facts: facts, model: model, open: { navigation.open($0) },
-                                 namePage: { navigation.name($0, $1) })
-                    } else {
-                        ProgressView()
-                    }
+                    MainPage(place: navigation.place, facts: facts, model: model, open: { navigation.open($0) },
+                             namePage: { navigation.name($0, $1) })
                 }
                 .toolbar {
                     // First beside the sidebar, so Pause never moves; a page opened from a list adds its back button after it.
@@ -456,17 +437,6 @@ struct MainWindow: View {
             }
         }
         .frame(minWidth: 1100, minHeight: 700)
-        .task(id: showsWork) {
-            if showsWork {
-                while model.facts == nil && !Task.isCancelled {
-                    await model.refresh()
-                    if model.facts != nil { break }
-                    do { try await Task.sleep(for: MainWindowModel.refreshInterval) } catch { break }
-                }
-            } else {
-                await model.watchWindow()
-            }
-        }
         // Initial too: the menu bar may ask for a page while it opens this window.
         .onChange(of: model.placeRequest, initial: true) { _, requested in
             guard let requested else { return }
@@ -497,7 +467,7 @@ struct PausedBar: View {
         HStack(spacing: 8) {
             Image(systemName: "pause.circle.fill")
                 .foregroundStyle(Color.accentColor)
-            Text(Words.pausedBar((model.summary ?? model.facts)?.work))
+            Text(Words.pausedBar(model.summary?.work))
             Spacer(minLength: 0)
             Button(Words.resume) { Task { await model.setRunning(true) } }
                 .controlSize(.small)
@@ -566,7 +536,7 @@ struct Sidebar: View {
         VStack(spacing: 0) {
             List(selection: $place) {
                 DisclosureGroup(isExpanded: $librariesShown) {
-                    ForEach(Self.libraries(in: facts.library), id: \.self) { place in
+                    ForEach(Self.libraries(in: model.library.facts?.library ?? .empty), id: \.self) { place in
                         row(place).tag(place)
                     }
                 } label: {
@@ -591,6 +561,8 @@ struct Sidebar: View {
                 }
             }
             .listStyle(.sidebar)
+            .task(id: librariesShown) { if librariesShown { await model.follow(model.library) } }
+            .task(id: kindsShown) { if kindsShown { await model.follow(model.kindFacts) } }
         }
     }
 
@@ -665,7 +637,14 @@ struct MainPage: View {
                     ProgressView()
                 }
             case .spaceSaved, .originalBackups:
-                SpaceSavedPage(facts: facts, model: model, revealBackups: place == .originalBackups) { open(.item($0)) }
+                Group {
+                    if let savings = model.facts {
+                        SpaceSavedPage(facts: savings, model: model, revealBackups: place == .originalBackups) { open(.item($0)) }
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .task { await model.watchWindow() }
             // A new page for each prefix, so none shows the last one's name or facts while its own loads.
             case .sample(let prefix):
                 SamplePage(prefix: prefix, model: model, openItem: { open(.item($0)) },

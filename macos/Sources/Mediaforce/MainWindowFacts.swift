@@ -3,30 +3,16 @@ import Foundation
 struct MainWindowFacts: Decodable, Sendable {
     let observedAt: String
     var work: Work
-    private let windowLibrary: Library?
-    var library: Library { windowLibrary ?? .empty }
     let spaceSaved: SpaceSaved
     let recentlyFinishedSeasons: [FinishedSeason]
     private let recentlyFinished: [FinishedSeason]?
     var finishedLately: [FinishedSeason] { recentlyFinished ?? recentlyFinishedSeasons }
-    private let windowBiggestNotStarted: [NotStartedTitle]?
-    var biggestNotStarted: [NotStartedTitle] { windowBiggestNotStarted ?? [] }
     let samples: Samples
     let computers: [Computer]
-    private let windowEvents: [Event]?
-    var events: [Event] { windowEvents ?? [] }
     let lastChange: Event?
     let originalBackups: OriginalBackups
     let keptOriginal: KeptOriginal
     var originalPreviews: [OriginalPreview]?
-
-    private enum CodingKeys: String, CodingKey {
-        case observedAt, work, spaceSaved, recentlyFinishedSeasons, recentlyFinished, samples
-        case computers, lastChange, originalBackups, keptOriginal, originalPreviews
-        case windowBiggestNotStarted = "biggestNotStarted"
-        case windowEvents = "events"
-        case windowLibrary = "library"
-    }
 
     mutating func settleSizeQuestion(_ file: ItemFacts.File, in details: inout ItemFacts, allowLarger: Bool) {
         guard details.settleSizeQuestion(file, allowLarger: allowLarger) else { return }
@@ -212,13 +198,6 @@ struct MainWindowFacts: Decodable, Sendable {
 
     struct Samples: Decodable, Sendable {
         let waitingOnYou: [Sample]
-        private let windowApprovedNotStarted: [Sample]?
-        var approvedNotStarted: [Sample] { windowApprovedNotStarted ?? [] }
-
-        private enum CodingKeys: String, CodingKey {
-            case waitingOnYou
-            case windowApprovedNotStarted = "approvedNotStarted"
-        }
     }
 
     struct Sample: Decodable, Sendable, Identifiable {
@@ -320,4 +299,17 @@ extension JSONDecoder {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return decoder
     }()
+}
+
+struct LibraryFacts: Decodable, Sendable {
+    let library: MainWindowFacts.Library
+    let events: [MainWindowFacts.Event]
+    let biggestNotStarted: [MainWindowFacts.NotStartedTitle]
+    let approvedNotStarted: [MainWindowFacts.Sample]
+}
+
+struct SavingsFacts: Decodable, Sendable {
+    let observedAt: String
+    let spaceSaved: MainWindowFacts.SpaceSaved
+    let originalBackups: MainWindowFacts.OriginalBackups
 }

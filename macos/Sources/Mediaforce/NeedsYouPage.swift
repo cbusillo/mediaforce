@@ -52,6 +52,7 @@ struct NeedsYouPage: View {
         } message: { held in
             Text(Words.releaseHoldWarning(held.file))
         }
+        .task { await model.follow(model.kindFacts) }
         .task(id: readKey) { await readDetails() }
     }
 
@@ -138,7 +139,6 @@ struct NeedsYouPage: View {
                 model.notice = .unanswered
             }
             await model.refreshAfterAction()
-            await model.refreshKinds()
             reads += 1
             working.remove(item)
         }

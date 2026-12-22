@@ -26,25 +26,26 @@ struct WorkStatus: View {
 }
 
 struct StorageBar: View {
-    let facts: MainWindowFacts
+    let library: MainWindowFacts.Library
+    let saved: Int64
     let kind: MediaKind
     let listing: MediaListing
     var open: (Place) -> Void = { _ in }
 
     var body: some View {
         HStack(alignment: .top, spacing: 24) {
-            metric(Words.size(kind.totalBytes(in: facts.library)), label: "In the library")
-            metric(Words.size(kind.originalBytes(in: facts.library)), label: "Still original")
+            metric(Words.size(kind.totalBytes(in: library)), label: "In the library")
+            metric(Words.size(kind.originalBytes(in: library)), label: "Still original")
             if kind == .everything {
                 Button { open(.spaceSaved) } label: {
-                    metric(Words.size(facts.spaceSaved.bytes), label: Words.savedSoFarLabel)
+                    metric(Words.size(saved), label: Words.savedSoFarLabel)
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
                 .help(Words.spaceSaved)
                 metric(
                     Words.estimatedTotalSavingsValue(
-                        listing.estimatedTotalSavedBytes(savedSoFar: facts.spaceSaved.bytes),
+                        listing.estimatedTotalSavedBytes(savedSoFar: saved),
                         partial: listing.estimateIsPartial
                     ),
                     label: Words.estimatedTotalSavings

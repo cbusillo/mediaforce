@@ -79,16 +79,12 @@ def register_app_window_routes(
         app: FastAPI,
         *,
         main_window_payload: Callable[[], dict[str, Any]],
-        tv_shows_payload: Callable[[], dict[str, Any]],
-        movies_payload: Callable[[], dict[str, Any]],
-        other_media_payload: Callable[[], dict[str, Any]],
         sample_payload: Callable[[str], dict[str, Any] | None],
         approve_sample_action: Callable[[str, Collection[str], str, str], dict[str, Any]],
         make_sample_action: Callable[[str, str | None, str | None, bool | None], dict[str, Any]],
         compress_season_action: Callable[[str], dict[str, Any]],
         item_payload: Callable[[str], dict[str, Any] | None] | None = None,
         player_source: Callable[[int, str], Path | None] | None = None,
-        kinds_payload: Callable[[], dict[str, Any]] | None = None,
         approve_kind_action: Callable[[str, str], dict[str, Any]] | None = None,
         stop_kind_action: Callable[[str], dict[str, Any]] | None = None,
         retry_animation: Callable[[str, str], bool] | None = None,
@@ -101,18 +97,6 @@ def register_app_window_routes(
     @app.get("/api/app/main-window")
     async def api_app_main_window() -> JSONResponse:
         return await window.response()
-
-    @app.get("/api/app/tv-shows")
-    def api_app_tv_shows() -> JSONResponse:
-        return JSONResponse(tv_shows_payload())
-
-    @app.get("/api/app/movies")
-    def api_app_movies() -> JSONResponse:
-        return JSONResponse(movies_payload())
-
-    @app.get("/api/app/other")
-    def api_app_other() -> JSONResponse:
-        return JSONResponse(other_media_payload())
 
     if item_payload is not None:
         item_facts = item_payload
@@ -136,12 +120,8 @@ def register_app_window_routes(
                 return JSONResponse({}, status_code=404)
             return Response(served.body, media_type=served.media_type)
 
-    if kinds_payload is not None and approve_kind_action is not None and stop_kind_action is not None:
-        kinds_facts, approve_kind, stop_kind = kinds_payload, approve_kind_action, stop_kind_action
-
-        @app.get("/api/app/kinds")
-        def api_app_kinds() -> JSONResponse:
-            return JSONResponse(kinds_facts())
+    if approve_kind_action is not None and stop_kind_action is not None:
+        approve_kind, stop_kind = approve_kind_action, stop_kind_action
 
         @app.post("/api/app/kinds/{kind}/approve")
         async def api_app_kind_approve(kind: str, request: Request) -> JSONResponse:

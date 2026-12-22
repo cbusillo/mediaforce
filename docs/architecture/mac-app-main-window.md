@@ -1,8 +1,9 @@
 # Mac app main window facts
 
-`GET /api/app/main-window` gives the Mac app everything its main window
-shows, as facts and stable codes. It sends no screen words: the app turns every
-code into words. Folder names (`show`, `season_folder`) are data, not wording.
+`GET /api/app/summary` and the topics under `GET /api/app/facts/{topic}`
+supply shared facts and stable codes. The app turns codes into words.
+`GET /api/app/main-window` serves savings totals, history and backup totals to Space Saved.
+Folder names (`show`, `season_folder`) are data, not wording.
 The older endpoints the removed web pages read are still served; some are still used by the app, the CLI or the deploy.
 
 The read is pure: database rows, the computers' cached check results, the
@@ -13,8 +14,8 @@ still answers when that storage is gone, and it starts no work.
 The window reads season counts, holds and decisions together. It leaves projected
 savings and review badges to the detailed TV page. Season approval checks share
 one classification of the TV seasons, including seasons with only AV1 files. The
-next request builds a fresh report, so changed measurements and genres apply
-without waiting for a cache to expire.
+engine builds the report once per changed input. The summary, Library and kinds
+reuse that report.
 
 If a refresh times out, the Mac app says Mediaforce is taking longer to answer
 and keeps the last facts and their timestamp until a refresh succeeds.
@@ -67,8 +68,9 @@ and keeps the last facts and their timestamp until a refresh succeeds.
   sample leaves the title on the list. VR & 3D and browse-only libraries
   stay off it. `waiting_sample_prefix` opens the
   sample that needs review.
-- `samples`: `waiting_on_you` (page state `ready_to_compare`, or `needs_help`
-  for a sample) and `approved_not_started` (`ready_to_make`). `state`,
+- `samples.waiting_on_you` in the summary has page state `ready_to_compare` or
+  `needs_help` for a sample. The Library topic supplies `approved_not_started`
+  (`ready_to_make`). `state`,
   `action` and `failure` are the folder page's own codes, from
   `mediaforce/web/runtime/page_state.py`. Their
   waiting-list membership is selected from the season's canonical `needs_you`
@@ -189,9 +191,8 @@ nothing to estimate.
 
 ## TV shows
 
-The TV shows page lists every show in the library. `GET /api/app/tv-shows`
-gives its facts, read from the same season cards as the main window's
-samples and only while the page is open: `shows`, biggest first, each with
+The TV shows page lists every show in the library. `GET /api/app/facts/library-tv`
+gives its facts to Library, show detail and Space Saved when they need them: `shows`, biggest first, each with
 `show_prefix`, `show`, `season_count`, `episode_count`, `bytes`,
 `estimated_saved_bytes` (the seasons' projected savings, or null while any
 season's details are still loading or any season has a file with no estimate) and `seasons` in season order. Each season
@@ -206,9 +207,8 @@ item page for anything else.
 
 ## Movies
 
-The Movies page lists every movie title in the library. `GET /api/app/movies`
-gives its facts, built from the same titles as the web movie library's details
-and read only while the page is open: `movies`, biggest first, each with
+The Movies page lists every movie title in the library. `GET /api/app/facts/library-movies`
+gives its facts to Library and Space Saved when they need them: `items`, biggest first, each with
 `prefix`, `title`, `library` (the movie library's name), `file_count`,
 `bytes`, `estimated_saved_bytes` (the title's projected savings, or null while
 its details load or no approval or sample covers it) and one `state` code. `state` is
@@ -221,9 +221,8 @@ active work) and opens a movie's item page for anything it does.
 ## VR & 3D
 
 The VR & 3D page lists the Other library's folders and single files, the
-same work units as the web Other library. `GET /api/app/other` gives its facts,
-built from the web Other library's details and read only while the page is
-open: `items`, biggest first, each with `prefix`, `title`, `library`,
+same work units as the web Other library. `GET /api/app/facts/library-other` gives its facts
+to Library and Space Saved when they need them: `items`, biggest first, each with `prefix`, `title`, `library`,
 `file_count`, `bytes`, `estimated_saved_bytes` (null while details load or
 nothing measured it) and one `state` code, plus `truncated`, true when the web
 library's listing cap hid part of the library. `state` is the web Other

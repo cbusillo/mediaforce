@@ -136,7 +136,7 @@ def test_time_boundary_expires_the_summary_without_a_commit(database: Path) -> N
             return app_window_payload(
                 reader, library_types=LIBRARY_TYPES, season_cards=[],
                 computers=[_computer("studio", schedule_open=now < deadline, schedule_closes_at=deadline.isoformat())],
-                controller_storage=READY_STORAGE, storage_admits_work=True, observed_at=now, summary=True,
+                controller_storage=READY_STORAGE, storage_admits_work=True, observed_at=now,
             )
 
     async def check() -> None:

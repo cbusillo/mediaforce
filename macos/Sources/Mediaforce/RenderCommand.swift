@@ -51,8 +51,8 @@ actor RenderLoads {
     private var changed = ContinuousClock.now
 
     func startPage() {
-        completed.removeAll()
-        failures.removeAll()
+        completed = completed.filter { $0.hasPrefix("/api/app/facts/") }
+        failures = failures.filter { $0.key.hasPrefix("/api/app/facts/") }
         changed = .now
     }
 
@@ -99,15 +99,7 @@ enum RenderCommand {
         await model.refreshSummary()
         try await loads.wait(for: ["/api/app/summary"])
         guard model.summary != nil else { throw RenderFailure("App summary did not load") }
-        let summaryPages = ["needs-you", "menu", "originals", "computers", "computer", "activity"]
-        if options.pages.isEmpty || options.pages.contains(where: { !summaryPages.contains($0.components(separatedBy: ":")[0]) }) {
-            await model.refresh()
-            try await loads.wait(for: ["/api/app/main-window"])
-            guard model.facts != nil else { throw RenderFailure("Main window did not load") }
-        } else if options.pages.contains("needs-you") {
-            await model.refreshKinds()
-        }
-        let pages = options.pages.isEmpty ? try await defaultPages(model) : options.pages
+        let pages = options.pages.isEmpty ? try await defaultPages(model, loads: loads) : options.pages
         try FileManager.default.createDirectory(at: options.output, withIntermediateDirectories: true)
         var rendered: [String: [URL]] = [:]
         for (index, page) in pages.enumerated() {
@@ -122,21 +114,26 @@ enum RenderCommand {
         return rendered
     }
 
-    private static func defaultPages(_ model: MainWindowModel) async throws -> [String] {
-        guard let kinds = model.kinds else { throw RenderFailure("Kinds did not load for the default page set") }
+    private static func defaultPages(_ model: MainWindowModel, loads: RenderLoads) async throws -> [String] {
+        let titles = model.titles.values.map { $0.refresh(model.client, reconcile: false, retry: false) }
+        async let library: Void = model.library.refresh(model.client, reconcile: false, retry: false).value
+        async let kinds: Void = model.kindFacts.refresh(model.client, reconcile: false, retry: false).value
+        for read in titles { await read.value }
+        _ = await (library, kinds)
+        try await loads.wait(for: libraryPaths.union([libraryPath, kindsPath]))
         var pages = mainPages
-        pages += kinds.kinds.map { "kind:\($0.kind)" }
-        let shows = try await model.client.tvShows().shows
-        if let show = shows.first {
+        pages += model.kinds?.kinds.map { "kind:\($0.kind)" } ?? []
+        if let show = model.titles[.tv]?.facts?.shows?.first {
             pages.append("item:\(show.showPrefix)")
             if let season = show.seasons.first { pages.append("item:\(season.prefix)") }
         }
-        if let sample = (model.facts?.samples.waitingOnYou ?? []).first ?? model.facts?.samples.approvedNotStarted.first {
+        if let sample = model.summary?.samples.waitingOnYou.first ?? model.library.facts?.approvedNotStarted.first {
             pages.append("sample:\(sample.prefix)")
         }
-        if let movie = try await model.client.movies().movies.first { pages.append("item:\(movie.prefix)") }
-        if let other = try await model.client.otherMedia().items.first { pages.append("item:\(other.prefix)") }
-        if let computer = model.facts?.computers.first { pages.append("computer:\(computer.key)") }
+        for kind in [MediaKind.movies, .other] {
+            if let title = model.titles[kind]?.facts?.items?.first { pages.append("item:\(title.prefix)") }
+        }
+        if let computer = model.summary?.computers.first { pages.append("computer:\(computer.key)") }
         return pages
     }
 
@@ -165,6 +162,10 @@ enum RenderCommand {
         }
         host.layoutSubtreeIfNeeded()
         try await loads.wait(for: paths)
+        if let code = page.split(separator: ":", maxSplits: 1).last, page.hasPrefix("kind:"),
+           model.kinds?.kinds.contains(where: { $0.kind == code }) != true {
+            throw RenderFailure("No live kind named \(code)")
+        }
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         guard !window.isVisible else { throw RenderFailure("Render window became visible") }
@@ -205,37 +206,35 @@ enum RenderCommand {
         let place: Place
         let paths: Set<String>
         switch page {
-        case "library", "home": place = .library; paths = libraryPaths
+        case "library", "home": place = .library; paths = libraryPaths.union([libraryPath])
         case "media": place = .media; paths = libraryPaths
-        case "tv": place = .mediaKind(.tv); paths = ["/api/app/tv-shows"]
-        case "movies": place = .mediaKind(.movies); paths = ["/api/app/movies"]
-        case "other": place = .mediaKind(.other); paths = ["/api/app/other"]
-        case "needs-you": place = .needsYou; paths = []
+        case "tv": place = .mediaKind(.tv); paths = [titlePath(.tv), libraryPath]
+        case "movies": place = .mediaKind(.movies); paths = [titlePath(.movies), libraryPath]
+        case "other": place = .mediaKind(.other); paths = [titlePath(.other), libraryPath]
+        case "needs-you": place = .needsYou; paths = [kindsPath]
         case "activity": place = .activity; paths = ["/api/app/facts/forecast", "/api/app/facts/running"]
         case "computers": place = .computer(nil); paths = ["/api/app/facts/computers", "/api/app/facts/running"]
-        case "space-saved": place = .spaceSaved; paths = libraryPaths.union(["/api/completed", "/api/archive-cleanup", "/api/app/facts/computers"])
+        case "space-saved": place = .spaceSaved; paths = libraryPaths.union([libraryPath, "/api/app/main-window", "/api/completed", "/api/archive-cleanup", "/api/app/facts/computers"])
         default:
             guard !value.isEmpty else { throw RenderFailure("Unknown page: \(page)") }
             switch name {
             case "item": place = .item(value); paths = ["/api/app/items/\(value)"]
-            case "sample": place = .sample(value); paths = ["/api/app/samples/\(value)"]
+            case "sample": place = .sample(value); paths = ["/api/app/samples/\(value)", libraryPath]
             case "computer": place = .computer(value); paths = ["/api/app/facts/computers", "/api/app/facts/running"]
-            case "kind":
-                guard let kinds = model.kinds else { throw RenderFailure("Kinds did not load") }
-                guard kinds.kinds.contains(where: { $0.kind == value }) else {
-                    throw RenderFailure("No live kind named \(value)")
-                }
-                place = .kind(value); paths = ["/api/app/kinds"]
+            case "kind": place = .kind(value); paths = [kindsPath]
             default: throw RenderFailure("Unknown page: \(page)")
             }
         }
-        guard let facts = place == .needsYou || place.usesLiveWorkFacts ? model.summary : model.facts else { throw RenderFailure("Page facts did not load") }
+        guard let facts = model.summary else { throw RenderFailure("Page facts did not load") }
         let view = MainPage(place: place, facts: facts, model: model, open: { _ in })
             .toolbar { ToolbarItem(placement: .navigation) { PauseButton(facts: facts, model: model) } }
             .frame(minWidth: RenderOptions.narrowestPage, minHeight: 700)
         return (AnyView(view), paths)
     }
 
-    private static let libraryPaths: Set<String> = ["/api/app/tv-shows", "/api/app/movies", "/api/app/other"]
+    private static let libraryPath = "/api/app/facts/library"
+    private static let kindsPath = "/api/app/facts/kinds"
+    private static let libraryPaths = Set(MediaKind.libraries.map { titlePath($0) })
+    private static func titlePath(_ kind: MediaKind) -> String { "/api/app/facts/library-\(kind.rawValue)" }
 
 }

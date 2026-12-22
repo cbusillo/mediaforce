@@ -184,8 +184,8 @@ class ReadPathPurityTests(unittest.TestCase):
             dashboard_response = dashboard_endpoint(None)
             dashboard_scan_job_response = dashboard_scan_job_endpoint()
             hosts_response = hosts_endpoint(0)
-            main_window_response = asyncio.run(main_window_endpoint())
             with patch.object(web_app, "load_config", return_value=self.config):
+                main_window_response = asyncio.run(main_window_endpoint())
                 activity_response = asyncio.run(self._read_forecast(app))
             poster_response = poster_endpoint("tv/missing")
 
@@ -204,18 +204,23 @@ class ReadPathPurityTests(unittest.TestCase):
         with patch("mediaforce.web.app.load_config", return_value=self.config):
             app = web_app.create_app(self.config.paths.config_path)
         endpoint = self._endpoint(app, "/api/app/main-window", "api_app_main_window")
-        with patch("mediaforce.web.runtime.folder_cards._load_savings_history", side_effect=AssertionError("unused estimate")):
+        with open_db(self.config.paths.db_path):
+            pass
+        with (patch.object(web_app, "load_config", return_value=self.config),
+              patch("mediaforce.web.runtime.folder_cards._load_savings_history", side_effect=AssertionError("unused estimate"))):
             self.assertEqual(asyncio.run(endpoint()).status_code, 200)
 
-    def test_activity_reuses_the_season_measurements_the_main_window_made(self) -> None:
+    def test_activity_reuses_the_season_measurements_the_summary_made(self) -> None:
         with patch("mediaforce.web.app.load_config", return_value=self.config):
             app = web_app.create_app(self.config.paths.config_path)
-        main_window_endpoint = self._endpoint(app, "/api/app/main-window", "api_app_main_window")
+        with open_db(self.config.paths.db_path):
+            pass
+        summary = self._endpoint(app, "/api/app/summary", "read_summary")
 
         async def read_both() -> None:
             forecast = self._endpoint(app, "/api/app/facts/{topic}", "read_facts")
             try:
-                self.assertEqual((await main_window_endpoint()).status_code, 200)
+                self.assertEqual((await summary()).status_code, 200)
                 self.assertEqual((await forecast("forecast")).status_code, 200)
                 self.assertEqual((await forecast("forecast")).status_code, 200)
             finally:

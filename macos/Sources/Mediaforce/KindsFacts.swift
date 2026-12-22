@@ -1,6 +1,6 @@
 import Foundation
 
-/// Each kind of content, what it covers and how it is decided, from `GET /api/app/kinds`. The server sends facts
+/// Each kind of content, what it covers and how it is decided, from the engine. The server sends facts
 /// and codes; the app words them.
 struct KindsFacts: Decodable, Sendable, Equatable {
     let kinds: [Kind]
@@ -146,12 +146,6 @@ struct KindActionResult: Decodable, Sendable {
 }
 
 extension MediaforceClient {
-    func kinds() async throws -> KindsFacts {
-        var request = URLRequest(url: baseURL.appending(path: "api/app/kinds"))
-        request.timeoutInterval = Self.factsTimeout
-        return try await decode(KindsFacts.self, from: request)
-    }
-
     /// Uses a show's own approval for every season of the kind; a refusal answers 409 with a code the app words.
     func approveKind(_ kind: String, from prefix: String) async throws -> KindActionResult {
         try await kindAction(kind, "approve", body: ["from_prefix": prefix])

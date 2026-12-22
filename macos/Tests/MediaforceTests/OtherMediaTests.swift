@@ -13,8 +13,8 @@ final class OtherMediaTests: XCTestCase {
         ("no_work", .noActiveWork),
     ]
 
-    private func facts(_ json: String) throws -> OtherMediaFacts {
-        try JSONDecoder.mediaforce.decode(OtherMediaFacts.self, from: Data(json.utf8))
+    private func facts(_ json: String) throws -> CatalogFacts {
+        try JSONDecoder.mediaforce.decode(CatalogFacts.self, from: Data(json.utf8))
     }
 
     func testOtherMediaDecodeFromServerShape() throws {
@@ -25,13 +25,13 @@ final class OtherMediaTests: XCTestCase {
                     "bytes": 500, "estimated_saved_bytes": null, "state": "view_only"}],
          "truncated": true}
         """)
-        XCTAssertEqual(decoded.items.map(\.id), ["other/Trips", "other/Wedding.mkv"])
-        XCTAssertEqual(decoded.items.map(\.estimatedSavedBytes), [6_000_000_000, nil])
-        XCTAssertEqual(decoded.items.map(\.stateGroup), [.readyToCompress, .cannotCompressYet])
-        XCTAssertEqual(decoded.fileCount, 13)
-        XCTAssertTrue(decoded.truncated)
-        XCTAssertTrue(decoded.items[0].matches("trip"))
-        XCTAssertFalse(decoded.items[0].matches("wedding"))
+        let rows = decoded.rows(for: .other)
+        XCTAssertEqual(rows.map(\.id), ["other/Trips", "other/Wedding.mkv"])
+        XCTAssertEqual(rows.map(\.saved), [6_000_000_000, nil])
+        XCTAssertEqual(rows.map(\.state), [.readyToCompress, .cannotCompressYet])
+        XCTAssertEqual(rows.map(\.detail), ["12 files", "1 file"])
+        XCTAssertEqual(decoded.truncated, true)
+
     }
 
     func testEachStateCodeLandsInItsGroup() {

@@ -1,15 +1,11 @@
-import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
-from starlette.routing import Route
 
 from mediaforce.core.db import DBClient, open_db
-from mediaforce.web.routes.app_window import register_app_window_routes
-from mediaforce.web.runtime.app_window import tv_shows_payload
+from mediaforce.web.runtime.app_window import tv_title_facts
 
 LIBRARY_TYPES = {"tv": "tv"}
 
@@ -21,7 +17,7 @@ def connection(tmp_path: Path) -> Iterator[DBClient]:
 
 
 def _shows(connection: DBClient, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return tv_shows_payload(connection, library_types=LIBRARY_TYPES, season_cards=cards)["shows"]
+    return tv_title_facts(connection, library_types=LIBRARY_TYPES, season_cards=cards)["shows"]
 
 
 def _card(prefix: str, *, items: int = 10, size: int = 1000, reclaim: int = 600, loading: bool = False,
@@ -91,20 +87,3 @@ def test_seasons_project_the_canonical_attention_fact_or_only_motion_checks_can_
     assert [(season["needs_you"], season["checks_only"]) for season in seasons] == [
         (True, False), (False, True), (False, False), (False, False), (False, False),
     ]
-
-
-def test_the_route_serves_the_shows(connection: DBClient) -> None:
-    app = FastAPI()
-    register_app_window_routes(
-        app, main_window_payload=dict, tv_shows_payload=lambda: _shows_payload(connection), movies_payload=dict,
-        other_media_payload=dict,
-        sample_payload=lambda _prefix: None, approve_sample_action=lambda *_args: {}, make_sample_action=lambda *_args: {},
-        compress_season_action=lambda _prefix: {},
-    )
-    endpoint = next(route.endpoint for route in app.routes if isinstance(route, Route) and route.path == "/api/app/tv-shows")
-    response = endpoint()
-    assert [show["show_prefix"] for show in json.loads(response.body)["shows"]] == ["tv/ER"]
-
-
-def _shows_payload(connection: DBClient) -> dict[str, Any]:
-    return tv_shows_payload(connection, library_types=LIBRARY_TYPES, season_cards=[_card("tv/ER/Season 1")])
