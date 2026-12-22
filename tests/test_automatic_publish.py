@@ -33,6 +33,7 @@ from mediaforce.core.models import ProbeSummary
 from mediaforce.core.utils import file_fingerprint, timestamp
 from mediaforce.encoding.delivery_lock import delivery_lock
 from mediaforce.encoding.encode_queue import load_queue_state, save_queue_state
+from mediaforce.encoding.production_holds import HOLD_WAITING, MODE_FOLDER
 from mediaforce.encoding.staging import FINAL_SIZE_GOAL_CHECK, PromotionRestoreError, PromotionWaiting
 from mediaforce.library.background_work import set_background_work_paused
 from mediaforce.library.calculation_reuse import LibraryCalculations
@@ -434,13 +435,16 @@ def test_pause_holds_the_cadence_checks_for_waiting_files(config: MediaforceConf
     with open_db(config.paths.db_path) as connection:
         now = timestamp()
         connection.execute(production_holds.insert().values(
-            library_item_id=item_id, prefix=prefix, mode="folder", approval_identity="approved",
-            reason_code="cadence", status="waiting", held_at=now, updated_at=now,
+            library_item_id=item_id, prefix=prefix, mode=MODE_FOLDER, approval_identity="approved",
+            reason_code="cadence_analysis_required", status=HOLD_WAITING, held_at=now, updated_at=now,
         ))
         pause(connection, True)
         before = connection.exec_driver_sql("PRAGMA data_version").scalar_one()
         actions._join_cleared_held_files()
         assert connection.exec_driver_sql("PRAGMA data_version").scalar_one() == before
+        with patch("mediaforce.ops.engine_actions.open_db") as writable:
+            actions._remake_waiting_samples()
+        writable.assert_not_called()
         pause(connection, False)
         actions._join_cleared_held_files()
         assert connection.execute(select(library_item_evidence_state.c.library_item_id).where(

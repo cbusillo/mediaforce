@@ -140,6 +140,11 @@ from mediaforce.tuning.tuning_memory import (
 LOGGER = logging.getLogger("mediaforce.web.app")
 
 
+def _automatic_sweeps_are_paused(config: MediaforceConfig) -> bool:
+    with open_readonly_db(config.paths.db_path) as connection:
+        return automatic_production_is_paused(connection)
+
+
 class EngineActions:
     def __init__(
             self, current_config: Callable[[], MediaforceConfig], load_config: Callable[[Path], MediaforceConfig], *,
@@ -590,9 +595,8 @@ class EngineActions:
 
     def _join_cleared_held_files(self) -> None:
         config = self.config
-        with open_readonly_db(config.paths.db_path) as connection:
-            if automatic_production_is_paused(connection):
-                return
+        if _automatic_sweeps_are_paused(config):
+            return
         for result in join_cleared_held_files(
                 lambda: open_db(config.paths.db_path),
                 current_approval=self.held_files_current_approval,
@@ -669,6 +673,8 @@ class EngineActions:
 
 
     def _remake_waiting_samples(self) -> None:
+        if _automatic_sweeps_are_paused(self.config):
+            return
         with open_db(self.config.paths.db_path) as connection, self._library_calculations.request(connection), kind_snapshot(connection, self.config, engine_runtime.read_calibration_state):
             cards = [{"prefix": card.prefix, "page_state": card.page_state}
                      for card in engine_runtime.list_library_detail_cards(self.config, connection, window_summary=True)]
