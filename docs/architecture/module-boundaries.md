@@ -197,7 +197,8 @@ app.
       Approving extends a folder's own current
       approval (`POST /api/app/kinds/{kind}/approve`), and stopping removes it
   - `app_samples.py`
-    - the Mac app's sample facts and actions (`/api/app/samples/...`): a
+    - the Mac app's sample facts (`/api/app/facts/sample/...`) and actions
+      (`/api/app/samples/...`): a
       sample is made at the season's chosen size, else its first offered
       size, with its chosen balance of size and detail, else the balanced one;
       every size keeps the season's picture height, a season whose sample

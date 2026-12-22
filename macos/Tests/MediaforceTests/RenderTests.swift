@@ -189,7 +189,10 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         let path = request.url!.path
         let body = path.hasPrefix("/api/app/posters/")
             ? StandInPoster.png(String(path.dropFirst("/api/app/posters/".count)))
-            : payload(path).map { Self.librarySized(path, Data($0.utf8)) }
+            : payload(path).map {
+                let value = path.hasPrefix("/api/app/facts/sample/") || path.hasPrefix("/api/app/facts/item/") ? Self.topic($0) : $0
+                return Self.librarySized(path, Data(value.utf8))
+            }
         let response = HTTPURLResponse(url: request.url!, statusCode: body == nil ? 404 : 200,
                                        httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -256,8 +259,8 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
                         "bytes": 60000000000, "estimated_saved_bytes": 50000000000, "seasons": [{"prefix": "tv/Lucifer/Season 2", "season": 2,
                         "episode_count": 16, "bytes": 60000000000, "needs_you": true, "state": "ready_to_compare"}]}]}
             """
-        case "/api/app/items/movies/Example": return Self.extrasOnlyMovie
-        case "/api/app/samples/movies/Example": return SampleTests.facts(state: "extras_only", action: nil)
+        case "/api/app/facts/item/movies/Example": return Self.extrasOnlyMovie
+        case "/api/app/facts/sample/movies/Example": return SampleTests.facts(state: "extras_only", action: nil)
         case "library-movies": return """
             {"items": [{"prefix": "movies/Example", "title": "Example", "file_count": 1, "bytes": 10000000000, "estimated_saved_bytes": 6000000000, "state": "extras_only", "needs_you": true},
                         {"prefix":"movies/Orbit", "title":"Orbit", "file_count":1, "bytes":2000, "state":"ready"}]}
@@ -273,10 +276,10 @@ class RenderFixtureServer: URLProtocol, @unchecked Sendable {
         case "/api/app/settings/metadata": return SettingsTests.metadataFacts
         case "/api/app/settings/metadata/connections": return SettingsTests.metadataConnections
         case "/api/app/settings/compression": return SettingsTests.compressionFacts
-        case "/api/app/samples/tv/Lucifer/Season 2": return Self.missingClips
-        case let path where path.hasPrefix("/api/app/samples/"): return SampleTests.facts()
-        case let path where path.hasPrefix("/api/app/items/"):
-            return item(String(path.dropFirst("/api/app/items/".count)))
+        case "/api/app/facts/sample/tv/Lucifer/Season 2": return Self.missingClips
+        case let path where path.hasPrefix("/api/app/facts/sample/"): return SampleTests.facts()
+        case let path where path.hasPrefix("/api/app/facts/item/"):
+            return item(String(path.dropFirst("/api/app/facts/item/".count)))
         default: return nil
         }
     }
@@ -424,17 +427,17 @@ private final class BrokenRenderServer: RenderFixtureServer, @unchecked Sendable
 
 private final class MissingOptionalRenderServer: RenderFixtureServer, @unchecked Sendable {
     override func payload(_ path: String) -> String? {
-        path.hasPrefix("/api/app/samples/") || ["/api/app/facts/kinds", "/api/app/facts/library", "/api/app/facts/library-tv", "/api/app/facts/computers"].contains(path)
+        path.hasPrefix("/api/app/facts/sample/") || ["/api/app/facts/kinds", "/api/app/facts/library", "/api/app/facts/library-tv", "/api/app/facts/computers"].contains(path)
             ? nil : super.payload(path)
     }
 }
 
 private final class BlockedFilesRenderServer: RenderFixtureServer, @unchecked Sendable {
     override func payload(_ path: String) -> String? {
-        if path.hasPrefix("/api/app/samples/") {
+        if path.hasPrefix("/api/app/facts/sample/") {
             return SampleTests.facts(state: "needs_help", action: "review_files", choices: "[]")
         }
-        guard let original = super.payload(path), path.hasPrefix("/api/app/items/"),
+        guard let original = super.payload(path), path.hasPrefix("/api/app/facts/item/"),
               var item = try? JSONSerialization.jsonObject(with: Data(original.utf8)) as? [String: Any] else {
             return super.payload(path)
         }

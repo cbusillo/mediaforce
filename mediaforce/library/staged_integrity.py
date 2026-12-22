@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 import json
 import os
@@ -12,7 +13,7 @@ from sqlalchemy import select
 from mediaforce.core.config import MediaforceConfig
 from mediaforce.core.db import DBClient, DBRow
 from mediaforce.core.db_tables import library_items, staged_artifacts
-from mediaforce.core.media_storage import probe_media_path
+from mediaforce.core.media_storage import MediaPathProbe, probe_media_path
 from mediaforce.core.type_defs import object_dict
 from mediaforce.library.media_scopes import (
     MediaScope,
@@ -178,6 +179,7 @@ def staged_integrity_report_for_scope(
         discover: bool,
         record_limit: int = MAX_INTEGRITY_RECORDS,
         include_publish_reason: bool = True,
+        probe_path: Callable[[Path], MediaPathProbe] = probe_media_path,
 ) -> StagedIntegrityReport:
     bounded_limit = min(max(1, record_limit), MAX_INTEGRITY_RECORDS)
     rows = _load_scope_rows(connection, scope, limit=bounded_limit + 1)
@@ -186,7 +188,7 @@ def staged_integrity_report_for_scope(
     staging_roots = _configured_staging_roots(config)
     records = []
     for row in rows:
-        record = _classify_row(row, staging_roots)
+        record = _classify_row(row, staging_roots, probe_path)
         delivery = object_dict(_parsed_validation(row["validation_json"]).get("automatic_publish"))
         if include_publish_reason and delivery.get("reason") and record.disposition != "tracked":
             reason = str(delivery["reason"])
@@ -259,7 +261,9 @@ def _parsed_validation(raw: Any) -> dict[str, Any]:
         return {}
 
 
-def _classify_row(row: DBRow, staging_roots: tuple[_StagingRoot, ...]) -> StagedIntegrityRecord:
+def _classify_row(
+    row: DBRow, staging_roots: tuple[_StagingRoot, ...], probe_path: Callable[[Path], MediaPathProbe],
+) -> StagedIntegrityRecord:
     item_id = int(row["item_id"])
     rel_path = str(row["rel_path"])
     status = str(row["status"] or "")
@@ -295,10 +299,10 @@ def _classify_row(row: DBRow, staging_roots: tuple[_StagingRoot, ...]) -> Staged
             staging_path,
             "The staged path is outside configured staging roots and cannot be inspected safely.",
         )
-    probe = probe_media_path(path)
+    probe = probe_path(path)
     stat_result = probe.info
     if stat_result is None:
-        root_probe = probe_media_path(root.path)
+        root_probe = probe_path(root.path)
         problem = probe.problem or root_probe.problem
         if problem is not None:
             return _record("remote_only_or_unreachable", item_id, rel_path, staging_path, problem.reason)

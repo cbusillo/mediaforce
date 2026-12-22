@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any, Self
@@ -8,6 +8,9 @@ from typing import Any, Self
 from unittest.mock import patch
 
 import pytest
+from fastapi import FastAPI
+from starlette.requests import Request
+from starlette.responses import Response
 from sqlalchemy import select, update
 from test_content_kinds import _admit_historical_original
 from test_movie_workflow import _mixed_cadence_summary
@@ -38,6 +41,17 @@ from mediaforce.web.runtime.encode_scheduler import format_eta_seconds
 LIBRARY_TYPES = {"tv": "tv", "movies": "movie", "other": "other"}
 READY_STORAGE = {"mounts": [{"mount_point": "/Volumes/media", "status": "ready", "last_failure_kind": None}]}
 NOW = "2026-10-24T12:00:00+00:00"
+
+
+def _detail(app: FastAPI, kind: str) -> Callable[[str], Response]:
+    endpoint = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+
+    def read(prefix: str) -> Response:
+        result = asyncio.run(endpoint(kind, prefix, Request({"type": "http", "method": "GET"})))
+        assert result.status_code == 200, result.body
+        return result
+
+    return read
 
 
 @pytest.fixture
@@ -822,12 +836,15 @@ def test_main_window_lists_the_file_with_a_size_question_and_drops_it_when_settl
     window = _route_endpoint(app, "/api/app/summary", "GET")
     assert [file["prefix"] for file in json.loads(asyncio.run(window()).body)["facts"]["work"].get("files_needing_you", [])] == [path]
 
-    detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(path)
-    question = json.loads(detail.body)["files"][0]["size_question"]
+    detail = _detail(app, "item")(path)
+    question = json.loads(detail.body)["facts"]["files"][0]["size_question"]
     decide = _route_endpoint(app, "/api/encode-queue/size-decision", "POST")
     answer = asyncio.run(decide(_json_request({"job_id": question["job_id"], "allow": False})))
     assert json.loads(answer.body)["ok"]
     assert not json.loads(asyncio.run(window()).body)["facts"]["work"]["files_needing_you"]
+    updated = _detail(app, "item")(path)
+    assert int(updated.headers["X-Mediaforce-Revision"]) > int(detail.headers["X-Mediaforce-Revision"])
+    assert json.loads(updated.body)["facts"]["files"][0]["size_question"] is None
 
     with open_db(config.paths.db_path) as db:
         db.execute(encode_jobs.update().values(status="needs_attention", progress_json=json.dumps({
@@ -876,11 +893,11 @@ def test_answering_the_last_file_size_question_settles_its_shelf_and_window(
             return read("facts/library-movies")["items"][0]
         return read("facts/library-other")["items"][0]
 
-    detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")
+    detail = _detail(app, "item")
     decide = _route_endpoint(app, "/api/encode-queue/size-decision", "POST")
     for index, path in enumerate(paths):
         assert shelf()["needs_you"]
-        files = json.loads(detail(prefix).body)["files"]
+        files = json.loads(detail(prefix).body)["facts"]["files"]
         questions = {file["rel_path"]: file["size_question"] for file in files if file["size_question"]}
         assert set(questions) == set(paths[index:])
         answer = asyncio.run(decide(_json_request({"job_id": questions[path]["job_id"], "allow": allow})))
@@ -891,7 +908,7 @@ def test_answering_the_last_file_size_question_settles_its_shelf_and_window(
     assert not row["needs_you"]
     if allow or not prefix.startswith("tv/"):
         assert row["state"] == ("making_season" if allow else "finished")
-    assert {file["stage"] for file in json.loads(detail(prefix).body)["files"] if file["rel_path"] in paths} == {"waiting" if allow else "kept_original"}
+    assert {file["stage"] for file in json.loads(detail(prefix).body)["facts"]["files"] if file["rel_path"] in paths} == {"waiting" if allow else "kept_original"}
 
 
 def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_config: MediaforceConfig) -> None:
@@ -904,11 +921,11 @@ def test_controller_waits_and_library_settings_do_not_ask_for_each_file(window_c
     app = create_app(window_config.paths.config_path)
     with patch("mediaforce.web.runtime.episode_progress.controller_work_schedule", return_value=ControllerDigestWindow(admitted=False)), \
             patch("mediaforce.web.runtime.episode_progress.controller_storage_admission_issue", return_value="storage offline"):
-        detail = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(movie)
-        file = json.loads(detail.body)["files"][0]
+        detail = _detail(app, "item")(movie)
+        file = json.loads(detail.body)["facts"]["files"][0]
         assert file["stage"] == "waiting" and file["additional_wait_reasons"] and not file["needs_file_decision"]
-        other = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")("other/Clips")
-        [clip] = json.loads(other.body)["files"]
+        other = _detail(app, "item")("other/Clips")
+        [clip] = json.loads(other.body)["facts"]["files"]
         assert clip["wait_reason"] == {"code": "settings_block"} and not clip["needs_file_decision"]
         window = _get_response(app, "/api/app/summary")
         assert not json.loads(window.body)["facts"]["work"]["files_needing_you"]
@@ -1046,8 +1063,8 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     assert "file_choices" not in movies[choice]
     assert movies[budget]["state"] == "cannot_start"
     budget_file = json.loads(
-        _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(budget).body
-    )["files"][0]
+        _detail(app, "item")(budget).body
+    )["facts"]["files"][0]
     assert budget_file["wait_reason"]["code"] == "target_lower_bound_exceeds_source_relative_cap"
     assert movies[concert]["needs_you"]
     assert movies[motion_title]["action"] == "decide_motion"
@@ -1068,7 +1085,7 @@ def test_real_window_includes_decisions_from_each_library(window_config: Mediafo
     assert choice in {row["prefix"] for row in read("summary")["work"]["titles_needing_you"]}
     with open_db(window_config.paths.db_path) as db:
         record_movie_search(db, extra_id)
-    item = json.loads(_route_endpoint(app, "/api/app/items/{prefix:path}", "GET")(choice).body)
+    item = json.loads(_detail(app, "item")(choice).body)["facts"]
     assert next(row["state"] for row in read("facts/library-movies")["items"] if row["prefix"] == choice) == item["missing_movie"] == "movie_requested"
     assert choice not in {row["prefix"] for row in read("summary")["work"]["titles_needing_you"]}
 
@@ -1434,6 +1451,8 @@ def test_library_rebuilds_when_an_acquisition_hold_expires(window_config: Mediaf
         [decision] = project_candidates(db, config, prefixes=["tv"], now=now)
         expected = min(reason.release_at for reason in decision.hold_reasons if reason.release_at is not None)
     app = create_app(window_config.paths.config_path)
+    read_detail = _route_endpoint(app, "/api/app/facts/{kind}/{prefix:path}", "GET")
+    detail_request = Request({"type": "http", "method": "GET"})
 
     class Clock(datetime):
         @classmethod
@@ -1450,7 +1469,15 @@ def test_library_rebuilds_when_an_acquisition_hold_expires(window_config: Mediaf
                 assert datetime.fromisoformat(summary.headers["X-Mediaforce-Valid-Until"]) == expected
                 assert "recent_acquisition" in json.loads(summary.body)["facts"]["kept_original"]["held"][0]["reasons"]
 
+                details = {kind: await read_detail(kind, "tv/New Show/Season 1", detail_request)
+                           for kind in ("item", "sample")}
+                assert all(datetime.fromisoformat(fact.headers["X-Mediaforce-Valid-Until"]) == expected for fact in details.values())
+
                 now = expected
+                for detail_kind, earlier in details.items():
+                    latest = await read_detail(detail_kind, "tv/New Show/Season 1", detail_request)
+                    assert latest.status_code == 200
+                    assert latest.headers["X-Mediaforce-Revision"] != earlier.headers["X-Mediaforce-Revision"]
                 after = await app.state.summary_read.response(name="library-tv")
                 assert after.status_code == 200
                 assert after.headers["X-Mediaforce-Revision"] != before.headers["X-Mediaforce-Revision"]
@@ -1524,12 +1551,12 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
         assert len({spatial_name(path) for path in clips}) == len(clips)
 
     app = create_app(window_config.paths.config_path)
-    item = _route_endpoint(app, "/api/app/items/{prefix:path}", "GET")
+    item = _detail(app, "item")
     names = {episode: "Lantern Watch (2021), Season 2, Episode 24", film: f"Copper Moon (2015), {infer_edition_label('Extended Cut')}",
              extra: "Copper Moon (2015), Extras", other: "Sample Trip S01E02", scenes: "Copper Moon (2015), Deleted scenes",
              theatrical[0]: "Copper Moon (2015), 1080p copy", theatrical[1]: "Copper Moon (2015), 4K copy"}
     for prefix in (season, movie, extra, other, *theatrical):
-        detail = json.loads(item(prefix).body)
+        detail = json.loads(item(prefix).body)["facts"]
         for file in detail["files"]:
             assert file["display_name"] == names[file["rel_path"]]
             assert file["name"] == Path(file["rel_path"]).name
@@ -1538,9 +1565,9 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
         if prefix in (extra, other, *theatrical):
             assert detail["title"] == names[prefix]
 
-    sample = _route_endpoint(app, "/api/app/samples/{prefix:path}", "GET")
+    sample = _detail(app, "sample")
     for path in (other, *theatrical):
-        assert json.loads(sample(path).body)["show"] == names[path]
+        assert json.loads(sample(path).body)["facts"]["show"] == names[path]
     window = json.loads(_get_response(app, "/api/app/summary").body)["facts"]
     assert {event["rel_path"]: event["display_name"] for event in json.loads(_get_response(app, "/api/app/facts/library").body)["facts"]["events"]} == {
         path: names[path] for path in (episode, film, other, *theatrical)
@@ -1557,7 +1584,7 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
     for prefix in (collection, second_collection):
         assert titles[prefix].startswith("Dr. Cedar Field Notes")
         assert "5K" not in titles[prefix] and "8K" not in titles[prefix]
-        assert json.loads(item(prefix).body)["title"] == titles[prefix]
+        assert json.loads(item(prefix).body)["facts"]["title"] == titles[prefix]
     with open_db(window_config.paths.db_path) as db:
         for prefix in (collection, second_collection):
             _encode_job(db, prefix, status="running")
@@ -1570,7 +1597,7 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
         assert {card["prefix"]: card["show"] for card in cards} == {prefix: titles[prefix] for prefix in (collection, second_collection)}
     work = json.loads(_get_response(app, "/api/app/summary").body)["facts"]["work"]
     assert {row["prefix"]: row["show"] for row in work["running_seasons"]} == {card["prefix"]: card["show"] for card in cards}
-    files = json.loads(item(collection).body)["files"]
+    files = json.loads(item(collection).body)["facts"]["files"]
     assert {file["rel_path"]: file["name"] for file in files} == {path: Path(path).name for path in clips}
     assert len({file["display_name"] for file in files}) == len(clips)
     for file in files:
@@ -1586,6 +1613,6 @@ def test_mac_pages_name_each_media_file_and_keep_its_exact_path(window_config: M
         item_id = db.execute(select(library_items.c.id).where(library_items.c.rel_path == missing)).scalar_one()
         db.execute(library_items.update().where(library_items.c.id == item_id).values(missing_since=NOW))
         record_replacement(db, item_id, {"fingerprint": f"fp-{missing}"}, "deleted")
-    choices = {file["rel_path"]: file["display_name"] for file in json.loads(item(movie).body)["files"]}
+    choices = {file["rel_path"]: file["display_name"] for file in json.loads(item(movie).body)["facts"]["files"]}
     assert choices[missing] != choices[theatrical[1]]
     assert "missing original" in choices[missing]

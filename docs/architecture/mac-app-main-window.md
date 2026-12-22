@@ -114,8 +114,8 @@ cache. A failed download is retried on the next sync.
 ## One season's sample
 
 Every sample button in the main window opens the season's sample page in the
-app. `GET /api/app/samples/{prefix}` gives its facts, read from the same
-payloads as the season web page: the page state codes, the playable
+app. `GET /api/app/facts/sample/{prefix}` gives its revisioned facts, including
+the state codes and playable
 `moments` (each with the `original` and `sample` clip URL and size, only once
 the clips play in a browser), `episode_bytes` (the sampled episode now),
 `estimated_episode_bytes`, `season_bytes` and `season_episode_count` (what
@@ -236,7 +236,7 @@ the library's `availability` setting.
 ## One show season, movie or folder
 
 Every list row, the sample page and a finished season's notification open the
-item page; the app never opens a browser. `GET /api/app/items/{prefix}`
+item page; the app never opens a browser. `GET /api/app/facts/item/{prefix}`
 gives its facts, or `404` when the prefix names no present file: `prefix`,
 `domain`, `kind` and `title` (the media scope's), for a TV season `show`,
 `show_prefix` and `season`, and `files` in episode order. Each file has its
