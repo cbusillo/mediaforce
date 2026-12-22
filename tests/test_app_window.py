@@ -1218,6 +1218,7 @@ def test_library_facts_share_one_build_and_ignore_encode_progress(window_config:
 
 
 def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backups(window_config: MediaforceConfig) -> None:
+    from sqlalchemy.exc import OperationalError
     from starlette.types import Message
     from mediaforce.library import calculation_reuse
     from test_release_work import request_over_http
@@ -1305,6 +1306,15 @@ def test_savings_and_cleanup_reads_share_revisions_and_reconcile_external_backup
                 assert reconciled["facts"]["file_count"] == 0
                 assert reconciled["facts"]["folders"] == []
                 assert reconciled["revision"] > json.loads(cleanup.body)["revision"]
+
+                with open_db(window_config.paths.db_path) as writer:
+                    writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == unpublished).values(
+                        updated_at="2026-10-24T12:02:00+00:00",
+                    ))
+                    writer.commit()
+                interrupted = OperationalError("SELECT", (), OSError("temporary database read failure"))
+                with patch.object(calculation_reuse, "_saved_input_digest", side_effect=interrupted):
+                    assert (await read("savings")).status_code == 500
 
                 with open_db(window_config.paths.db_path) as writer:
                     writer.execute(staged_artifacts.update().where(staged_artifacts.c.library_item_id == item_id).values(bytes_saved=300))
