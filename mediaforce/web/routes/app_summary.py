@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import ExitStack
 from contextvars import Context
@@ -29,7 +30,7 @@ DETAIL_PROBE_INTERVAL = 5.0
 LOGGER = logging.getLogger(__name__)
 FactPayload = dict[str, Any] | None
 
-def file_inputs(path: Path) -> object:
+def file_inputs(path: Path | os.DirEntry[str]) -> object:
     try:
         return file_stat_signature(path.stat())
     except FileNotFoundError:
@@ -38,10 +39,11 @@ def file_inputs(path: Path) -> object:
 
 def directory_inputs(path: Path, *suffixes: str, exclude: tuple[str, ...] = ()) -> object:
     try:
-        return tuple(sorted(
-            (entry.name, file_inputs(entry))
-            for entry in path.iterdir() if entry.suffix in suffixes and not entry.name.endswith(exclude)
-        ))
+        with os.scandir(path) as entries:
+            return tuple(sorted(
+                (entry.name, file_inputs(entry))
+                for entry in entries if os.path.splitext(entry.name)[1] in suffixes and not entry.name.endswith(exclude)
+            ))
     except FileNotFoundError:
         return ()
 
