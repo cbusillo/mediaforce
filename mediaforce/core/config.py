@@ -9,6 +9,7 @@ from importlib import resources
 import json
 import logging
 import os
+import pickle
 import secrets
 import shutil
 import sqlite3
@@ -18,6 +19,7 @@ import tempfile
 import tomllib
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -68,6 +70,7 @@ DEFAULT_CONFIG_PATH = _default_config_path()
 FOLDER_POLICY_OVERRIDES_KEY = "folder_policy_overrides"
 BENCH_SAVED_OVERRIDE_NOTE = "Saved from the calibration bench."
 DEFAULT_CATALOG_REFRESH_HOURS = 6
+_SETTINGS_CACHE_SIZE = 4
 _FREE_SPACE_RESERVE_DEFAULTS = {
     "operating_headroom_gib": 16,
     "staged_output_overhead_percent": 10,
@@ -471,14 +474,10 @@ def _resolve_path(base: Path, value: str) -> Path:
 def load_config(config_path: Path | None = None) -> MediaforceConfig:
     base_config_path = config_path if config_path is not None else DEFAULT_CONFIG_PATH
     resolved_config_path = base_config_path.expanduser().resolve()
-    raw = tomllib.loads(resolved_config_path.read_text())
-    raw = _merge_optional_configs(raw, resolved_config_path.parent)
+    toml_layers = _read_toml_layers(resolved_config_path)
     project_root = resolved_config_path.parents[1]
-    runtime_settings_path = _resolve_runtime_settings_path(project_root, raw["state"])
-    runtime_settings = load_runtime_settings(runtime_settings_path)
-    raw = _merge_runtime_settings(raw, runtime_settings)
-    _merge_local_folder_policy_overrides(raw, runtime_settings)
-    _validate_free_space_reserve(raw)
+    runtime_settings_path = _resolve_runtime_settings_path(project_root, _merged_toml_layers(toml_layers)["state"])
+    raw = pickle.loads(_pickled_settings(toml_layers, _read_runtime_settings(runtime_settings_path), runtime_settings_path))
 
     state = raw["state"]
     web_state_dir = _resolve_path(project_root, state.get("web_state_dir", "state/web"))
@@ -500,6 +499,29 @@ def load_config(config_path: Path | None = None) -> MediaforceConfig:
         poster_dir=_resolve_path(project_root, state["poster_dir"]) if state.get("poster_dir") else None,
     )
     return MediaforceConfig(raw=raw, paths=paths)
+
+
+def _read_toml_layers(config_path: Path) -> tuple[str, ...]:
+    base_text = config_path.read_text(encoding="utf-8")
+    include_paths = _optional_config_paths(_merged_toml_layers((base_text,)), config_path.parent)
+    return base_text, *(path.read_text(encoding="utf-8") for path in include_paths)
+
+
+@lru_cache(maxsize=_SETTINGS_CACHE_SIZE)
+def _merged_toml_layers(layers: tuple[str, ...]) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for layer in layers:
+        _deep_merge(merged, tomllib.loads(layer))
+    return merged
+
+
+@lru_cache(maxsize=_SETTINGS_CACHE_SIZE)
+def _pickled_settings(toml_layers: tuple[str, ...], runtime_settings_text: str | None, runtime_settings_path: Path) -> bytes:
+    runtime_settings = _parse_runtime_settings(runtime_settings_text, runtime_settings_path)
+    raw = _merge_runtime_settings(copy.deepcopy(_merged_toml_layers(toml_layers)), runtime_settings)
+    _merge_local_folder_policy_overrides(raw, runtime_settings)
+    _validate_free_space_reserve(raw)
+    return pickle.dumps(raw)
 
 
 def base_config_digest(config_path: Path) -> str:
@@ -543,9 +565,17 @@ def migrate_config_state(config: MediaforceConfig) -> None:
 
 
 def load_runtime_settings(path: Path) -> dict[str, Any]:
-    if not path.exists():
+    return _parse_runtime_settings(_read_runtime_settings(path), path)
+
+
+def _read_runtime_settings(path: Path) -> str | None:
+    return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+def _parse_runtime_settings(text: str | None, path: Path) -> dict[str, Any]:
+    if text is None:
         return {}
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload = json.loads(text)
     if not isinstance(payload, dict):
         raise ValueError(f"Runtime settings at {path} must be a JSON object")
     return payload
@@ -4872,13 +4902,6 @@ def _optional_config_paths(base: dict[str, Any], config_dir: Path) -> list[Path]
 
 def included_config_files(base: dict[str, Any], config_dir: Path) -> list[Path]:
     return [Path(name) for name in base.get("config", {}).get("include_files", []) if (config_dir / name).resolve().exists()]
-
-
-def _merge_optional_configs(base: dict[str, Any], config_dir: Path) -> dict[str, Any]:
-    merged = copy.deepcopy(base)
-    for include_path in _optional_config_paths(base, config_dir):
-        _deep_merge(merged, tomllib.loads(include_path.read_text()))
-    return merged
 
 
 def _merge_runtime_settings(base: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
