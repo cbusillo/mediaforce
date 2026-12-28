@@ -2,7 +2,7 @@
 # ViSQOL does not build with the macOS toolchain, so Mediaforce runs it here.
 # Build: docker build -t mediaforce-visqol:38d0b01 docker/visqol
 
-ARG BASE=ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+ARG BASE=ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 
 FROM ${BASE} AS build
 ARG VISQOL_COMMIT=38d0b0163e441047d4429bf07ad09e5b9031d02c
